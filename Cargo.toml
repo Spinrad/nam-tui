@@ -1,0 +1,44 @@
+[package]
+name = "nam-tui"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.99"
+description = "Minimal low-latency ALSA guitar processor using NeuralAmpModeler-rs"
+authors = ["Vincent Bonnevialle"]
+repository = "https://github.com/Spinrad/nam-tui"
+homepage = "https://github.com/Spinrad/nam-tui"
+license = "BSD-3-Clause"
+readme = "README.md"
+keywords = ["audio", "alsa", "guitar", "nam", "terminal"]
+categories = ["multimedia::audio", "command-line-utilities"]
+publish = false
+
+[features]
+default = []
+# Optional NAM-rs SIMD/planner features.  `avx512` is x86_64-only.
+avx512 = ["NeuralAmpModeler-rs/avx512"]
+fft-radix4-planner = ["NeuralAmpModeler-rs/fft-radix4-planner"]
+
+[dependencies]
+NeuralAmpModeler-rs = { version = "=4.0.0", default-features = false, features = ["rt-hardening"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+alsa-sys = "0.3.1"
+libc = "0.2"
+crossterm = "0.28"
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
+
+[build-dependencies]
+cc = "1.0"
+
+[profile.release]
+# The DSP kernels now live in the Rust dependency, so cross-crate inlining is
+# worthwhile.  These values follow the engine's consumer recommendation.
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+
+[profile.dist]
+inherits = "release"
+strip = "debuginfo"

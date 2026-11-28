@@ -1,0 +1,148 @@
+//! Small, deterministic gain smoothing and bypass crossfade primitives.
+
+/// Returns the absolute peak and the number of samples whose magnitude exceeds
+/// full scale.
+pub fn block_peak(samples: &[f32]) -> (f32, u32) {
+    let mut peak = 0.0f32;
+    let mut clipped = 0u32;
+    for sample in samples {
+        let magnitude = sample.abs();
+        if magnitude.is_finite() {
+            peak = peak.max(magnitude);
+            if magnitude > 1.0 {
+                clipped += 1;
+            }
+        }
+    }
+    (peak, clipped)
+}
+
+#[derive(Debug, Clone)]
+pub struct SmoothedValue {
+    current: f32,
+    coefficient: f32,
+}
+
+impl SmoothedValue {
+    pub fn new(initial: f32, tau_seconds: f32, rate: u32) -> Self {
+        let coefficient = if tau_seconds <= 0.0 || rate == 0 {
+            0.0
+        } else {
+            (-1.0 / (tau_seconds * rate as f32)).exp()
+        };
+        Self {
+            current: initial,
+            coefficient,
+        }
+    }
+
+    pub fn process_block(&mut self, target: f32, frames: u32) -> f32 {
+        if !target.is_finite() {
+            return self.current;
+        }
+        if self.coefficient == 0.0 {
+            self.current = target;
+            return target;
+        }
+        let remaining = self.coefficient.powi(frames as i32);
+        self.current = target + (self.current - target) * remaining;
+        self.current
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BypassCrossfade {
+    wet: f32,
+    step: f32,
+}
+
+impl BypassCrossfade {
+    pub fn new(bypassed: bool, rate: u32, fade_seconds: f32) -> Self {
+        let samples = (fade_seconds * rate as f32).max(1.0);
+        Self {
+            wet: if bypassed { 0.0 } else { 1.0 },
+            step: 1.0 / samples,
+        }
+    }
+
+    /// Mixes dry input and processed output in place on `processed`.
+    pub fn mix(&mut self, bypassed: bool, dry: &[f32], processed: &mut [f32], frames: u32) {
+        let target = if bypassed { 0.0 } else { 1.0 };
+        let count = (frames as usize).min(dry.len()).min(processed.len());
+        for frame in 0..count {
+            if self.wet < target {
+                self.wet = (self.wet + self.step).min(target);
+            } else if self.wet > target {
+                self.wet = (self.wet - self.step).max(target);
+            }
+            let dry_value = dry[frame];
+            processed[frame] = dry_value * (1.0 - self.wet) + processed[frame] * self.wet;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_peak_counts_clipped_samples() {
+        let (peak, clipped) = block_peak(&[0.0, -0.5, 1.5, 0.25, -1.0]);
+        assert!((peak - 1.5).abs() < 1.0e-6);
+        assert_eq!(clipped, 1);
+        let (silent, clipped) = block_peak(&[0.0, 0.0]);
+        assert_eq!(silent, 0.0);
+        assert_eq!(clipped, 0);
+    }
+
+    #[test]
+    fn smoothed_value_converges_without_overshoot() {
+        let mut smoothed = SmoothedValue::new(0.0, 0.010, 48_000);
+        let mut previous = 0.0;
+        let mut last = 0.0;
+        for _ in 0..100 {
+            let value = smoothed.process_block(6.0, 128);
+            assert!(value >= previous);
+            assert!(value <= 6.0);
+            previous = value;
+            last = value;
+        }
+        assert!((last - 6.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn bypass_crossfade_lasts_about_ten_ms() {
+        let mut fade = BypassCrossfade::new(false, 48_000, 0.010);
+        let dry = [1.0f32];
+        let mut processed = [0.0f32];
+        for step in 0..480 {
+            // The model output is zero during the fade; do not feed the
+            // previous mixed value back into the crossfade.
+            processed[0] = 0.0;
+            fade.mix(true, &dry, &mut processed, 1);
+            let expected = (step + 1) as f32 / 480.0;
+            assert!((processed[0] - expected).abs() < 1.0e-5);
+        }
+        assert_eq!(processed[0], 1.0);
+
+        for _ in 0..480 {
+            processed[0] = 0.0;
+            fade.mix(false, &dry, &mut processed, 1);
+        }
+        assert_eq!(processed[0], 0.0);
+    }
+
+    #[test]
+    fn bypass_constructor_state_is_applied_on_the_next_mix() {
+        let dry = [1.0f32];
+        let mut processed = [0.0f32];
+        let mut bypassed = BypassCrossfade::new(true, 48_000, 0.010);
+        bypassed.mix(true, &dry, &mut processed, 1);
+        assert_eq!(processed[0], 1.0);
+
+        processed[0] = 0.0;
+        let mut active = BypassCrossfade::new(false, 48_000, 0.010);
+        active.mix(false, &dry, &mut processed, 1);
+        assert_eq!(processed[0], 0.0);
+    }
+}

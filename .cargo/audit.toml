@@ -1,0 +1,9 @@
+# Known transitive advisories, accepted for 0.2.0.
+[advisories]
+ignore = [
+  # paste is unmaintained; pulled through the tracing/ratatui dependency tree.
+  "RUSTSEC-2024-0436",
+  # lru 0.12.5 unsoundness; ratatui 0.29 is the current host dependency.
+  "RUSTSEC-2026-0253",
+  "RUSTSEC-2026-0002",
+]

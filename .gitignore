@@ -1,0 +1,9 @@
+/target
+/scratch
+typescript*
+*.log
+/nam-tui-*.zip
+/nam-tui-*.tar.gz
+/dist/*
+/public-repo/
+/mutants.out/

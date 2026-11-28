@@ -1,0 +1,376 @@
+//! ALSA full-duplex stream management and error recovery.
+
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use crate::alsa::pcm::{Pcm, PcmError, Request, Stream, StreamConfig};
+use crate::audio::buffers::Buffers;
+use crate::audio::MAX_BLOCK;
+use crate::error::{AppError, Result};
+use crate::shared::EngineShared;
+use crate::telemetry::EngineState;
+use neural_amp_modeler_rs::common::spsc::RtStatusFlags;
+
+pub struct Duplex {
+    capture: Pcm,
+    playback: Pcm,
+    block: u32,
+    linked: bool,
+    link_supported: bool,
+}
+
+impl Duplex {
+    pub fn open(
+        device: &str,
+        rate: u32,
+        period: u32,
+        buffer: u32,
+        input_channel: u32,
+    ) -> Result<Self> {
+        let request = Request {
+            rate,
+            period,
+            buffer,
+            input_channel,
+            max_period: MAX_BLOCK,
+        };
+        let capture = Pcm::open_hw(device, Stream::Capture, &request).map_err(AppError::from)?;
+        let playback = Pcm::open_hw(device, Stream::Playback, &request).map_err(AppError::from)?;
+
+        let capture_config = capture.config();
+        let playback_config = playback.config();
+        if capture_config.channels <= input_channel {
+            return Err(AppError::Audio(format!(
+                "le canal d'entrée {input_channel} n'existe pas (capture négociée en {} canaux)",
+                capture_config.channels
+            )));
+        }
+        let block = capture_config.period.min(playback_config.period);
+        if !(8..=MAX_BLOCK).contains(&block) {
+            return Err(AppError::Audio(format!(
+                "taille de bloc négociée invalide : {block}"
+            )));
+        }
+
+        Ok(Self {
+            capture,
+            playback,
+            block,
+            linked: false,
+            link_supported: true,
+        })
+    }
+
+    pub fn block(&self) -> u32 {
+        self.block
+    }
+
+    pub fn capture_config(&self) -> StreamConfig {
+        self.capture.config()
+    }
+
+    pub fn playback_config(&self) -> StreamConfig {
+        self.playback.config()
+    }
+
+    pub fn capture_name(&self) -> &str {
+        self.capture.name()
+    }
+
+    pub fn playback_name(&self) -> &str {
+        self.playback.name()
+    }
+
+    pub fn is_linked(&self) -> bool {
+        self.linked
+    }
+
+    pub fn update_telemetry(&self, engine: &EngineShared) {
+        let telemetry = &engine.telemetry;
+        let capture = self.capture.config();
+        let playback = self.playback.config();
+        telemetry.sample_rate.store(capture.rate, Ordering::Relaxed);
+        telemetry.period_frames.store(self.block, Ordering::Relaxed);
+        telemetry
+            .buffer_frames
+            .store(playback.buffer, Ordering::Relaxed);
+        telemetry.periods.store(playback.periods, Ordering::Relaxed);
+        telemetry
+            .capture_period_frames
+            .store(capture.period, Ordering::Relaxed);
+        telemetry
+            .capture_buffer_frames
+            .store(capture.buffer, Ordering::Relaxed);
+        telemetry
+            .playback_period_frames
+            .store(playback.period, Ordering::Relaxed);
+        telemetry
+            .playback_buffer_frames
+            .store(playback.buffer, Ordering::Relaxed);
+        telemetry
+            .capture_channels
+            .store(capture.channels, Ordering::Relaxed);
+        telemetry
+            .playback_channels
+            .store(playback.channels, Ordering::Relaxed);
+        telemetry
+            .capture_format
+            .store(capture.format.code() as u8, Ordering::Relaxed);
+        telemetry
+            .playback_format
+            .store(playback.format.code() as u8, Ordering::Relaxed);
+        telemetry.linked.store(self.linked, Ordering::Relaxed);
+    }
+
+    pub fn arm(&mut self, silence: &[u8]) -> std::result::Result<(), PcmError> {
+        self.capture
+            .update_sw_params(self.block, self.capture.config().buffer.saturating_add(1))?;
+        self.playback
+            .update_sw_params(self.block, self.playback.config().buffer.saturating_add(1))?;
+        self.capture.prepare()?;
+        self.playback.prepare()?;
+
+        self.linked = false;
+        if self.link_supported {
+            match Pcm::link_master(&mut self.playback, &mut self.capture) {
+                Ok(()) => self.linked = true,
+                Err(_) => {
+                    self.link_supported = false;
+                    self.linked = false;
+                }
+            }
+        }
+
+        let frame_bytes = self.playback.frame_bytes();
+        let silence = &silence[..self.block as usize * frame_bytes];
+        // Two periods of silence give the first capture block and the first
+        // inference pass enough headroom.  The start threshold is above the
+        // ring size, so priming never auto-starts the stream.
+        for _ in 0..2 {
+            write_exact_wait(
+                &mut self.playback,
+                silence,
+                self.block,
+                Duration::from_millis(500),
+            )?;
+        }
+
+        if self.linked {
+            self.playback.start()?;
+        } else {
+            self.playback.start()?;
+            self.capture.start()?;
+        }
+        Ok(())
+    }
+
+    /// Reopens both PCMs with real-time scheduling temporarily suspended.
+    /// Every recovery path must go through this method.
+    pub fn recover_rt(
+        &mut self,
+        silence: &[u8],
+        no_rt: bool,
+        rt_priority: i32,
+        rt_status: &RtStatusFlags,
+    ) -> std::result::Result<(), PcmError> {
+        let _scope = crate::rt::RealtimeSuspend::new(no_rt, rt_priority, rt_status);
+        self.recover(silence)
+    }
+
+    fn recover(&mut self, silence: &[u8]) -> std::result::Result<(), PcmError> {
+        if self.linked {
+            let _ = self.playback.unlink();
+            self.linked = false;
+        }
+        let _ = self.capture.drop_stream();
+        let _ = self.playback.drop_stream();
+        self.arm(silence)
+    }
+
+    /// Waits until a full block is available and returns its frame count.
+    /// `Ok(None)` means the deadline expired; the caller re-checks commands.
+    pub fn wait_capture(
+        &mut self,
+        deadline: Instant,
+    ) -> std::result::Result<Option<u32>, PcmError> {
+        loop {
+            match self.capture.avail_update() {
+                Ok(available) if available >= self.block => return Ok(Some(available)),
+                Ok(_) => {}
+                Err(error) => return Err(error),
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(None);
+            }
+            let remaining = (deadline - now).as_millis().clamp(1, 25) as i32;
+            if self.capture.wait(remaining)? {
+                continue;
+            }
+        }
+    }
+
+    pub fn wait_playback(&mut self, deadline: Instant) -> std::result::Result<bool, PcmError> {
+        loop {
+            match self.playback.avail_update() {
+                Ok(available) if available >= self.block => return Ok(true),
+                Ok(_) => {}
+                Err(error) => return Err(error),
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(false);
+            }
+            let remaining = (deadline - now).as_millis().clamp(1, 25) as i32;
+            if self.playback.wait(remaining)? {
+                continue;
+            }
+        }
+    }
+
+    pub fn read_capture(
+        &mut self,
+        buffer: &mut [u8],
+        frames: u32,
+        timeout: Duration,
+    ) -> std::result::Result<(), PcmError> {
+        read_exact_wait(&mut self.capture, buffer, frames, timeout)
+    }
+
+    pub fn write_playback(
+        &mut self,
+        buffer: &[u8],
+        frames: u32,
+        timeout: Duration,
+    ) -> std::result::Result<(), PcmError> {
+        write_exact_wait(&mut self.playback, buffer, frames, timeout)
+    }
+
+    pub fn discard_capture(
+        &mut self,
+        scratch: &mut [u8],
+        frames: u32,
+    ) -> std::result::Result<u32, PcmError> {
+        let config = self.capture.config();
+        let frame_bytes = config.channels as usize * config.format.bytes_per_sample();
+        let mut remaining = frames;
+        while remaining > 0 {
+            let chunk = remaining.min(MAX_BLOCK);
+            let needed = chunk as usize * frame_bytes;
+            match self.capture.readi(&mut scratch[..needed], chunk) {
+                Ok(0) => break,
+                Ok(read) => remaining = remaining.saturating_sub(read),
+                Err(error) if error.is_again() => break,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(frames - remaining)
+    }
+
+    pub fn delays(&self) -> (Option<i32>, Option<i32>) {
+        let capture = self.capture.avail_delay().map(|(_, delay)| delay).ok();
+        let playback = self.playback.avail_delay().map(|(_, delay)| delay).ok();
+        (capture, playback)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn handle_stream_error(
+    engine: &EngineShared,
+    duplex: &mut Duplex,
+    buffers: &Buffers,
+    error: &PcmError,
+    capture: bool,
+    no_rt: bool,
+    rt_priority: i32,
+    rt_status: &RtStatusFlags,
+) -> Result<bool> {
+    if error.is_disconnected() {
+        return Err(AppError::Audio("périphérique audio déconnecté".to_string()));
+    }
+    if error.is_xrun() {
+        if capture {
+            engine
+                .telemetry
+                .capture_xruns
+                .fetch_add(1, Ordering::Relaxed);
+        } else {
+            engine
+                .telemetry
+                .playback_xruns
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        engine.telemetry.set_engine_state(EngineState::Recovering);
+        duplex
+            .recover_rt(buffers.silence.as_slice(), no_rt, rt_priority, rt_status)
+            .map_err(AppError::from)?;
+        engine.telemetry.set_engine_state(EngineState::Running);
+        return Ok(true);
+    }
+    if error.is_suspended() {
+        // Recover directly: resume_playback followed by recover would tear the
+        // streams down immediately and make the resume pointless.
+        engine.telemetry.set_engine_state(EngineState::Recovering);
+        duplex
+            .recover_rt(buffers.silence.as_slice(), no_rt, rt_priority, rt_status)
+            .map_err(AppError::from)?;
+        engine.telemetry.set_engine_state(EngineState::Running);
+        return Ok(true);
+    }
+    if error.is_again() {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn read_exact_wait(
+    stream: &mut Pcm,
+    buffer: &mut [u8],
+    frames: u32,
+    timeout: Duration,
+) -> std::result::Result<(), PcmError> {
+    let frame_bytes = stream.frame_bytes();
+    let deadline = Instant::now() + timeout;
+    let mut done = 0u32;
+    while done < frames {
+        let offset = done as usize * frame_bytes;
+        match stream.readi(&mut buffer[offset..], frames - done) {
+            Ok(0) => return Err(PcmError::new("lecture PCM vide", -libc::EIO)),
+            Ok(read) => done += read.min(frames - done),
+            Err(error) if error.is_again() => {
+                if Instant::now() >= deadline {
+                    return Err(error);
+                }
+                let _ = stream.wait(5)?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn write_exact_wait(
+    stream: &mut Pcm,
+    buffer: &[u8],
+    frames: u32,
+    timeout: Duration,
+) -> std::result::Result<(), PcmError> {
+    let frame_bytes = stream.frame_bytes();
+    let deadline = Instant::now() + timeout;
+    let mut done = 0u32;
+    while done < frames {
+        let offset = done as usize * frame_bytes;
+        match stream.writei(&buffer[offset..], frames - done) {
+            Ok(0) => return Err(PcmError::new("écriture PCM vide", -libc::EIO)),
+            Ok(written) => done += written.min(frames - done),
+            Err(error) if error.is_again() => {
+                if Instant::now() >= deadline {
+                    return Err(error);
+                }
+                let _ = stream.wait(5)?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}

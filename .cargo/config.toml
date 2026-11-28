@@ -1,0 +1,4 @@
+# x86_64 gets the AVX2/FMA baseline required by NeuralAmpModeler-rs.
+# aarch64 uses the crate's NEON path and must not receive x86 flags.
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-Ctarget-cpu=x86-64-v3"]

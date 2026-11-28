@@ -1,0 +1,6 @@
+# This project requires Rust >= 1.99 because of NeuralAmpModeler-rs.
+# The rustup proxy at ~/.cargo/bin/cargo reads this file.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

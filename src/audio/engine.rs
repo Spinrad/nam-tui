@@ -1,0 +1,1258 @@
+//! Real-time audio engine: capture, in-process NAM inference, bypass and
+//! playback.
+//!
+//! The audio thread never loads, parses, allocates, or drops a model.  A
+//! separate loader thread owns those operations; `ModelManager` moves ready
+//! models in and retires old ones out with bounded queues.
+
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use neural_amp_modeler_rs::common::spsc::{
+    RtStatusFlags, RT_STATUS_CABSIM_CONTRACT_VIOLATION, RT_STATUS_HOST_CONTRACT_VIOLATION,
+    RT_STATUS_NON_FINITE_INPUT_DETECTED,
+};
+use neural_amp_modeler_rs::dsp::utils::DelayLine;
+use neural_amp_modeler_rs::models::NamModel;
+
+use crate::alloc_audit;
+use crate::alsa::pcm::StreamConfig;
+use crate::audio::buffers::Buffers;
+use crate::audio::cab::{CabCommand, CabSlot};
+use crate::audio::convert;
+use crate::audio::dsp::{block_peak, BypassCrossfade, SmoothedValue};
+use crate::audio::duplex::{handle_stream_error, Duplex};
+use crate::audio::gate::{Gate, GateSettings};
+use crate::audio::MAX_MODEL_BLOCK;
+use crate::error::{AppError, Result};
+use crate::ipc::{AudioCommand, Consumer};
+use crate::nam::{spawn_loader, stop_loader, LoadedNam, ModelManager};
+use crate::rt;
+use crate::shared::{lock, AudioQueues, EngineConfig, EngineShared, LoaderQueues};
+use crate::telemetry::EngineState;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionEnd {
+    Stop,
+    Restart,
+}
+
+struct SessionFailure {
+    error: AppError,
+    setup: bool,
+}
+
+impl SessionFailure {
+    fn setup(error: impl Into<AppError>) -> Self {
+        Self {
+            error: error.into(),
+            setup: true,
+        }
+    }
+
+    fn runtime(error: AppError) -> Self {
+        Self {
+            error,
+            setup: false,
+        }
+    }
+}
+
+pub fn run_engine(
+    engine: Arc<EngineShared>,
+    mut config: EngineConfig,
+    mut queues: AudioQueues,
+    loader_queues: LoaderQueues,
+) {
+    let loader = match spawn_loader(
+        Arc::clone(&engine),
+        config.rate,
+        MAX_MODEL_BLOCK,
+        loader_queues,
+    ) {
+        Ok(loader) => loader,
+        Err(error) => {
+            engine.telemetry.set_engine_state(EngineState::Error);
+            engine.set_fatal(format!("création du thread de chargement : {error}"));
+            return;
+        }
+    };
+    engine.telemetry.loader_alive.store(true, Ordering::Release);
+    let rt_status = RtStatusFlags::new();
+    let mut models = ModelManager::new(
+        &engine,
+        &mut queues.model_requests,
+        &mut queues.model_outcomes,
+        &mut queues.model_retired,
+        config.initial_model.as_deref(),
+        engine.controls.quality(),
+        &rt_status,
+    );
+    let mut cab = CabSlot::new(&mut queues.cab_retired);
+    let mut fallback: Option<EngineConfig> = None;
+    let mut fallback_attempted = false;
+    loop {
+        let previous = config.clone();
+        match run_inner(
+            Arc::clone(&engine),
+            &config,
+            &mut queues.commands,
+            &mut queues.cab_requests,
+            &mut models,
+            &mut cab,
+            &rt_status,
+        ) {
+            Ok(SessionEnd::Restart) => {
+                let next = lock(&engine.pending_config).take();
+                let Some(mut next) = next else {
+                    break;
+                };
+                next.initial_model = lock(&engine.desired_model).clone();
+                fallback = Some(previous);
+                fallback_attempted = false;
+                config = next;
+            }
+            Ok(SessionEnd::Stop) => break,
+            Err(failure)
+                if should_rollback(failure.setup, fallback.is_some(), fallback_attempted) =>
+            {
+                fallback_attempted = true;
+                let restore = fallback.take().expect("fallback checked");
+                config = restore_after_refusal(&engine, restore, &failure.error);
+            }
+            Err(failure) => {
+                engine.telemetry.set_engine_state(EngineState::Error);
+                engine.set_fatal(failure.error.to_string());
+                break;
+            }
+        }
+    }
+    drop(models);
+    drop(cab);
+    stop_loader(&engine, loader);
+    engine
+        .telemetry
+        .loader_alive
+        .store(false, Ordering::Release);
+    engine
+        .telemetry
+        .notice
+        .write("moteur audio arrêté".as_bytes());
+}
+
+fn run_inner(
+    engine: Arc<EngineShared>,
+    config: &EngineConfig,
+    commands: &mut Consumer<AudioCommand, 32>,
+    cab_requests: &mut Consumer<CabCommand, 2>,
+    models: &mut ModelManager<'_>,
+    cab: &mut CabSlot<'_>,
+    rt_status: &RtStatusFlags,
+) -> std::result::Result<SessionEnd, SessionFailure> {
+    // A reconfigure re-enters this function while the thread may still be in
+    // SCHED_FIFO from the previous session.
+    crate::rt::set_normal_scheduling();
+    engine.telemetry.set_engine_state(EngineState::Starting);
+    engine.telemetry.notice.clear();
+    engine
+        .telemetry
+        .input_peak
+        .store(0.0f32.to_bits(), Ordering::Relaxed);
+    engine
+        .telemetry
+        .output_peak
+        .store(0.0f32.to_bits(), Ordering::Relaxed);
+    engine.telemetry.input_clips.store(0, Ordering::Relaxed);
+    engine.telemetry.output_clips.store(0, Ordering::Relaxed);
+    engine.telemetry.set_cab(false, 0);
+
+    let mut duplex = Duplex::open(
+        &config.device,
+        config.rate,
+        config.period,
+        config.buffer,
+        config.input_channel,
+    )
+    .map_err(SessionFailure::setup)?;
+    *lock(&engine.active_device) = config.device.clone();
+    let capture_config = duplex.capture_config();
+    let playback_config = duplex.playback_config();
+    duplex.update_telemetry(&engine);
+    engine
+        .telemetry
+        .input_channel
+        .store(config.input_channel, Ordering::Relaxed);
+
+    engine.log(format!(
+        "Capture {} : {} Hz, {} canaux, {}, période {}, tampon {} ({} périodes)",
+        duplex.capture_name(),
+        capture_config.rate,
+        capture_config.channels,
+        capture_config.format.label(),
+        capture_config.period,
+        capture_config.buffer,
+        capture_config.periods,
+    ));
+    engine.log(format!(
+        "Lecture {} : {} Hz, {} canaux, {}, période {}, tampon {} ({} périodes)",
+        duplex.playback_name(),
+        playback_config.rate,
+        playback_config.channels,
+        playback_config.format.label(),
+        playback_config.period,
+        playback_config.buffer,
+        playback_config.periods,
+    ));
+    engine.log(format!(
+        "Bloc de traitement effectif : {} frames",
+        duplex.block()
+    ));
+    if capture_config.period != config.period || playback_config.period != config.period {
+        engine.log(format!(
+            "Période demandée {} : la configuration matérielle a été ajustée.",
+            config.period
+        ));
+    }
+    if capture_config.channels > 1 {
+        engine.log(format!(
+            "Capture multicanal : canal {} sélectionné.",
+            config.input_channel
+        ));
+    }
+
+    let mut buffers = Buffers::new();
+    let mut dry_delay = DelayLine::with_capacity(4096, 0);
+
+    duplex
+        .arm(buffers.silence.as_slice())
+        .map_err(SessionFailure::setup)?;
+    duplex.update_telemetry(&engine);
+    if !duplex.is_linked() {
+        engine.log("Liaison capture/lecture non disponible : démarrage séparé.".to_string());
+    }
+
+    let mut report = rt::configure(
+        config.no_rt,
+        config.rt_priority,
+        config.rt_hardening,
+        rt_status,
+    );
+    let _pm_qos = report.pm_qos.take();
+    engine
+        .telemetry
+        .rt_policy
+        .store(report.policy.clamp(0, 255) as u8, Ordering::Relaxed);
+    engine
+        .telemetry
+        .rt_priority
+        .store(report.priority, Ordering::Relaxed);
+    engine
+        .telemetry
+        .rt_cpu
+        .store(rt_status.rt_cpu.load(Ordering::Relaxed), Ordering::Relaxed);
+    engine
+        .telemetry
+        .rt_tid
+        .store(rt_status.rt_tid.load(Ordering::Relaxed), Ordering::Relaxed);
+    engine.telemetry.rt_sched_err.store(
+        rt_status.rt_sched_err.load(Ordering::Relaxed),
+        Ordering::Relaxed,
+    );
+    engine.telemetry.rt_getsched_err.store(
+        rt_status.rt_getsched_err.load(Ordering::Relaxed),
+        Ordering::Relaxed,
+    );
+    engine.telemetry.rt_affinity_err.store(
+        rt_status.rt_affinity_err.load(Ordering::Relaxed),
+        Ordering::Relaxed,
+    );
+    engine
+        .telemetry
+        .rt_isolated
+        .store(report.is_isolated, Ordering::Relaxed);
+    engine
+        .telemetry
+        .rt_reason
+        .write(report.selection_reason.as_bytes());
+    engine
+        .telemetry
+        .rt_housekeeping
+        .write(format!("{:?}", report.housekeeping_cpus).as_bytes());
+    *lock(&engine.housekeeping_cpus) = report.housekeeping_cpus.clone();
+    engine
+        .telemetry
+        .mlock
+        .store(report.mlock, Ordering::Relaxed);
+    for message in &report.messages {
+        engine.log(message.clone());
+    }
+    if !config.no_rt && !report.rt_enabled {
+        engine
+            .telemetry
+            .notice
+            .write("SCHED_FIFO indisponible — latence et robustesse réduites".as_bytes());
+    }
+
+    let loop_result = run_loop(
+        &engine,
+        config,
+        &mut duplex,
+        &mut buffers,
+        models,
+        cab,
+        &mut dry_delay,
+        commands,
+        cab_requests,
+        rt_status,
+    );
+    loop_result.map_err(SessionFailure::runtime)
+}
+
+fn restore_after_refusal(
+    engine: &EngineShared,
+    mut restore: EngineConfig,
+    error: &AppError,
+) -> EngineConfig {
+    restore.initial_model = lock(&engine.desired_model).clone();
+    engine.rollback.store(true, Ordering::Release);
+    engine
+        .telemetry
+        .notice
+        .write("Configuration refusée : retour à la configuration audio précédente.".as_bytes());
+    engine.log(format!(
+        "Configuration refusée ({error}), retour à la session précédente."
+    ));
+    restore
+}
+
+fn should_rollback(setup: bool, has_fallback: bool, attempted: bool) -> bool {
+    setup && has_fallback && !attempted
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_loop(
+    engine: &Arc<EngineShared>,
+    config: &EngineConfig,
+    duplex: &mut Duplex,
+    buffers: &mut Buffers,
+    models: &mut ModelManager<'_>,
+    cab: &mut CabSlot<'_>,
+    dry_delay: &mut DelayLine<f32>,
+    commands: &mut crate::ipc::Consumer<AudioCommand, 32>,
+    cab_requests: &mut Consumer<CabCommand, 2>,
+    rt_status: &RtStatusFlags,
+) -> Result<SessionEnd> {
+    // SAFETY: only this thread's FP control register is changed.
+    unsafe {
+        neural_amp_modeler_rs::math::common::set_daz_ftz();
+    }
+
+    let rate = config.rate;
+    let block = duplex.block();
+    let capture_config = duplex.capture_config();
+    let playback_config = duplex.playback_config();
+    let capture_needed = block as usize
+        * capture_config.channels as usize
+        * capture_config.format.bytes_per_sample();
+    let playback_needed = block as usize
+        * playback_config.channels as usize
+        * playback_config.format.bytes_per_sample();
+    if capture_needed > buffers.capture_raw.len() || playback_needed > buffers.playback_raw.len() {
+        return Err(AppError::Audio(
+            "tampon de conversion insuffisant".to_string(),
+        ));
+    }
+
+    let mut processor = BlockProcessor::new(engine, rate);
+    let mut blocks: u64 = 0;
+    let _audio_guard = AudioGuard::enter();
+    engine.telemetry.set_engine_state(EngineState::Running);
+
+    let end = 'engine: loop {
+        if engine.shutdown.load(Ordering::Acquire) {
+            break 'engine SessionEnd::Stop;
+        }
+        while let Some(command) = commands.pop() {
+            match command {
+                AudioCommand::Quit => break 'engine SessionEnd::Stop,
+                AudioCommand::Reconfigure => break 'engine SessionEnd::Restart,
+                AudioCommand::LoadModel(path) => models.request_user_load(engine, path),
+            }
+        }
+
+        models.poll(engine, block as usize);
+        cab.poll(cab_requests);
+        let cab_enabled = engine.controls.cab_enabled();
+        let cab_latency = cab.latency(cab_enabled);
+        engine
+            .telemetry
+            .set_cab(cab.is_active(cab_enabled), cab_latency);
+
+        let capture_deadline = Instant::now() + Duration::from_millis(200);
+        let available = match duplex.wait_capture(capture_deadline) {
+            Ok(Some(available)) => available,
+            Ok(None) => {
+                engine.telemetry.late_cycles.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            Err(error) => {
+                if handle_stream_error(
+                    engine,
+                    duplex,
+                    buffers,
+                    &error,
+                    true,
+                    config.no_rt,
+                    config.rt_priority,
+                    rt_status,
+                )? {
+                    continue;
+                }
+                return Err(error.into());
+            }
+        };
+        if available > block {
+            let backlog = available - block;
+            if backlog >= block / 2 {
+                match duplex.discard_capture(&mut buffers.capture_raw[..], backlog) {
+                    Ok(discarded) => {
+                        engine
+                            .telemetry
+                            .discarded_frames
+                            .fetch_add(discarded as u64, Ordering::Relaxed);
+                    }
+                    Err(error) => {
+                        if handle_stream_error(
+                            engine,
+                            duplex,
+                            buffers,
+                            &error,
+                            true,
+                            config.no_rt,
+                            config.rt_priority,
+                            rt_status,
+                        )? {
+                            continue;
+                        }
+                        return Err(error.into());
+                    }
+                }
+            }
+        }
+
+        if let Err(error) = duplex.read_capture(
+            &mut buffers.capture_raw[..capture_needed],
+            block,
+            Duration::from_millis(200),
+        ) {
+            if handle_stream_error(
+                engine,
+                duplex,
+                buffers,
+                &error,
+                true,
+                config.no_rt,
+                config.rt_priority,
+                rt_status,
+            )? {
+                continue;
+            }
+            return Err(error.into());
+        }
+
+        let process_start = Instant::now();
+        let input_start = engine
+            .telemetry
+            .metrics_enabled
+            .load(Ordering::Relaxed)
+            .then(Instant::now);
+
+        convert::capture_to_mono(
+            &buffers.capture_raw[..capture_needed],
+            block,
+            capture_config.channels,
+            capture_config.format,
+            config.input_channel,
+            &mut buffers.input[..block as usize],
+        )
+        .unwrap_or_else(|_| buffers.input[..block as usize].fill(0.0));
+
+        processor.process(
+            engine,
+            block,
+            playback_config,
+            cab_enabled,
+            cab_latency,
+            buffers,
+            models,
+            cab,
+            dry_delay,
+            rt_status,
+            input_start,
+        );
+
+        let process_ns = process_start.elapsed().as_nanos() as u64;
+
+        let playback_deadline = Instant::now() + Duration::from_millis(200);
+        match duplex.wait_playback(playback_deadline) {
+            Ok(true) => {}
+            Ok(false) => {
+                engine.telemetry.late_cycles.fetch_add(1, Ordering::Relaxed);
+                engine
+                    .telemetry
+                    .playback_timeouts
+                    .fetch_add(1, Ordering::Relaxed);
+                duplex
+                    .recover_rt(
+                        buffers.silence.as_slice(),
+                        config.no_rt,
+                        config.rt_priority,
+                        rt_status,
+                    )
+                    .map_err(AppError::from)?;
+                continue;
+            }
+            Err(error) => {
+                if handle_stream_error(
+                    engine,
+                    duplex,
+                    buffers,
+                    &error,
+                    false,
+                    config.no_rt,
+                    config.rt_priority,
+                    rt_status,
+                )? {
+                    continue;
+                }
+                return Err(error.into());
+            }
+        }
+
+        if let Err(error) = duplex.write_playback(
+            &buffers.playback_raw[..playback_needed],
+            block,
+            Duration::from_millis(200),
+        ) {
+            if handle_stream_error(
+                engine,
+                duplex,
+                buffers,
+                &error,
+                false,
+                config.no_rt,
+                config.rt_priority,
+                rt_status,
+            )? {
+                continue;
+            }
+            return Err(error.into());
+        }
+
+        engine.telemetry.record_cycle(process_ns);
+        blocks += 1;
+
+        if blocks.is_multiple_of(16) {
+            update_delays(engine, duplex, block, rate);
+            engine
+                .telemetry
+                .audio_allocations
+                .store(alloc_audit::allocations(), Ordering::Relaxed);
+            engine
+                .telemetry
+                .audio_deallocations
+                .store(alloc_audit::deallocations(), Ordering::Relaxed);
+        }
+    };
+
+    engine
+        .telemetry
+        .audio_allocations
+        .store(alloc_audit::allocations(), Ordering::Relaxed);
+    engine
+        .telemetry
+        .audio_deallocations
+        .store(alloc_audit::deallocations(), Ordering::Relaxed);
+    engine.telemetry.set_engine_state(EngineState::Stopped);
+    Ok(end)
+}
+
+/// Persistent DSP state and the per-block processing path extracted from
+/// `run_loop`.
+///
+/// The processor starts once `buffers.input` has been filled with the current
+/// block, and writes the converted playback bytes.  Keeping it independent of
+/// ALSA lets the full chain be tested offline.
+struct BlockProcessor {
+    gate: Gate,
+    oversample_factor: u8,
+    input_smoother: SmoothedValue,
+    output_smoother: SmoothedValue,
+    bypass: BypassCrossfade,
+    rate: u32,
+}
+
+impl BlockProcessor {
+    fn new(engine: &EngineShared, rate: u32) -> Self {
+        Self {
+            gate: Gate::new(),
+            oversample_factor: engine.controls.oversample(),
+            input_smoother: SmoothedValue::new(engine.controls.input_db(), 0.010, rate),
+            output_smoother: SmoothedValue::new(engine.controls.output_db(), 0.010, rate),
+            bypass: BypassCrossfade::new(engine.controls.bypass(), rate, 0.010),
+            rate,
+        }
+    }
+
+    /// Processes one block whose mono input is already in `buffers.input`.
+    ///
+    /// Applies the gate, input gain and model inference (including the
+    /// crossfade), the cabinet IR, bypass mixing, metering and playback
+    /// conversion.  `input_start` carries the start of the input stage timer so
+    /// the measured stage bounds are unchanged by the extraction.
+    #[allow(clippy::too_many_arguments)]
+    fn process(
+        &mut self,
+        engine: &EngineShared,
+        block: u32,
+        playback_config: StreamConfig,
+        cab_enabled: bool,
+        cab_latency: u32,
+        buffers: &mut Buffers,
+        models: &mut ModelManager<'_>,
+        cab: &mut CabSlot<'_>,
+        dry_delay: &mut DelayLine<f32>,
+        rt_status: &RtStatusFlags,
+        input_start: Option<Instant>,
+    ) {
+        let stage_metrics = input_start.is_some();
+        let playback_needed = block as usize
+            * playback_config.channels as usize
+            * playback_config.format.bytes_per_sample();
+        let precision = if engine.controls.activation_fast() {
+            neural_amp_modeler_rs::ActivationPrecision::Fast
+        } else {
+            neural_amp_modeler_rs::ActivationPrecision::Standard
+        };
+        neural_amp_modeler_rs::math::activations::set_activation_tls(precision);
+        let factor = engine.controls.oversample();
+        if factor != self.oversample_factor {
+            self.oversample_factor = factor;
+            dry_delay.set_delay(0);
+            dry_delay.reset();
+        }
+        let input_db = self
+            .input_smoother
+            .process_block(engine.controls.input_db(), block);
+        let output_db = self
+            .output_smoother
+            .process_block(engine.controls.output_db(), block);
+        let input_adjust = models.current().map_or(1.0, |model| model.input_mult_adj);
+        let input_user_gain = db_to_linear(input_db);
+        let input_gain = input_user_gain * input_adjust;
+        let output_gain = db_to_linear(output_db);
+        let fade_state = models.fade_state();
+        self.gate.process(
+            &mut buffers.input[..block as usize],
+            block,
+            self.rate,
+            GateSettings {
+                enabled: engine.controls.gate_enabled(),
+                threshold_db: engine.controls.gate_threshold_db(),
+                hysteresis_db: engine.controls.gate_hysteresis_db(),
+                hold_ms: engine.controls.gate_hold_ms(),
+                release_ms: engine.controls.gate_release_ms(),
+            },
+        );
+
+        let mut input_peak = 0.0f32;
+        let mut input_clips = 0u32;
+        for (target, source) in buffers.model_input[..block as usize]
+            .iter_mut()
+            .zip(&buffers.input[..block as usize])
+        {
+            let value = *source * input_gain;
+            *target = value;
+            let magnitude = value.abs();
+            if magnitude.is_finite() {
+                input_peak = input_peak.max(magnitude);
+                if magnitude > 1.0 {
+                    input_clips += 1;
+                }
+            }
+        }
+
+        if let Some(start) = input_start {
+            let ns = start.elapsed().as_nanos() as u64;
+            engine.telemetry.record_stage(
+                &engine.telemetry.stage_input_ns,
+                &engine.telemetry.stage_input_max_ns,
+                ns,
+            );
+        }
+
+        let has_model = models.current().is_some() || fade_state.is_some();
+        let oversample_latency = models.oversample_latency(self.oversample_factor);
+        let uses_resampler = models.uses_resampler();
+        let (published_factor, published_latency) =
+            oversample_telemetry(uses_resampler, self.oversample_factor, oversample_latency);
+        engine
+            .telemetry
+            .set_oversample(published_factor, published_latency);
+        let resampler_latency = models.resampler_latency(self.rate);
+        engine
+            .telemetry
+            .resampler_latency_frames
+            .store(resampler_latency, Ordering::Relaxed);
+        let os_latency = if uses_resampler {
+            0
+        } else {
+            oversample_latency
+        };
+        let dry_delay_frames = (if has_model {
+            os_latency as usize + resampler_latency as usize
+        } else {
+            0
+        }) + cab_latency as usize;
+        dry_delay.set_delay(dry_delay_frames);
+        let dry: &[f32] = if dry_delay_frames == 0 {
+            &buffers.input[..block as usize]
+        } else {
+            dry_delay.process_block(
+                &buffers.input[..block as usize],
+                &mut buffers.bypass_dry[..block as usize],
+            );
+            &buffers.bypass_dry[..block as usize]
+        };
+
+        let inference_start = stage_metrics.then(Instant::now);
+        let len = block as usize;
+        let (current, fading) = models.current_and_fade_mut();
+        let processed: &mut [f32] = if current.is_some() || fading.is_some() {
+            if let Some(model) = current {
+                render_model(
+                    model,
+                    &buffers.model_input[..len],
+                    &mut buffers.model_output[..len],
+                    self.oversample_factor,
+                    &mut buffers.oversample_input[..],
+                    &mut buffers.oversample_output[..],
+                    &mut buffers.resample_l[..],
+                    &mut buffers.resample_r[..],
+                    &mut buffers.resample_stage[..],
+                    &mut buffers.resample_host_r[..],
+                    rt_status,
+                );
+                for sample in &mut buffers.model_output[..len] {
+                    *sample *= model.output_mult_adj;
+                }
+            } else {
+                buffers.model_output[..len].fill(0.0);
+            }
+
+            if let Some(old) = fading {
+                for (target, source) in buffers.fade_input[..len]
+                    .iter_mut()
+                    .zip(&buffers.input[..len])
+                {
+                    *target = *source * input_user_gain * old.input_mult_adj;
+                }
+                render_model(
+                    old,
+                    &buffers.fade_input[..len],
+                    &mut buffers.fade_output[..len],
+                    self.oversample_factor,
+                    &mut buffers.oversample_input[..],
+                    &mut buffers.oversample_output[..],
+                    &mut buffers.resample_l[..],
+                    &mut buffers.resample_r[..],
+                    &mut buffers.resample_stage[..],
+                    &mut buffers.resample_host_r[..],
+                    rt_status,
+                );
+                for sample in &mut buffers.fade_output[..len] {
+                    *sample *= old.output_mult_adj;
+                }
+                if let Some((start, step, _)) = fade_state {
+                    for (index, sample) in buffers.model_output[..len].iter_mut().enumerate() {
+                        let mix = (start + step * index as f32).clamp(0.0, 1.0);
+                        *sample = *sample * mix + buffers.fade_output[index] * (1.0 - mix);
+                    }
+                }
+            }
+
+            for sample in &mut buffers.model_output[..len] {
+                *sample *= output_gain;
+            }
+            &mut buffers.model_output[..len]
+        } else {
+            for (target, source) in buffers.output[..len].iter_mut().zip(&buffers.input[..len]) {
+                *target = *source * input_gain * output_gain;
+            }
+            &mut buffers.output[..len]
+        };
+        models.advance_fade(len);
+        if let Some(start) = inference_start {
+            let ns = start.elapsed().as_nanos() as u64;
+            engine.telemetry.record_stage(
+                &engine.telemetry.stage_inference_ns,
+                &engine.telemetry.stage_inference_max_ns,
+                ns,
+            );
+        }
+
+        let cab_start = stage_metrics.then(Instant::now);
+        cab.process(processed, cab_enabled, Some(rt_status));
+        if let Some(start) = cab_start {
+            let ns = start.elapsed().as_nanos() as u64;
+            engine.telemetry.record_stage(
+                &engine.telemetry.stage_cab_ns,
+                &engine.telemetry.stage_cab_max_ns,
+                ns,
+            );
+        }
+        check_rt_status(engine, rt_status);
+        self.bypass
+            .mix(engine.controls.bypass(), dry, processed, block);
+
+        let (output_peak, output_clips) = block_peak(processed);
+        engine
+            .telemetry
+            .set_levels(input_peak, input_clips, output_peak, output_clips);
+
+        let output_start = stage_metrics.then(Instant::now);
+        convert::mono_to_playback(
+            processed,
+            &mut buffers.playback_raw[..playback_needed],
+            block,
+            playback_config.channels,
+            playback_config.format,
+        )
+        .unwrap_or_else(|_| buffers.playback_raw[..playback_needed].fill(0));
+        if let Some(start) = output_start {
+            let ns = start.elapsed().as_nanos() as u64;
+            engine.telemetry.record_stage(
+                &engine.telemetry.stage_output_ns,
+                &engine.telemetry.stage_output_max_ns,
+                ns,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_model(
+    model: &mut LoadedNam,
+    input: &[f32],
+    output: &mut [f32],
+    factor: u8,
+    os_input: &mut [f32],
+    os_output: &mut [f32],
+    resample_l: &mut [f32],
+    resample_r: &mut [f32],
+    resample_stage: &mut [f32],
+    resample_host_r: &mut [f32],
+    rt_status: &RtStatusFlags,
+) {
+    let len = input.len();
+    if let Some(resampler) = model.resampler.as_mut() {
+        let input_progress = resampler.process_input_mono(input, resample_l, resample_r);
+        let model_len = input_progress.samples_written;
+        let carry_len = model.resample_carry_len.min(model.resample_carry.len());
+        let total = carry_len + model_len;
+        if total > resample_stage.len() {
+            output.fill(0.0);
+            return;
+        }
+        resample_stage[..carry_len].copy_from_slice(&model.resample_carry[..carry_len]);
+        model.model.process(
+            &resample_l[..model_len],
+            &mut resample_stage[carry_len..total],
+        );
+        let output_progress = resampler.process_output_mono(
+            &resample_stage[..total],
+            &mut output[..len],
+            &mut resample_host_r[..len],
+        );
+        let consumed = output_progress.samples_read.min(total);
+        let leftover = total - consumed;
+        model.resample_carry[..leftover].copy_from_slice(&resample_stage[consumed..total]);
+        model.resample_carry_len = leftover;
+        output[output_progress.samples_written..len].fill(0.0);
+        return;
+    }
+    match factor {
+        1 => {
+            if model.os_factor != 1 {
+                model.os_x2.reset();
+                model.os_factor = 1;
+            }
+            let os_len = model
+                .os_x2
+                .upsample(input, &mut os_input[..len * 2], Some(rt_status));
+            model
+                .model
+                .process(&os_input[..os_len], &mut os_output[..os_len]);
+            model
+                .os_x2
+                .downsample(&os_output[..os_len], &mut output[..len], Some(rt_status));
+        }
+        2 => {
+            if model.os_factor != 2 {
+                model.os_x4.reset();
+                model.os_factor = 2;
+            }
+            let os_len = model
+                .os_x4
+                .upsample(input, &mut os_input[..len * 4], Some(rt_status));
+            model
+                .model
+                .process(&os_input[..os_len], &mut os_output[..os_len]);
+            model
+                .os_x4
+                .downsample(&os_output[..os_len], &mut output[..len], Some(rt_status));
+        }
+        _ => {
+            model.os_factor = 0;
+            model.model.process(input, &mut output[..len]);
+        }
+    }
+}
+
+fn check_rt_status(engine: &EngineShared, rt_status: &RtStatusFlags) {
+    let flags = [
+        RT_STATUS_HOST_CONTRACT_VIOLATION,
+        RT_STATUS_CABSIM_CONTRACT_VIOLATION,
+        RT_STATUS_NON_FINITE_INPUT_DETECTED,
+    ];
+    let mut violated = false;
+    for flag in flags {
+        if rt_status.check_flag(flag) {
+            rt_status.clear_flag(flag);
+            violated = true;
+        }
+    }
+    if violated {
+        engine
+            .telemetry
+            .notice
+            .write("Violation de contrat DSP détectée et contenue.".as_bytes());
+    }
+}
+
+fn oversample_telemetry(uses_resampler: bool, factor: u8, latency: u32) -> (u8, u32) {
+    if uses_resampler {
+        (0, 0)
+    } else {
+        (factor, latency)
+    }
+}
+
+fn db_to_linear(db: f32) -> f32 {
+    10.0f32.powf(db / 20.0)
+}
+
+fn update_delays(engine: &EngineShared, duplex: &mut Duplex, block: u32, rate: u32) {
+    let (capture_delay, playback_delay) = duplex.delays();
+    if let Some(delay) = capture_delay {
+        engine
+            .telemetry
+            .capture_delay_frames
+            .store(delay, Ordering::Relaxed);
+    }
+    if let Some(delay) = playback_delay {
+        engine
+            .telemetry
+            .playback_delay_frames
+            .store(delay, Ordering::Relaxed);
+    }
+    if let (Some(capture), Some(playback)) = (capture_delay, playback_delay) {
+        let oversample = engine
+            .telemetry
+            .oversample_latency_frames
+            .load(Ordering::Relaxed);
+        let resampler = engine
+            .telemetry
+            .resampler_latency_frames
+            .load(Ordering::Relaxed);
+        let cab = engine.telemetry.cab_latency_frames.load(Ordering::Relaxed);
+        let queued = capture.max(0) as f64
+            + playback.max(0) as f64
+            + f64::from(block)
+            + f64::from(oversample)
+            + f64::from(resampler)
+            + f64::from(cab);
+        let latency_us = queued / f64::from(rate) * 1.0e6;
+        engine.telemetry.estimated_latency_us.store(
+            latency_us.min(f64::from(u32::MAX)) as u32,
+            Ordering::Relaxed,
+        );
+    }
+}
+
+struct AudioGuard;
+
+impl AudioGuard {
+    fn enter() -> Self {
+        alloc_audit::enter_audio();
+        Self
+    }
+}
+
+impl Drop for AudioGuard {
+    fn drop(&mut self) {
+        alloc_audit::leave_audio();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversample_telemetry_restores_the_normal_path() {
+        assert_eq!(oversample_telemetry(true, 2, 96), (0, 0));
+        assert_eq!(oversample_telemetry(false, 2, 96), (2, 96));
+    }
+
+    #[test]
+    fn rollback_flag_is_set_when_restoring_the_previous_config() {
+        let engine = EngineShared::new();
+        let path = std::path::PathBuf::from("/tmp/current.nam");
+        *lock(&engine.desired_model) = Some(path.clone());
+        let restore = EngineConfig {
+            device: "hw:1,0".to_string(),
+            period: 128,
+            buffer: 256,
+            rate: 48_000,
+            input_channel: 0,
+            rt_priority: 70,
+            no_rt: false,
+            rt_hardening: false,
+            initial_model: None,
+        };
+        let returned = restore_after_refusal(
+            &engine,
+            restore,
+            &AppError::Audio("refus de test".to_string()),
+        );
+        assert!(engine.rollback.load(Ordering::Acquire));
+        assert_eq!(returned.initial_model.as_deref(), Some(path.as_path()));
+        assert_eq!(returned.period, 128);
+    }
+
+    #[test]
+    fn rollback_only_for_setup_failures_once() {
+        assert!(should_rollback(true, true, false));
+        assert!(!should_rollback(true, false, false));
+        assert!(!should_rollback(true, true, true));
+        assert!(!should_rollback(false, true, false));
+    }
+}
+
+#[cfg(test)]
+mod resampler_tests {
+    use super::*;
+    use std::path::Path;
+
+    use crate::ipc::ModelPath;
+    use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
+    use neural_amp_modeler_rs::dsp::resampler::NamResampler;
+    use neural_amp_modeler_rs::models::NamModel;
+    use neural_amp_modeler_rs::prelude::*;
+
+    #[test]
+    fn resampler_consumes_a_host_block_at_the_supported_maximum_rate() {
+        let mut resampler = NamResampler::new_simple(48_000, 176_400).expect("resampler");
+        let host = vec![0.1f32; 1024];
+        let mut left = vec![0.0f32; 4096];
+        let mut right = vec![0.0f32; 4096];
+        let progress = resampler.process_input_mono(&host, &mut left, &mut right);
+        assert_eq!(progress.samples_read, host.len());
+        assert!(progress.samples_written <= 4096);
+        assert!(left[..progress.samples_written]
+            .iter()
+            .all(|sample| sample.is_finite()));
+    }
+
+    #[test]
+    fn render_model_carries_output_resampler_leftovers() {
+        let system = SystemSnapshot::capture();
+        let json = br#"{"version":"0.7.0","architecture":"Linear",
+            "config":{"receptive_field":1,"bias":false},"weights":[1.0],
+            "sample_rate":44100}"#;
+        let mut pair =
+            load_and_build_model_from_bytes(json, &system, false, LoadOptions::default())
+                .expect("synthetic 44.1 kHz model");
+        let mut model = pair.model_l.take().expect("model");
+        model.set_max_buffer_size(4096).expect("max block");
+        model.reset(44_100, 4096).expect("reset");
+        let resampler = NamResampler::new_simple(48_000, 44_100).expect("resampler");
+        let mut loaded = LoadedNam {
+            model,
+            sample_rate: 44_100,
+            resampler: Some(resampler),
+            os_x2: Box::new(OversampleEngine::new(OversampleFactor::X2, 1024).expect("x2")),
+            os_x4: Box::new(OversampleEngine::new(OversampleFactor::X4, 1024).expect("x4")),
+            os_factor: 0,
+            resample_carry: vec![0.0; 4096 + 512],
+            resample_carry_len: 0,
+            path: ModelPath::from_path(Path::new("/tmp/resample.nam")).expect("path"),
+            quality: 1.0,
+            input_mult_adj: 1.0,
+            output_mult_adj: 1.0,
+            architecture: "Linear".to_string(),
+            topology: "test".to_string(),
+            dispatch_profile: "specialized",
+            supports_quality: false,
+            cost_ns_per_sample: 0.0,
+            details: String::new(),
+        };
+
+        let input = vec![0.1f32; 1024];
+        let mut output = vec![0.0f32; 1024];
+        let mut resample_l = vec![0.0f32; 4096];
+        let mut resample_r = vec![0.0f32; 4096];
+        let mut resample_stage = vec![0.0f32; 4608];
+        let mut host_r = vec![0.0f32; 1024];
+        let rt = RtStatusFlags::new();
+        crate::alloc_audit::enter_audio();
+        let allocs = crate::alloc_audit::allocations();
+        let deallocs = crate::alloc_audit::deallocations();
+        for _ in 0..4 {
+            render_model(
+                &mut loaded,
+                &input,
+                &mut output,
+                0,
+                &mut [],
+                &mut [],
+                &mut resample_l,
+                &mut resample_r,
+                &mut resample_stage,
+                &mut host_r,
+                &rt,
+            );
+            assert!(output.iter().all(|sample| sample.is_finite()));
+        }
+        assert_eq!(crate::alloc_audit::allocations(), allocs);
+        assert_eq!(crate::alloc_audit::deallocations(), deallocs);
+        crate::alloc_audit::leave_audio();
+        assert!(loaded.resample_carry_len < loaded.resample_carry.len());
+    }
+}
+
+#[cfg(test)]
+mod overlap_regression_tests {
+    use super::*;
+    use crate::ipc::ModelPath;
+    use neural_amp_modeler_rs::models::NamModel;
+    use neural_amp_modeler_rs::prelude::*;
+
+    fn identity_model(path: &str) -> LoadedNam {
+        let system = SystemSnapshot::capture();
+        let json = br#"{"version":"0.7.0","architecture":"Linear",
+            "config":{"receptive_field":1,"bias":false},"weights":[1.0],
+            "sample_rate":48000}"#;
+        let mut pair =
+            load_and_build_model_from_bytes(json, &system, false, LoadOptions::default())
+                .expect("synthetic model");
+        let mut model = pair.model_l.take().expect("mono model");
+        model.set_max_buffer_size(1024).expect("max block");
+        model.reset(48_000, 1024).expect("reset");
+        LoadedNam {
+            model,
+            sample_rate: 48_000,
+            resampler: None,
+            os_x2: Box::new(OversampleEngine::new(OversampleFactor::X2, 1024).expect("x2")),
+            os_x4: Box::new(OversampleEngine::new(OversampleFactor::X4, 1024).expect("x4")),
+            os_factor: 0,
+            resample_carry: Vec::new(),
+            resample_carry_len: 0,
+            path: ModelPath::from_path(std::path::Path::new(path)).expect("path"),
+            quality: 1.0,
+            input_mult_adj: 1.0,
+            output_mult_adj: 1.0,
+            architecture: "Linear".to_string(),
+            topology: "identity".to_string(),
+            dispatch_profile: "specialized",
+            supports_quality: false,
+            cost_ns_per_sample: 0.0,
+            details: String::new(),
+        }
+    }
+
+    fn render(
+        model: &mut LoadedNam,
+        input: &[f32],
+        output: &mut [f32],
+        os_in: &mut [f32],
+        os_out: &mut [f32],
+        rt: &RtStatusFlags,
+    ) {
+        let mut rl = [];
+        let mut rr = [];
+        let mut stage = [];
+        let mut host_r = [];
+        render_model(
+            model,
+            input,
+            output,
+            1,
+            os_in,
+            os_out,
+            &mut rl,
+            &mut rr,
+            &mut stage,
+            &mut host_r,
+            rt,
+        );
+    }
+
+    #[test]
+    fn model_switch_does_not_reuse_the_wrong_oversampling_history() {
+        let mut old = identity_model("/tmp/old.nam");
+        let mut new = identity_model("/tmp/new.nam");
+        let block = 128;
+        let mut os_in = vec![0.0f32; block * 2];
+        let mut os_out = vec![0.0f32; block * 2];
+        let rt = RtStatusFlags::new();
+        let mut input = vec![0.0f32; block];
+        let mut old_out = vec![0.0f32; block];
+        let mut new_out = vec![0.0f32; block];
+        let mut fade_out = vec![0.0f32; block];
+        let mut phase = 0.0f32;
+
+        let fill_sine = |input: &mut [f32], phase: &mut f32| {
+            for sample in input.iter_mut() {
+                *sample = 0.8 * phase.sin();
+                *phase += 0.01;
+            }
+        };
+        for _ in 0..8 {
+            fill_sine(&mut input, &mut phase);
+            render(&mut old, &input, &mut old_out, &mut os_in, &mut os_out, &rt);
+        }
+        let last_old = old_out[block - 1];
+        fill_sine(&mut input, &mut phase);
+        render(&mut new, &input, &mut new_out, &mut os_in, &mut os_out, &rt);
+        render(
+            &mut old,
+            &input,
+            &mut fade_out,
+            &mut os_in,
+            &mut os_out,
+            &rt,
+        );
+        let seam = (fade_out[0] - last_old).abs();
+        assert!(
+            seam < 0.02,
+            "oversampling seam at model switch is {seam:.3} (expected ~0.02)"
+        );
+    }
+}
+
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod engine_tests;

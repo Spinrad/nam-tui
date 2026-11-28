@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Fail closed on any version/control inconsistency.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+export PATH="$HOME/.cargo/bin:$PATH"
+
+fail() { printf 'check-release: %s\n' "$*" >&2; exit 1; }
+
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+[ -n "$version" ] || fail "version Cargo.toml absente"
+grep -q "version = \"$version\"" Cargo.lock || fail "Cargo.lock désynchronisé"
+grep -q "^## \[$version\]" CHANGELOG.md || fail "CHANGELOG sans section $version"
+grep -q "El Finlandés" CHANGELOG.md || fail "nom de code absent du CHANGELOG"
+
+tag="${1:-v$version}"
+git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null || fail "tag $tag absent"
+git merge-base --is-ancestor "$(git rev-parse "$tag")" HEAD || fail "tag non ancêtre de HEAD"
+
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --lib
+cargo test --locked --test nam_offline
+cargo doc --no-deps --locked
+cargo deny check
+cargo audit
+
+archive="dist/nam-tui-$version-linux-x86_64.tar.gz"
+if [ ! -f "$archive" ]; then
+    if [ ! -x target/debug/nam-tui ] && [ ! -x target/release/nam-tui ]; then
+        cargo build --locked
+    fi
+    bin=target/debug/nam-tui
+    [ -x "$bin" ] || bin=target/release/nam-tui
+fi
+if [ -f "$archive" ]; then
+    [ -f "$archive.sha256" ] || fail "checksum archive absent"
+    if grep -q '/' "$archive.sha256"; then
+        fail "le .sha256 contient un chemin absolu"
+    fi
+    (cd dist && sha256sum -c "$(basename "$archive").sha256")
+    manifest=$(tar -xOzf "$archive" "$(basename "$archive" .tar.gz)/SHA256SUMS")
+    if printf '%s\n' "$manifest" | grep -qE '^/|\.\.'; then
+        fail "SHA256SUMS contient un chemin absolu ou .."
+    fi
+    tmp=$(mktemp -d)
+    extract=$(mktemp -d)
+    trap 'rm -rf "$tmp" "$extract"' EXIT
+    cp "$archive" "$archive.sha256" "$tmp/"
+    (cd "$tmp" && sha256sum -c "$(basename "$archive").sha256")
+    tar -xzf "$archive" -C "$extract"
+    rootdir="$extract/$(basename "$archive" .tar.gz)"
+    (cd "$rootdir" && sha256sum -c SHA256SUMS)
+    bin="$rootdir/nam-tui"
+    found=$(cd "$rootdir" && find . -type f ! -name SHA256SUMS -printf '%P\n' | sort)
+    listed=$(printf '%s\n' "$manifest" | awk '{print $2}' | sort)
+    if [ "$found" != "$listed" ]; then
+        fail "SHA256SUMS ne couvre pas exactement les fichiers de l'archive"
+    fi
+fi
+out=$("$bin" --version)
+printf '%s\n' "$out"
+case "$out" in
+    "nam-tui $version « El Finlandés »") ;;
+    *) fail "--version incohérent : $out" ;;
+esac
+slash_home="/""home/"
+cache_home=".cargo""-home"
+rustup_home=".rustup""-home"
+dev_path="Dev/""NAMTUI"
+user_name="vin""ce"
+host_name="Gil""gamesh"
+if strings "$bin" | grep -Eq "$slash_home|$dev_path|$cache_home|$rustup_home|$user_name|$host_name"; then
+    fail "le binaire contient un chemin ou une identité interdite"
+fi
+
+printf 'check-release: OK (%s)\n' "$version"

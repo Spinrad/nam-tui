@@ -1,0 +1,293 @@
+//! Off-real-time metrics snapshots for diagnostics and benchmarks.
+
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+
+use crate::cli::Config;
+use crate::shared::EngineShared;
+
+#[derive(Serialize)]
+struct Snapshot {
+    schema_version: u32,
+    generated_unix_seconds: u64,
+    package_version: &'static str,
+    metrics_enabled: bool,
+    config: ConfigSnapshot,
+    audio: AudioSnapshot,
+    model_profile: String,
+    stages: Stages,
+    rt: RtSnapshot,
+    quality: QualitySnapshot,
+    kernel: KernelSnapshot,
+}
+
+#[derive(Serialize)]
+struct ConfigSnapshot {
+    device: String,
+    period: u32,
+    buffer: u32,
+    rate: u32,
+    input_channel: u32,
+    no_rt: bool,
+    rt_hardening: bool,
+    rt_priority: i32,
+    model: Option<String>,
+    ir: Option<String>,
+}
+
+#[derive(Serialize)]
+struct AudioSnapshot {
+    blocks: u64,
+    process_total_ns: u64,
+    process_last_ns: u64,
+    process_max_ns: u64,
+    capture_xruns: u64,
+    playback_xruns: u64,
+    playback_timeouts: u64,
+    discarded_frames: u64,
+    late_cycles: u64,
+    audio_allocations: u64,
+    audio_deallocations: u64,
+    estimated_latency_us: u32,
+    model_profile: String,
+    oversample_factor: u8,
+    oversample_latency_frames: u32,
+    resampler_latency_frames: u32,
+    cab_latency_frames: u32,
+}
+
+#[derive(Serialize)]
+struct Stages {
+    input_avg_ns: f64,
+    input_max_ns: u64,
+    inference_avg_ns: f64,
+    inference_max_ns: u64,
+    cab_avg_ns: f64,
+    cab_max_ns: u64,
+    output_avg_ns: f64,
+    output_max_ns: u64,
+}
+
+#[derive(Serialize)]
+struct RtSnapshot {
+    policy: u8,
+    priority: i32,
+    cpu: i32,
+    tid: i64,
+    sched_err: i32,
+    getsched_err: i32,
+    affinity_err: i32,
+    isolated: bool,
+    reason: String,
+    housekeeping_cpus: String,
+    mlock: bool,
+}
+
+#[derive(Serialize)]
+struct QualitySnapshot {
+    ceiling: f32,
+    effective: f32,
+    applied: f32,
+    supported: bool,
+    adaptive_state: u8,
+    backoff_seconds: u32,
+}
+
+#[derive(Serialize)]
+struct KernelSnapshot {
+    osrelease: String,
+    arch: &'static str,
+    cpus_allowed: String,
+    transparent_hugepage: String,
+    cpu_governor: String,
+    irq_lines: Vec<String>,
+}
+
+impl Snapshot {
+    fn capture(engine: &EngineShared, config: &Config) -> Self {
+        let t = &engine.telemetry;
+        let blocks = t.blocks.load(Ordering::Relaxed);
+        let average = |sum: &std::sync::atomic::AtomicU64| {
+            if blocks == 0 {
+                0.0
+            } else {
+                sum.load(Ordering::Relaxed) as f64 / blocks as f64
+            }
+        };
+        let cpu = t.rt_cpu.load(Ordering::Relaxed);
+        Self {
+            schema_version: 1,
+            generated_unix_seconds: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+            package_version: env!("CARGO_PKG_VERSION"),
+            metrics_enabled: t.metrics_enabled.load(Ordering::Relaxed),
+            config: ConfigSnapshot {
+                device: config.device.clone(),
+                period: config.period,
+                buffer: config.buffer,
+                rate: config.rate,
+                input_channel: config.input_channel,
+                no_rt: config.no_rt,
+                rt_hardening: config.rt_hardening,
+                rt_priority: config.rt_priority,
+                model: config.model.as_ref().map(|p| p.display().to_string()),
+                ir: config.initial_ir.as_ref().map(|p| p.display().to_string()),
+            },
+            audio: AudioSnapshot {
+                blocks,
+                process_total_ns: t.process_total_ns.load(Ordering::Relaxed),
+                process_last_ns: t.last_process_ns.load(Ordering::Relaxed),
+                process_max_ns: t.process_max_ns.load(Ordering::Relaxed),
+                capture_xruns: t.capture_xruns.load(Ordering::Relaxed),
+                playback_xruns: t.playback_xruns.load(Ordering::Relaxed),
+                playback_timeouts: t.playback_timeouts.load(Ordering::Relaxed),
+                discarded_frames: t.discarded_frames.load(Ordering::Relaxed),
+                late_cycles: t.late_cycles.load(Ordering::Relaxed),
+                audio_allocations: t.audio_allocations.load(Ordering::Relaxed),
+                audio_deallocations: t.audio_deallocations.load(Ordering::Relaxed),
+                estimated_latency_us: t.estimated_latency_us.load(Ordering::Relaxed),
+                model_profile: t.model_profile.read(),
+                oversample_factor: t.oversample_factor.load(Ordering::Relaxed),
+                oversample_latency_frames: t.oversample_latency_frames.load(Ordering::Relaxed),
+                resampler_latency_frames: t.resampler_latency_frames.load(Ordering::Relaxed),
+                cab_latency_frames: t.cab_latency_frames.load(Ordering::Relaxed),
+            },
+            model_profile: t.model_profile.read(),
+            stages: Stages {
+                input_avg_ns: average(&t.stage_input_ns),
+                input_max_ns: t.stage_input_max_ns.load(Ordering::Relaxed),
+                inference_avg_ns: average(&t.stage_inference_ns),
+                inference_max_ns: t.stage_inference_max_ns.load(Ordering::Relaxed),
+                cab_avg_ns: average(&t.stage_cab_ns),
+                cab_max_ns: t.stage_cab_max_ns.load(Ordering::Relaxed),
+                output_avg_ns: average(&t.stage_output_ns),
+                output_max_ns: t.stage_output_max_ns.load(Ordering::Relaxed),
+            },
+            rt: RtSnapshot {
+                policy: t.rt_policy.load(Ordering::Relaxed),
+                priority: t.rt_priority.load(Ordering::Relaxed),
+                cpu,
+                tid: t.rt_tid.load(Ordering::Relaxed),
+                sched_err: t.rt_sched_err.load(Ordering::Relaxed),
+                getsched_err: t.rt_getsched_err.load(Ordering::Relaxed),
+                affinity_err: t.rt_affinity_err.load(Ordering::Relaxed),
+                isolated: t.rt_isolated.load(Ordering::Relaxed),
+                reason: t.rt_reason.read(),
+                housekeeping_cpus: t.rt_housekeeping.read(),
+                mlock: t.mlock.load(Ordering::Relaxed),
+            },
+            quality: QualitySnapshot {
+                ceiling: f32::from_bits(t.quality_ceiling.load(Ordering::Relaxed)),
+                effective: f32::from_bits(t.effective_quality.load(Ordering::Relaxed)),
+                applied: f32::from_bits(t.applied_quality.load(Ordering::Relaxed)),
+                supported: t.quality_supported.load(Ordering::Relaxed),
+                adaptive_state: t.adaptive_state.load(Ordering::Relaxed),
+                backoff_seconds: t.quality_backoff_secs.load(Ordering::Relaxed),
+            },
+            kernel: KernelSnapshot {
+                osrelease: read_trim("/proc/sys/kernel/osrelease"),
+                arch: std::env::consts::ARCH,
+                cpus_allowed: proc_status_field("Cpus_allowed_list"),
+                transparent_hugepage: read_trim("/sys/kernel/mm/transparent_hugepage/enabled"),
+                cpu_governor: if cpu >= 0 {
+                    read_trim(&format!(
+                        "/sys/devices/system/cpu/cpu{cpu}/cpufreq/scaling_governor"
+                    ))
+                } else {
+                    String::new()
+                },
+                irq_lines: irq_lines(),
+            },
+        }
+    }
+}
+
+fn read_trim(path: &str) -> String {
+    std::fs::read_to_string(path)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn proc_status_field(name: &str) -> String {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(&format!("{name}:")))
+                .map(|value| value.trim().to_string())
+        })
+        .unwrap_or_default()
+}
+
+fn irq_lines() -> Vec<String> {
+    std::fs::read_to_string("/proc/interrupts")
+        .map(|text| {
+            text.lines()
+                .filter(|line| {
+                    let lower = line.to_ascii_lowercase();
+                    lower.contains("snd")
+                        || lower.contains("xhci")
+                        || lower.contains("usb")
+                        || lower.contains("hda")
+                })
+                .take(32)
+                .map(|line| line.trim().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn write_snapshot(
+    engine: &EngineShared,
+    config: &Config,
+    path: &Path,
+) -> std::result::Result<(), String> {
+    let snapshot = Snapshot::capture(engine, config);
+    let json = serde_json::to_vec_pretty(&snapshot)
+        .map_err(|error| format!("sérialisation des métriques : {error}"))?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("création de {} : {error}", parent.display()))?;
+        }
+    }
+    std::fs::write(path, json).map_err(|error| format!("écriture de {} : {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_can_be_written_to_disk() {
+        let engine = EngineShared::new();
+        let config = Config::default();
+        let path =
+            std::env::temp_dir().join(format!("nam-tui-metrics-{}.json", std::process::id()));
+        write_snapshot(&engine, &config, &path).expect("write");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(value["schema_version"], 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn snapshot_is_valid_json() {
+        let engine = EngineShared::new();
+        engine
+            .telemetry
+            .metrics_enabled
+            .store(true, Ordering::Relaxed);
+        engine.telemetry.record_cycle(1000);
+        let config = Config::default();
+        let snapshot = Snapshot::capture(&engine, &config);
+        let json = serde_json::to_value(snapshot).expect("json");
+        assert_eq!(json["schema_version"], 1);
+        assert_eq!(json["audio"]["blocks"], 1);
+        assert!(json["kernel"]["osrelease"].is_string());
+    }
+}

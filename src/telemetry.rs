@@ -1,0 +1,818 @@
+//! Lock-free telemetry published by the audio thread and read by the UI.
+//!
+//! The audio thread only performs atomic stores and one O(1) histogram update
+//! per cycle.  Percentile computation happens in the UI thread.
+
+use std::sync::atomic::{
+    AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering,
+};
+
+pub const HIST_BUCKETS: usize = 2048;
+/// Telemetry sentinel for an adaptive controller that is off.
+pub const ADAPTIVE_STATE_OFF: u8 = 255;
+pub const HIST_BUCKET_NS: u64 = 10_000;
+pub const TEXT_CAPACITY: usize = 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum EngineState {
+    Starting = 0,
+    Running = 1,
+    Recovering = 2,
+    Stopped = 3,
+    Error = 4,
+}
+
+impl EngineState {
+    pub fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Running,
+            2 => Self::Recovering,
+            3 => Self::Stopped,
+            4 => Self::Error,
+            _ => Self::Starting,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ModelState {
+    None = 0,
+    Loading = 1,
+    Active = 2,
+    Failed = 3,
+}
+
+impl ModelState {
+    pub fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Loading,
+            2 => Self::Active,
+            3 => Self::Failed,
+            _ => Self::None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FormatCode {
+    Unknown = 0,
+    FloatLe = 1,
+    S32Le = 2,
+    S16Le = 3,
+}
+
+impl FormatCode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FloatLe => "f32",
+            Self::S32Le => "s32",
+            Self::S16Le => "s16",
+            Self::Unknown => "?",
+        }
+    }
+
+    pub fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::FloatLe,
+            2 => Self::S32Le,
+            3 => Self::S16Le,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// A small bounded text cell with atomic bytes and a try-lock serializing
+/// writers.
+///
+/// The reader uses a sequence number and retries during a write.  Unlike a
+/// byte-buffer seqlock, every buffer access is atomic, so concurrent read/write
+/// is not a data race.  Writers never block: a writer that loses the lock drops
+/// its update, which is appropriate for diagnostic text on the audio thread.
+pub struct SharedText {
+    seq: AtomicU32,
+    len: AtomicU32,
+    writer: AtomicBool,
+    buffer: [AtomicU8; TEXT_CAPACITY],
+}
+
+struct WriterGuard<'a>(&'a AtomicBool);
+
+impl<'a> WriterGuard<'a> {
+    fn try_acquire(lock: &'a AtomicBool) -> Option<Self> {
+        lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .ok()
+            .map(|_| Self(lock))
+    }
+}
+
+impl Drop for WriterGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl SharedText {
+    pub fn new() -> Self {
+        Self {
+            seq: AtomicU32::new(0),
+            len: AtomicU32::new(0),
+            writer: AtomicBool::new(false),
+            buffer: std::array::from_fn(|_| AtomicU8::new(0)),
+        }
+    }
+
+    pub fn write(&self, value: &[u8]) {
+        let Some(_guard) = WriterGuard::try_acquire(&self.writer) else {
+            return;
+        };
+        let length = value.len().min(TEXT_CAPACITY);
+        self.seq.fetch_add(1, Ordering::AcqRel);
+        for (slot, byte) in self.buffer.iter().zip(value.iter()).take(length) {
+            slot.store(*byte, Ordering::Relaxed);
+        }
+        self.len.store(length as u32, Ordering::Release);
+        self.seq.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn clear(&self) {
+        self.write(&[]);
+    }
+
+    pub fn read(&self) -> String {
+        let mut local = [0u8; TEXT_CAPACITY];
+        loop {
+            let first = self.seq.load(Ordering::Acquire);
+            if first & 1 != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let length = (self.len.load(Ordering::Acquire) as usize).min(TEXT_CAPACITY);
+            for (destination, slot) in local.iter_mut().zip(self.buffer.iter()).take(length) {
+                *destination = slot.load(Ordering::Relaxed);
+            }
+            let second = self.seq.load(Ordering::Acquire);
+            if first == second && second & 1 == 0 {
+                return String::from_utf8_lossy(&local[..length]).into_owned();
+            }
+            std::hint::spin_loop();
+        }
+    }
+}
+
+impl Default for SharedText {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// UI-side DSP load meter. It owns the previous counter snapshot and never
+/// writes to the audio telemetry.
+#[derive(Debug, Default)]
+pub struct LoadMeter {
+    last_blocks: u64,
+    last_total_ns: u64,
+    last_period: u32,
+    last_rate: u32,
+    load: f32,
+}
+
+impl LoadMeter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn update(&mut self, blocks: u64, total_ns: u64, period_frames: u32, rate: u32) -> f32 {
+        if period_frames == 0 || rate == 0 {
+            return self.load;
+        }
+        if blocks < self.last_blocks
+            || total_ns < self.last_total_ns
+            || period_frames != self.last_period
+            || rate != self.last_rate
+        {
+            self.last_blocks = blocks;
+            self.last_total_ns = total_ns;
+            self.last_period = period_frames;
+            self.last_rate = rate;
+            self.load = 0.0;
+            return 0.0;
+        }
+        let delta_blocks = blocks - self.last_blocks;
+        let delta_ns = total_ns - self.last_total_ns;
+        self.last_blocks = blocks;
+        self.last_total_ns = total_ns;
+        self.last_period = period_frames;
+        self.last_rate = rate;
+        if delta_blocks == 0 {
+            return self.load;
+        }
+        let budget_ns = f64::from(period_frames) * 1.0e9 / f64::from(rate);
+        let average_ns = delta_ns as f64 / delta_blocks as f64;
+        self.load = (average_ns / budget_ns * 100.0) as f32;
+        self.load
+    }
+
+    pub fn load(&self) -> f32 {
+        self.load
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Percentiles {
+    pub count: u64,
+    pub p50_us: f32,
+    pub p95_us: f32,
+    pub p99_us: f32,
+    pub p999_us: f32,
+    pub max_us: f32,
+}
+
+pub struct Telemetry {
+    pub engine_state: AtomicU8,
+    pub model_state: AtomicU8,
+    pub model_path: SharedText,
+    pub model_message: SharedText,
+    pub loader_message: SharedText,
+    pub notice: SharedText,
+    pub alsa_message: SharedText,
+    pub model_arch: SharedText,
+    pub model_topology: SharedText,
+    pub model_profile: SharedText,
+
+    pub sample_rate: AtomicU32,
+    pub period_frames: AtomicU32,
+    pub buffer_frames: AtomicU32,
+    pub periods: AtomicU32,
+    pub capture_period_frames: AtomicU32,
+    pub capture_buffer_frames: AtomicU32,
+    pub playback_period_frames: AtomicU32,
+    pub playback_buffer_frames: AtomicU32,
+    pub input_channel: AtomicU32,
+    pub capture_channels: AtomicU32,
+    pub playback_channels: AtomicU32,
+    pub capture_format: AtomicU8,
+    pub playback_format: AtomicU8,
+    pub linked: AtomicBool,
+    pub loader_alive: AtomicBool,
+    pub quality_supported: AtomicBool,
+    pub applied_quality: AtomicU32,
+    pub effective_quality: AtomicU32,
+    pub quality_ceiling: AtomicU32,
+    pub adaptive_state: AtomicU8,
+    pub quality_backoff_secs: AtomicU32,
+    pub rt_policy: AtomicU8,
+    pub rt_priority: AtomicI32,
+    pub rt_cpu: AtomicI32,
+    pub rt_tid: AtomicI64,
+    pub rt_sched_err: AtomicI32,
+    pub rt_getsched_err: AtomicI32,
+    pub rt_affinity_err: AtomicI32,
+    pub rt_isolated: AtomicBool,
+    pub rt_reason: SharedText,
+    pub rt_housekeeping: SharedText,
+    pub mlock: AtomicBool,
+
+    pub blocks: AtomicU64,
+    pub process_total_ns: AtomicU64,
+    pub last_process_ns: AtomicU64,
+    pub process_max_ns: AtomicU64,
+    /// Optional stage timers. Enabled only for benchmarks/diagnostics.
+    pub metrics_enabled: AtomicBool,
+    pub stage_input_ns: AtomicU64,
+    pub stage_inference_ns: AtomicU64,
+    pub stage_cab_ns: AtomicU64,
+    pub stage_output_ns: AtomicU64,
+    pub stage_input_max_ns: AtomicU64,
+    pub stage_inference_max_ns: AtomicU64,
+    pub stage_cab_max_ns: AtomicU64,
+    pub stage_output_max_ns: AtomicU64,
+    pub histogram: [AtomicU32; HIST_BUCKETS],
+
+    pub capture_xruns: AtomicU64,
+    pub playback_xruns: AtomicU64,
+    pub playback_timeouts: AtomicU64,
+    pub discarded_frames: AtomicU64,
+    pub late_cycles: AtomicU64,
+    pub model_loads: AtomicU64,
+    pub model_failures: AtomicU64,
+    pub model_cost_ns: AtomicU32,
+    pub model_sample_rate: AtomicU32,
+    pub model_details: SharedText,
+    pub loader_progress: AtomicU8,
+    pub oversample_factor: AtomicU8,
+    pub oversample_latency_frames: AtomicU32,
+    pub resampler_latency_frames: AtomicU32,
+    pub cab_active: AtomicBool,
+    pub cab_latency_frames: AtomicU32,
+    pub audio_allocations: AtomicU64,
+    pub audio_deallocations: AtomicU64,
+
+    pub capture_delay_frames: AtomicI32,
+    pub playback_delay_frames: AtomicI32,
+    pub estimated_latency_us: AtomicU32,
+    pub input_peak: AtomicU32,
+    pub output_peak: AtomicU32,
+    pub input_clips: AtomicU64,
+    pub output_clips: AtomicU64,
+}
+
+impl Telemetry {
+    pub fn new() -> Self {
+        Self {
+            engine_state: AtomicU8::new(EngineState::Starting as u8),
+            model_state: AtomicU8::new(ModelState::None as u8),
+            model_path: SharedText::new(),
+            model_message: SharedText::new(),
+            loader_message: SharedText::new(),
+            notice: SharedText::new(),
+            alsa_message: SharedText::new(),
+            model_arch: SharedText::new(),
+            model_topology: SharedText::new(),
+            model_profile: SharedText::new(),
+            sample_rate: AtomicU32::new(0),
+            period_frames: AtomicU32::new(0),
+            buffer_frames: AtomicU32::new(0),
+            periods: AtomicU32::new(0),
+            capture_period_frames: AtomicU32::new(0),
+            capture_buffer_frames: AtomicU32::new(0),
+            playback_period_frames: AtomicU32::new(0),
+            playback_buffer_frames: AtomicU32::new(0),
+            input_channel: AtomicU32::new(0),
+            capture_channels: AtomicU32::new(0),
+            playback_channels: AtomicU32::new(0),
+            capture_format: AtomicU8::new(FormatCode::Unknown as u8),
+            playback_format: AtomicU8::new(FormatCode::Unknown as u8),
+            linked: AtomicBool::new(false),
+            loader_alive: AtomicBool::new(false),
+            quality_supported: AtomicBool::new(false),
+            applied_quality: AtomicU32::new(f32::to_bits(1.0)),
+            effective_quality: AtomicU32::new(f32::to_bits(1.0)),
+            quality_ceiling: AtomicU32::new(f32::to_bits(1.0)),
+            adaptive_state: AtomicU8::new(255),
+            quality_backoff_secs: AtomicU32::new(0),
+            rt_policy: AtomicU8::new(0),
+            rt_priority: AtomicI32::new(0),
+            rt_cpu: AtomicI32::new(-1),
+            rt_tid: AtomicI64::new(0),
+            rt_sched_err: AtomicI32::new(0),
+            rt_getsched_err: AtomicI32::new(0),
+            rt_affinity_err: AtomicI32::new(0),
+            rt_isolated: AtomicBool::new(false),
+            rt_reason: SharedText::new(),
+            rt_housekeeping: SharedText::new(),
+            mlock: AtomicBool::new(false),
+            blocks: AtomicU64::new(0),
+            process_total_ns: AtomicU64::new(0),
+            last_process_ns: AtomicU64::new(0),
+            process_max_ns: AtomicU64::new(0),
+            metrics_enabled: AtomicBool::new(false),
+            stage_input_ns: AtomicU64::new(0),
+            stage_inference_ns: AtomicU64::new(0),
+            stage_cab_ns: AtomicU64::new(0),
+            stage_output_ns: AtomicU64::new(0),
+            stage_input_max_ns: AtomicU64::new(0),
+            stage_inference_max_ns: AtomicU64::new(0),
+            stage_cab_max_ns: AtomicU64::new(0),
+            stage_output_max_ns: AtomicU64::new(0),
+            histogram: std::array::from_fn(|_| AtomicU32::new(0)),
+            capture_xruns: AtomicU64::new(0),
+            playback_xruns: AtomicU64::new(0),
+            playback_timeouts: AtomicU64::new(0),
+            discarded_frames: AtomicU64::new(0),
+            late_cycles: AtomicU64::new(0),
+            model_loads: AtomicU64::new(0),
+            model_failures: AtomicU64::new(0),
+            model_cost_ns: AtomicU32::new(0),
+            model_sample_rate: AtomicU32::new(0),
+            model_details: SharedText::new(),
+            loader_progress: AtomicU8::new(0),
+            oversample_factor: AtomicU8::new(0),
+            oversample_latency_frames: AtomicU32::new(0),
+            resampler_latency_frames: AtomicU32::new(0),
+            cab_active: AtomicBool::new(false),
+            cab_latency_frames: AtomicU32::new(0),
+            audio_allocations: AtomicU64::new(0),
+            audio_deallocations: AtomicU64::new(0),
+            capture_delay_frames: AtomicI32::new(0),
+            playback_delay_frames: AtomicI32::new(0),
+            estimated_latency_us: AtomicU32::new(0),
+            input_peak: AtomicU32::new(0),
+            output_peak: AtomicU32::new(0),
+            input_clips: AtomicU64::new(0),
+            output_clips: AtomicU64::new(0),
+        }
+    }
+
+    /// Publishes block peaks (linear) and accumulates clipped-sample counts.
+    pub fn set_levels(
+        &self,
+        input_peak: f32,
+        input_clips: u32,
+        output_peak: f32,
+        output_clips: u32,
+    ) {
+        self.input_peak
+            .store(input_peak.to_bits(), Ordering::Relaxed);
+        self.output_peak
+            .store(output_peak.to_bits(), Ordering::Relaxed);
+        if input_clips > 0 {
+            self.input_clips
+                .fetch_add(u64::from(input_clips), Ordering::Relaxed);
+        }
+        if output_clips > 0 {
+            self.output_clips
+                .fetch_add(u64::from(output_clips), Ordering::Relaxed);
+        }
+    }
+
+    pub fn input_peak(&self) -> f32 {
+        f32::from_bits(self.input_peak.load(Ordering::Relaxed))
+    }
+
+    pub fn output_peak(&self) -> f32 {
+        f32::from_bits(self.output_peak.load(Ordering::Relaxed))
+    }
+
+    pub fn model_cost_ns(&self) -> f32 {
+        f32::from_bits(self.model_cost_ns.load(Ordering::Relaxed))
+    }
+
+    pub fn oversample_factor(&self) -> u8 {
+        self.oversample_factor.load(Ordering::Relaxed).min(2)
+    }
+
+    pub fn set_oversample(&self, factor: u8, latency_frames: u32) {
+        self.oversample_factor
+            .store(factor.min(2), Ordering::Relaxed);
+        self.oversample_latency_frames
+            .store(latency_frames, Ordering::Relaxed);
+    }
+
+    pub fn set_cab(&self, active: bool, latency_frames: u32) {
+        self.cab_active.store(active, Ordering::Relaxed);
+        self.cab_latency_frames
+            .store(latency_frames, Ordering::Relaxed);
+    }
+
+    pub fn cab_active(&self) -> bool {
+        self.cab_active.load(Ordering::Relaxed)
+    }
+
+    pub fn set_model_cost_ns(&self, value: f32) {
+        let bits = if value.is_finite() {
+            value.to_bits()
+        } else {
+            0
+        };
+        self.model_cost_ns.store(bits, Ordering::Relaxed);
+    }
+
+    pub fn set_engine_state(&self, state: EngineState) {
+        self.engine_state.store(state as u8, Ordering::Release);
+    }
+
+    pub fn engine_state(&self) -> EngineState {
+        EngineState::from_u8(self.engine_state.load(Ordering::Acquire))
+    }
+
+    pub fn set_model_state(&self, state: ModelState) {
+        self.model_state.store(state as u8, Ordering::Release);
+    }
+
+    pub fn model_state(&self) -> ModelState {
+        ModelState::from_u8(self.model_state.load(Ordering::Acquire))
+    }
+
+    pub fn record_cycle(&self, process_ns: u64) {
+        let process_ns = process_ns.min(u32::MAX as u64);
+        self.blocks.fetch_add(1, Ordering::Relaxed);
+        self.process_total_ns
+            .fetch_add(process_ns, Ordering::Relaxed);
+        self.last_process_ns.store(process_ns, Ordering::Relaxed);
+        self.process_max_ns.fetch_max(process_ns, Ordering::Relaxed);
+
+        let bucket = (process_ns / HIST_BUCKET_NS) as usize;
+        let bucket = bucket.min(HIST_BUCKETS - 1);
+        self.histogram[bucket].fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_stage(&self, sum: &AtomicU64, max: &AtomicU64, ns: u64) {
+        sum.fetch_add(ns, Ordering::Relaxed);
+        max.fetch_max(ns, Ordering::Relaxed);
+    }
+
+    pub fn percentiles(&self) -> Percentiles {
+        let mut counts = [0u32; HIST_BUCKETS];
+        let mut total = 0u64;
+        for (index, counter) in self.histogram.iter().enumerate() {
+            let count = counter.load(Ordering::Relaxed);
+            counts[index] = count;
+            total += u64::from(count);
+        }
+        if total == 0 {
+            return Percentiles::default();
+        }
+
+        let percentile = |fraction: f64| -> f32 {
+            let target = ((total as f64) * fraction).ceil().max(1.0) as u64;
+            let mut cumulative = 0u64;
+            for (index, count) in counts.iter().enumerate() {
+                cumulative += u64::from(*count);
+                if cumulative >= target {
+                    return (index as u64 * HIST_BUCKET_NS) as f32 / 1000.0;
+                }
+            }
+            (HIST_BUCKETS as u64 * HIST_BUCKET_NS) as f32 / 1000.0
+        };
+
+        Percentiles {
+            count: total,
+            p50_us: percentile(0.50),
+            p95_us: percentile(0.95),
+            p99_us: percentile(0.99),
+            p999_us: percentile(0.999),
+            max_us: self.process_max_ns.load(Ordering::Relaxed) as f32 / 1000.0,
+        }
+    }
+}
+
+impl Default for Telemetry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_text_round_trip_and_truncation() {
+        let text = SharedText::new();
+        text.write(b"hello");
+        assert_eq!(text.read(), "hello");
+        let long = vec![b'x'; TEXT_CAPACITY + 64];
+        text.write(&long);
+        assert_eq!(text.read().len(), TEXT_CAPACITY);
+        text.clear();
+        assert_eq!(text.read(), "");
+    }
+
+    #[test]
+    fn concurrent_writers_do_not_corrupt_shared_text() {
+        use std::sync::Arc;
+
+        #[cfg(miri)]
+        const WRITER_ITERATIONS: usize = 200;
+        #[cfg(not(miri))]
+        const WRITER_ITERATIONS: usize = 10_000;
+
+        let text = Arc::new(SharedText::new());
+        let writer_a = Arc::clone(&text);
+        let writer_b = Arc::clone(&text);
+        let reader = Arc::clone(&text);
+        let a = std::thread::spawn(move || {
+            for _ in 0..WRITER_ITERATIONS {
+                writer_a.write(b"writer-a");
+            }
+        });
+        let b = std::thread::spawn(move || {
+            for _ in 0..WRITER_ITERATIONS {
+                writer_b.write(b"writer-b");
+            }
+        });
+        let read = std::thread::spawn(move || {
+            for _ in 0..WRITER_ITERATIONS {
+                let value = reader.read();
+                assert!(value.len() <= TEXT_CAPACITY);
+                assert!(value.is_empty() || value == "writer-a" || value == "writer-b");
+            }
+        });
+        a.join().expect("writer a");
+        b.join().expect("writer b");
+        read.join().expect("reader");
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "pas d'unsafe ni de concurrence : coût Miri de Telemetry::new() sans valeur ajoutée"
+    )]
+    fn histogram_percentiles_are_monotonic() {
+        let telemetry = Telemetry::new();
+        for _ in 0..90 {
+            telemetry.record_cycle(100_000);
+        }
+        for _ in 0..9 {
+            telemetry.record_cycle(500_000);
+        }
+        telemetry.record_cycle(1_000_000);
+        let p = telemetry.percentiles();
+        assert_eq!(p.count, 100);
+        assert!(p.p50_us <= p.p95_us);
+        assert!(p.p95_us <= p.p99_us);
+        assert!(p.p99_us <= p.p999_us);
+        assert!(p.p999_us <= p.max_us);
+        assert!(p.max_us >= 1000.0);
+        assert_eq!(telemetry.blocks.load(Ordering::Relaxed), 100);
+    }
+
+    #[test]
+    fn states_and_formats_round_trip() {
+        for state in [
+            EngineState::Starting,
+            EngineState::Running,
+            EngineState::Recovering,
+            EngineState::Stopped,
+            EngineState::Error,
+        ] {
+            assert_eq!(EngineState::from_u8(state as u8), state);
+        }
+        for state in [
+            ModelState::None,
+            ModelState::Loading,
+            ModelState::Active,
+            ModelState::Failed,
+        ] {
+            assert_eq!(ModelState::from_u8(state as u8), state);
+        }
+        for format in [
+            FormatCode::Unknown,
+            FormatCode::FloatLe,
+            FormatCode::S32Le,
+            FormatCode::S16Le,
+        ] {
+            assert_eq!(FormatCode::from_u8(format as u8), format);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "pas d'unsafe ni de concurrence : coût Miri de Telemetry::new() sans valeur ajoutée"
+    )]
+    fn record_cycle_publishes_the_last_block_duration() {
+        let telemetry = Telemetry::new();
+        telemetry.record_cycle(12_345);
+        assert_eq!(telemetry.last_process_ns.load(Ordering::Relaxed), 12_345);
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "pas d'unsafe ni de concurrence : coût Miri de Telemetry::new() sans valeur ajoutée"
+    )]
+    fn load_meter_drops_after_a_burst() {
+        let telemetry = Telemetry::new();
+        telemetry.sample_rate.store(48_000, Ordering::Relaxed);
+        telemetry.period_frames.store(128, Ordering::Relaxed);
+        let mut meter = LoadMeter::new();
+        for _ in 0..64 {
+            telemetry.record_cycle(1_000_000);
+        }
+        meter.update(
+            telemetry.blocks.load(Ordering::Relaxed),
+            telemetry.process_total_ns.load(Ordering::Relaxed),
+            128,
+            48_000,
+        );
+        for _ in 0..256 {
+            telemetry.record_cycle(10_000);
+        }
+        let load = meter.update(
+            telemetry.blocks.load(Ordering::Relaxed),
+            telemetry.process_total_ns.load(Ordering::Relaxed),
+            128,
+            48_000,
+        );
+        assert!(load < 5.0, "load still includes the old burst: {load:.2} %");
+    }
+
+    #[test]
+    fn format_labels_cover_all_variants() {
+        assert_eq!(FormatCode::Unknown.label(), "?");
+        assert_eq!(FormatCode::FloatLe.label(), "f32");
+        assert_eq!(FormatCode::S32Le.label(), "s32");
+        assert_eq!(FormatCode::S16Le.label(), "s16");
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "pas d'unsafe ni de concurrence : coût Miri de Telemetry::new() sans valeur ajoutée"
+    )]
+    fn levels_peaks_clips_and_stage_counters_are_published() {
+        let telemetry = Telemetry::new();
+        telemetry.set_levels(0.5, 2, 0.25, 3);
+        assert_eq!(telemetry.input_peak(), 0.5);
+        assert_eq!(telemetry.output_peak(), 0.25);
+        assert_eq!(telemetry.input_clips.load(Ordering::Relaxed), 2);
+        assert_eq!(telemetry.output_clips.load(Ordering::Relaxed), 3);
+        telemetry.set_levels(0.1, 0, 0.2, 0);
+        assert_eq!(telemetry.input_clips.load(Ordering::Relaxed), 2);
+        assert_eq!(telemetry.output_clips.load(Ordering::Relaxed), 3);
+        telemetry.set_model_cost_ns(12.5);
+        assert_eq!(telemetry.model_cost_ns(), 12.5);
+        telemetry.set_model_cost_ns(f32::NAN);
+        assert_eq!(telemetry.model_cost_ns(), 0.0);
+        telemetry.set_oversample(4, 128);
+        assert_eq!(telemetry.oversample_factor(), 2);
+        telemetry.set_cab(true, 64);
+        assert!(telemetry.cab_active());
+        let sum = AtomicU64::new(0);
+        let max = AtomicU64::new(0);
+        telemetry.record_stage(&sum, &max, 10);
+        telemetry.record_stage(&sum, &max, 20);
+        assert_eq!(sum.load(Ordering::Relaxed), 30);
+        assert_eq!(max.load(Ordering::Relaxed), 20);
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "pas d'unsafe ni de concurrence : coût Miri de Telemetry::new() sans valeur ajoutée"
+    )]
+    fn empty_histogram_has_default_percentiles() {
+        let p = Telemetry::new().percentiles();
+        assert_eq!(p.count, 0);
+        assert_eq!(p.max_us, 0.0);
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "pas d'unsafe ni de concurrence : coût Miri de Telemetry::new() sans valeur ajoutée"
+    )]
+    fn histogram_uses_bucket_width_and_tracks_max() {
+        let telemetry = Telemetry::new();
+        telemetry.record_cycle(0);
+        telemetry.record_cycle(super::HIST_BUCKET_NS);
+        telemetry.record_cycle(super::HIST_BUCKET_NS * 3);
+        let p = telemetry.percentiles();
+        assert_eq!(p.count, 3);
+        assert!(p.p50_us >= 0.0);
+        assert!(p.max_us >= 3.0);
+        assert_eq!(
+            telemetry.last_process_ns.load(Ordering::Relaxed),
+            super::HIST_BUCKET_NS * 3
+        );
+        assert_eq!(
+            telemetry.process_max_ns.load(Ordering::Relaxed),
+            super::HIST_BUCKET_NS * 3
+        );
+    }
+
+    #[test]
+    fn load_meter_rejects_zero_config_and_resets_on_counter_gap() {
+        let mut meter = LoadMeter::new();
+        assert_eq!(meter.update(1, 1000, 0, 48_000), 0.0);
+        assert_eq!(meter.update(1, 1000, 128, 0), 0.0);
+        let first = meter.update(10, 10_000, 128, 48_000);
+        assert_eq!(first, 0.0);
+        let second = meter.update(11, 20_000, 128, 48_000);
+        assert!(second > 0.0);
+        let stale = meter.update(9, 20_000, 128, 48_000);
+        assert_eq!(stale, 0.0);
+        let stale = meter.update(10, 9_999, 128, 48_000);
+        assert_eq!(stale, 0.0);
+        let stale = meter.update(10, 10_000, 256, 48_000);
+        assert_eq!(stale, 0.0);
+        let stale = meter.update(10, 10_000, 128, 44_100);
+        assert_eq!(stale, 0.0);
+        let same = meter.update(10, 10_000, 128, 44_100);
+        assert_eq!(same, 0.0);
+        assert_eq!(meter.load(), 0.0);
+    }
+
+    #[test]
+    fn shared_text_clear_and_boundaries() {
+        let text = SharedText::new();
+        assert_eq!(text.read(), "");
+        text.write(&[0xff, 0x00, b'a']);
+        assert!(!text.read().is_empty());
+        text.write(&vec![b'z'; TEXT_CAPACITY]);
+        assert_eq!(text.read().len(), TEXT_CAPACITY);
+        text.clear();
+        assert_eq!(text.read(), "");
+        assert_eq!(text.read(), "");
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "pas d'unsafe ni de concurrence : coût Miri de Telemetry::new() sans valeur ajoutée"
+    )]
+    fn load_meter_uses_period_budget() {
+        let telemetry = Telemetry::new();
+        telemetry.sample_rate.store(48_000, Ordering::Relaxed);
+        telemetry.period_frames.store(128, Ordering::Relaxed);
+        let mut meter = LoadMeter::new();
+        assert_eq!(meter.update(0, 0, 128, 48_000), 0.0);
+        telemetry.record_cycle(1_333_333);
+        let load = meter.update(1, 1_333_333, 128, 48_000);
+        assert!((load - 50.0).abs() < 0.5, "load = {load}");
+    }
+}
