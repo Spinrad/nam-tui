@@ -1,136 +1,141 @@
-# Tests matériels — protocole
+# Hardware test protocol
 
-Ces tests sont **à exécuter** lorsqu'une interface audio externe représentative
-est disponible. Ils ne l'ont pas été sur la machine de développement
-(`/dev/snd` absent).
+Basic tests have been run on a Behringer **UMC202HD** (48 kHz, periods of 128
+and 256 frames, buffers of 2 to 4 periods). The rest of this protocol is still
+to be run on real hardware. Results are only recorded from actual
+measurements.
 
-## Matériel et logiciels à consigner
+## What to record
 
-- Interface audio exacte et version de firmware.
-- Carte ALSA (`/proc/asound/cards`), driver (`/proc/asound/card*/id`).
-- Noyau (`uname -a`), distribution, version ALSA (`pkg-config --modversion alsa`).
-- CPU et présence AVX2/FMA (`lscpu`), version Rust (≥ 1.99), commit de `nam-tui`.
-- Modèle exact (nom, `.nam`/`.namb`, architecture A1/A2/LSTM/ConvNet/Linear,
-  taux natif, taille).
-- Configuration : taux, période demandée, périodes, période/tampon réellement
-  négociés (affichés par l'interface et journalisés).
-- SCHED_FIFO effectif, priorité, `mlock`.
+- Exact audio interface and firmware version.
+- ALSA card (`/proc/asound/cards`) and driver (`/proc/asound/card*/id`).
+- Kernel (`uname -a`), distribution, ALSA version (`pkg-config --modversion alsa`).
+- CPU and AVX2/FMA support (`lscpu`), Rust version (≥ 1.99), nam-tui commit.
+- Exact model (name, `.nam` or `.namb`, architecture A1/A2/LSTM/ConvNet/Linear,
+  native rate, size).
+- Configuration: rate, requested period, periods, and the period and buffer
+  actually negotiated (shown in the interface and logged).
+- Effective SCHED_FIFO, priority and `mlock`.
 
-## Préparation
+## Setup
 
-1. Vérifier les PCM et capacités :
+1. Check the PCMs and their capabilities:
 
-```sh
-nam-tui --list-devices
-```
+   ```sh
+   nam-tui --list-devices
+   nam-tui --check --device hw:CARD=U192k,DEV=0
+   ```
 
-2. Démarrer prudemment en 128 frames / 2 périodes :
+2. Start conservatively with 128 frames and 2 periods:
 
-```sh
-nam-tui --device hw:1,0 --period 128 --periods 2 \
-  --model /chemin/modele-A2.nam
-```
+   ```sh
+   nam-tui --device hw:CARD=U192k,DEV=0 --period 128 --periods 2 \
+     --model /path/to/model-A2.nam
+   ```
 
-3. Vérifier dans l'en-tête : taux 48000, canaux capture/lecture, formats,
-   période/tampon réels, liaison, RT, mlock, architecture et topologie du
-   modèle, qualité appliquée.
+3. Check the header: 48000 Hz, capture and playback channels, formats, actual
+   period and buffer, stream linking, real-time scheduling, `mlock`, model
+   architecture and topology, applied quality.
 
-4. Ne pas modifier automatiquement le governor, les IRQ, la puissance ou le
-   noyau. Ces essais sont séparés et documentés.
+4. Do not change the CPU governor, IRQs, power settings or the kernel
+   automatically. Those experiments are run separately and documented.
 
-## Mesures DSP
+## DSP measurements
 
-Pour chaque combinaison supportée :
+For each supported combination:
 
-- périodes 32, 64, 128 (puis 256 si 32/64 instables) ;
-- tampons 2 et 3 périodes ;
-- modèle A2 réel, pas une boucle vide.
+- periods of 32, 64 and 128 frames (then 256 if 32 or 64 are unstable);
+- buffers of 2 and 3 periods;
+- a real A2 model, not an empty loop.
 
-Laisser tourner au moins plusieurs minutes, puis relever dans l'interface :
+Let it run for several minutes, then record from the interface:
 
-- DSP moyen, p50, p95, p99, p99.9, maximum ;
-- xruns capture et lecture ;
-- frames jetées, cycles en retard ;
-- charge CPU externe (`top`/`pidstat`) si utile.
+- average DSP load, p50, p95, p99, p99.9 and maximum;
+- capture and playback xruns;
+- discarded frames and late cycles;
+- external CPU load (`top`, `pidstat`) when useful.
 
-Répéter avec `--no-rt` pour comparer, sans prétendre que le résultat RT est
-meilleur sans mesure.
+Repeat with `--no-rt` for comparison. Do not claim that real-time scheduling is
+better without a measurement.
 
-## Latence analogique aller-retour
+## Analog round-trip latency
 
-La latence affichée par `nam-tui` est une estimation logicielle. Pour mesurer
-le trajet ADC → DAC :
+The latency shown by nam-tui is a software estimate. To measure the ADC → DAC
+path:
 
-1. Relier physiquement une sortie de l'interface à une entrée (câble jack,
-   atténuation adaptée si nécessaire).
-2. Envoyer un signal connu (impulsion, chirp ou bruit corrélé) dans l'entrée
-   capturée, avec le traitement du host.
-3. Enregistrer simultanément le signal d'entrée et le signal de sortie bouclé
-   avec un outil d'acquisition séparé, ou utiliser plus tard l'utilitaire de
-   mesure de boucle dédié.
-4. Mesurer le décalage par corrélation croisée, en identifiant :
-   - latence ADC,
-   - latence du tampon ALSA capture,
-   - traitement NAM,
-   - tampon lecture,
-   - latence DAC.
-5. Consigner la valeur en millisecondes et en échantillons, avec la période et
-   le tampon exacts.
+1. Connect an output of the interface to an input with a cable (with suitable
+   attenuation if needed).
+2. Send a known signal (impulse, chirp or correlated noise) into the captured
+   input, with nam-tui processing it.
+3. Record the input signal and the looped-back output at the same time with a
+   separate acquisition tool.
+4. Measure the offset by cross-correlation and break it down into:
+   - ADC latency,
+   - ALSA capture buffer,
+   - NAM processing,
+   - playback buffer,
+   - DAC latency.
+5. Record the value in milliseconds and in samples, with the exact period and
+   buffer.
 
-Ne pas déduire cette valeur de `snd_pcm_delay()` seul.
+Do not derive this value from `snd_pcm_delay()` alone.
 
-## Modèles et qualité
+## Models and quality
 
-- Tester WaveNet A1, A2, LSTM, ConvNet, Linear et un `.namb` si disponible.
-- Charger des modèles 44,1 kHz et 96 kHz : vérifier le son, la latence
-  compensée et l'absence de clic ; l'oversampling doit être ignoré pendant le
-  SRC.
-- Tester le gate : seuil, hystérésis, hold et release ; vérifier l'absence de clic lors de
-  l'ouverture/fermeture et le comportement du bypass.
-- Charger plusieurs IR `.wav`, basculer Cabinet ON/OFF et vérifier que le
-  timbre change réellement, puis vérifier la latence, l'alignement du bypass
-  et l'absence de clic au remplacement/retrait de l'IR, y compris la queue.
-- Changer de modèle et de qualité : vérifier le crossfade de 10 ms et l'absence
-  de clic.
-- Tenter de charger un modèle stéréo/multicanal : il doit être refusé.
-- Comparer Activation Standard/Fast et oversampling off/2×/4× à l'oreille,
-  vérifier que le bypass reste aligné (delay sec compensé) ;
-  vérifier la charge CPU et la latence ajoutée affichée.
-- Vérifier les VU-mètres avec un générateur/signal de guitare : entrée et
-  sortie doivent suivre les gains, et l'écrêtage doit s'incrémenter au-delà de
-  0 dBFS sans bloquer l'audio.
-- Changer de périphérique PCM, période/périodes/tampon/canal, priorité RT et
-  appliquer : vérifier la réouverture ALSA et l'actualisation de l'en-tête.
-- Appliquer une période volontairement refusée par le pilote : vérifier le
-  rollback vers la session précédente et la sauvegarde de la config effective.
-- Modifier période/tampon/canal depuis l'UI puis appliquer : le moteur doit
-  redémarrer, renégocier les paramètres, recharger le modèle et afficher les
-  valeurs réelles. Mesurer la coupure audio et vérifier l'absence de xrun
-  résiduel au redémarrage.
-- Tester un conteneur slimmable : changer la qualité pendant la lecture doit
-  recharger le modèle hors temps réel, conserver le son courant pendant le
-  chargement, puis basculer. Mesurer l'éventuel clic et la durée de chargement.
-- Vérifier qu'un modèle non slimmable affiche « qualité non réglable ».
-- Provoquer un échec de chargement : le modèle courant doit rester actif.
+- Test WaveNet A1, A2, LSTM, ConvNet, Linear, and a `.namb` file if available.
+- Load 44.1 kHz and 96 kHz models: check the sound, the compensated latency and
+  the absence of clicks. Oversampling must be disabled while the model is
+  resampled.
+- Test the gate (threshold, hysteresis, hold, release): no click when it opens
+  or closes, and correct behaviour in bypass.
+- Load several `.wav` IRs, toggle the cabinet on and off and check that the
+  tone actually changes. Check the latency, the bypass alignment and the
+  absence of clicks when an IR is replaced or removed, including its tail.
+- Change model and quality: check the 10 ms crossfade and the absence of
+  clicks.
+- Try to load a stereo or multichannel model: it must be rejected.
+- Compare Standard and Fast activations, and oversampling off, 2× and 4×, by
+  ear. Check that the bypass stays aligned (compensated dry delay), and check
+  the CPU load and the added latency shown.
+- Check the level meters with a signal generator or a guitar: input and output
+  must follow the gains, and the clip counters must increase above 0 dBFS
+  without interrupting the audio.
+- Turn the input and output gains quickly with 512- and 1024-frame periods: the
+  change must be smooth, with no audible steps.
+- Change the PCM device, period, periods, buffer, channel and RT priority, then
+  apply: check that ALSA is reopened and the header is updated.
+- Apply a period the driver refuses: check the rollback to the previous session
+  and that the effective configuration is the one saved.
+- Change period, buffer or channel from the UI, then apply: the engine must
+  restart and renegotiate the parameters while keeping the model and the IR in
+  memory (no reload), and show the actual values. Measure the audio gap and
+  check that no xrun remains after the restart.
+- Test a slimmable model: changing the quality during playback reloads the
+  model outside real time, keeps the current sound while loading, then
+  switches. Measure any click and the load time.
+- Check that a non-slimmable model shows "not adjustable" for quality.
+- Trigger a load failure: the current model must stay active.
 
-## Récupération et robustesse
+## Recovery and robustness
 
-- Surcharger volontairement le CPU (compilation, charge) et vérifier les
-  compteurs d'xrun et la reprise.
-- Suspendre/reprendre la machine ou l'interface si le matériel le permet.
-- Débrancher/rebrancher l'interface USB : l'erreur `ENODEV` doit être visible
-  et le host ne doit pas paniquer ; un redémarrage propre est attendu.
-- Tester des périodes 32/64 et un tampon 2/3 périodes.
-- Tester un chargement de modèle A2 pendant la lecture : le son courant doit
-  continuer, puis le nouveau modèle s'activer ; un échec doit être affiché.
-- Vérifier `mlock`, SCHED_FIFO, THP, PM QoS et affinité réels ; comparer
-  `--rt-hardening` activé/désactivé.
+- Overload the CPU on purpose (a build, a load generator) and check the xrun
+  counters and the recovery.
+- Suspend and resume the machine or the interface if the hardware allows it.
+- Unplug and replug the USB interface: the `ENODEV` error must be visible and
+  nam-tui must not panic; a clean restart is expected.
+- Test periods of 32 and 64 frames with buffers of 2 and 3 periods.
+- Load an A2 model during playback: the current sound must continue, then the
+  new model must take over; a failure must be shown.
+- Check the actual `mlock`, SCHED_FIFO, THP, PM QoS and affinity, and compare
+  with and without `--rt-hardening`.
+- Check that `retired_leaks` stays at 0 and note any `ftz_restores` (DSP page or
+  `--metrics-json`).
 
-## Tableau de résultats à remplir
+## Results
 
-| Interface | Noyau | ALSA | Modèle | Période | Tampon | DSP moy. | p99 | Xruns | Latence analogique |
+| Interface | Kernel | ALSA | Model | Period | Buffer | Avg DSP | p99 | Xruns | Analog latency |
 |---|---|---|---|---|---|---|---|---|---|
 | | | | | | | | | | |
 
-Aucune case ne doit être remplie sans mesure réelle. Un test non exécuté doit
-rester marqué « non exécuté ».
+No cell is filled in without a real measurement. A test that has not been run
+is marked "not run".

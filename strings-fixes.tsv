@@ -1,0 +1,133 @@
+location	current	replacement
+src/alsa/devices.rs:33	read + capture	playback + capture
+src/alsa/devices.rs:34	read seule	playback only
+src/alsa/devices.rs:35	capture seule	capture only
+src/alsa/devices.rs:107	ALSA control inaccessible: {}	cannot open ALSA control: {}
+src/alsa/devices.rs:246	\nCarte {}: {}{}	\nCard {}: {}{}
+src/alsa/devices.rs:251	  (no PCM hardware)\n	  (no hardware PCM)\n
+src/alsa/mod.rs:70	error ALSA {code}	ALSA error {code}
+src/alsa/pcm.rs:482	threshold of start	start threshold
+src/alsa/pcm.rs:502	threshold of availability	availability threshold
+src/alsa/pcm.rs:507	threshold of silence	silence threshold
+src/alsa/pcm.rs:511	size of silence	silence size
+src/alsa/pcm.rs:553	threshold of availability	availability threshold
+src/alsa/pcm.rs:563	threshold of start	start threshold
+src/alsa/pcm.rs:581	stop brutal the PCM	dropping PCM
+src/alsa/pcm.rs:587	availability PCM	PCM availability
+src/alsa/pcm.rs:598	availability and delay PCM	PCM availability and delay
+src/alsa/pcm.rs:658	decoding the events PCM	decoding PCM poll events
+src/alsa/pcm.rs:666	buffer of capture	capture buffer
+src/alsa/pcm.rs:676	read PCM	reading PCM
+src/alsa/pcm.rs:685	buffer of read	playback buffer
+src/alsa/pcm.rs:695	write PCM	writing PCM
+src/alsa/pcm.rs:704	liaison capture/read	linking capture and playback
+src/alsa/pcm.rs:709	dissociation PCM	unlinking PCMs
+src/audio/duplex.rs:338	read PCM empty	empty PCM read
+src/audio/duplex.rs:364	write PCM empty	empty PCM write
+src/audio/engine.rs:77	creating the thread of loading: {error}	creating the loader thread: {error}
+src/audio/engine.rs:121	fallback checked	(check the original French meaning and write a real English message)
+src/audio/engine.rs:141	engine audio stopped	audio engine stopped
+src/audio/engine.rs:198	Lecture {}: {} Hz, {} channels, {}, period {}, buffer {} ({} periods)	Playback {}: {} Hz, {} channels, {}, period {}, buffer {} ({} periods)
+src/audio/engine.rs:208	Bloc of traitement effectif: {} frames	Effective processing block: {} frames
+src/audio/engine.rs:213	Periode demandee {}: the configuration materielle a ete ajustee.	Requested period {}: the hardware adjusted the configuration.
+src/audio/engine.rs:232	Liaison capture/read not available: start separe.	Capture/playback link unavailable: streams start separately.
+src/audio/engine.rs:294	SCHED_FIFO unavailable — latence and robustesse reduites	SCHED_FIFO unavailable: higher risk of xruns
+src/audio/engine.rs:322	Configuration refusee: retour a the configuration audio precedente.	Configuration refused: back to the previous audio configuration.
+src/audio/engine.rs:324	Configuration refusee ({error}), retour a the session precedente.	Configuration refused ({error}): back to the previous session.
+src/audio/engine.rs:363	buffer of conversion insuffisant	conversion buffer too small
+src/audio/engine.rs:985	Violation of contrat DSP detectee and contenue.	DSP contract violation detected and contained.
+src/bench.rs:168	bench: model mono absent	bench: no mono model
+src/bench.rs:178	bench: model mono absent	bench: no mono model
+src/bench.rs:186	bench: model synthetique: {error:#}	bench: synthetic model: {error:#}
+src/bench.rs:189	bench: model synthetique absent	bench: no synthetic model
+src/bench.rs:253	bench: output not finie	bench: non-finite output
+src/bench.rs:623	bench: affinite CPU {cpu}: {error}	bench: CPU affinity {cpu}: {error}
+src/check.rs:168	{} card(s), {} PCM duplex: {}	{} card(s), {} duplex PCM(s): {}  (singular/plural like the model line)
+src/check.rs:281	{ir_count} IR .wav found in {}	{ir_count} IRs in {}  (singular/plural like the model line)
+src/cli.rs:104	the period depasse the size of bloc maximale ({MAX_BLOCK_LENGTH} frames)	the period exceeds the maximum block size ({MAX_BLOCK_LENGTH} frames)
+src/cli.rs:188	value empty for {what}	empty value for {what}
+src/cli.rs:195	value manquante for {what}	missing value for {what}
+src/cli.rs:233	--rt-priority attend a entier entre 1 and 99	--rt-priority expects an integer between 1 and 99
+src/cli.rs:289	utilisez --buffer or --periods, not the deux	use --buffer or --periods, not both
+src/cli.rs:317	{option} attend a entier positif	{option} expects a positive integer
+src/main.rs:130	creating the thread audio: {error}	creating the audio thread: {error}
+src/main.rs:148	Metriques not ecrites: {error}	Metrics not written: {error}
+src/main.rs:158	interface terminal	terminal interface
+src/models.rs:56	the path the model is empty	the model path is empty
+src/models.rs:60	the path the model depasse {MAX_MODEL_PATH_BYTES} bytes	the model path exceeds {MAX_MODEL_PATH_BYTES} bytes
+src/models.rs:69	access au model {}	cannot access model {}
+src/models.rs:72	{} n'is not a file of model	{} is not a model file
+src/models.rs:86	the path absolu the model depasse {MAX_MODEL_PATH_BYTES} bytes	the absolute model path exceeds {MAX_MODEL_PATH_BYTES} bytes
+src/nam/loader.rs:77	panic pendant the loading the model	panic while loading the model
+src/nam/loader.rs:88	the thread of loading s'is stopped on a panique	the loader thread stopped after a panic
+src/nam/loader.rs:102	Thread of loading finished abnormally: {error:?}	Loader thread ended abnormally: {error:?}
+src/nam/loader.rs:155	{:.1} Mio	{:.1} MiB
+src/nam/loader.rs:182	initialization the model: {error:#}	model initialization: {error:#}
+src/nam/loader.rs:205	prewarm the model: {percent} %	Prewarming model: {percent}%
+src/nam/loader.rs:242	failure the loading: {error:#}	loading failed: {error:#}
+src/nam/loader.rs:247	multiplicateurs of calibration not finis	non-finite calibration multipliers
+src/nam/loader.rs:254	taux model {} Hz hors plage supported (8000..176400)	model rate {} Hz is outside the supported range (8000-176400 Hz)
+src/nam/loader.rs:262	model stereo/multichannel not supported: nam-tui processes a signal mono	stereo/multichannel models are not supported: nam-tui processes a mono signal
+src/nam/loader.rs:266	the model contains no channel	the model has no channels
+src/nam/loader.rs:272	model {}/{} channels not supported: nam-tui processes a signal mono	{}-in/{}-out models are not supported: nam-tui processes a mono signal  (check the order of the two values)
+src/nam/loader.rs:288	allocation the buffer the model: {error:#}	allocating the model buffer: {error:#}
+src/nam/loader.rs:297	capacity of resampling insufficient: {} > {} samples	resampling capacity too small: {} > {} samples
+src/nam/loader.rs:340	model remains present	(check the original French meaning and write a real English message)
+src/nam/manager.rs:288	failure: path of model too long	failed: model path too long
+src/nam/manager.rs:308	no model loaded (touche m)	no model loaded (press m)
+src/nam/manager.rs:403	failure: thread of loading stopped	failed: loader thread stopped
+src/nam/manager.rs:530	quality not available for ce model	quality is not adjustable for this model
+src/nam/manager.rs:558	quality failed: thread of loading stopped	quality change failed: loader thread stopped
+src/nam/manager.rs:600	failure: thread of loading stopped	failed: loader thread stopped
+src/nam/manager.rs:611	a loading is already in progress	a load is already in progress
+src/nam/manager.rs:623	failure: file of loading full	failed: load queue full
+src/nam/manager.rs:640	applying quality...	applying quality…  (same ellipsis character everywhere)
+src/rt.rs:56	THP not modifies ({error}).	THP unchanged ({error}).
+src/rt.rs:86	Thread audio epingle on CPU {cpu} (nam-rs).	Audio thread pinned to CPU {cpu} (nam-rs).
+src/rt.rs:88	Affinite CPU {cpu} unavailable (error {error}).	CPU affinity {cpu} unavailable (error {error}).
+src/rt.rs:104	SCHED_FIFO demande via nam-rs (priority configurable).	SCHED_FIFO requested through nam-rs (configurable priority).
+src/rt.rs:107	SCHED_FIFO unavailable (error {error}); ordonnancement normal.	SCHED_FIFO unavailable (error {error}); using normal scheduling.
+src/settings.rs:111	read of {}: {error}	reading {}: {error}
+src/settings.rs:114	{} corrompu: {error}	{} is corrupted: {error}
+src/settings.rs:117	{} utilise the version {} (supported: {})	{} uses version {} (supported: {})
+src/settings.rs:189	serialisation the settings: {error}	serializing settings: {error}
+src/settings.rs:194	renommage of {}: {error}	renaming {}: {error}
+src/ui/mod.rs:209	{} .nam models found.	{} models found.  (singular/plural)
+src/ui/mod.rs:300	{} .nam models found.	{} models found.  (singular/plural)
+src/ui/mod.rs:458	Normalisation IR: {}	IR normalization: {}
+src/ui/mod.rs:469	Real-time: {} (a to apply)	Real-time: {} (press a to apply)
+src/ui/mod.rs:477	RT hardening: {} (a to apply)	RT hardening: {} (press a to apply)
+src/ui/mod.rs:586	Target RT priority: {} (a to apply)	Target RT priority: {} (press a to apply)
+src/ui/mod.rs:654	Cabinet: {path_text} (latence {latency} samples)	Cabinet: {path_text} (latency {latency} samples)
+src/ui/mod.rs:665	Cabinet: fondu de retrait en cours…	Cabinet: fading out…
+src/ui/mod.rs:749	Device cible: {} (a to apply)	Target device: {} (press a to apply)
+src/ui/mod.rs:836	File de commandes pleine.	Command queue full: try again.
+src/ui/mod.rs:846	Preset loaded: {name} (a to apply la latence)	Preset loaded: {name} (press a to apply the audio settings)
+src/ui/mod.rs:934	Period cible: {} frames (a to apply)	Target period: {} frames (press a to apply)
+src/ui/mod.rs:942	Periods cibles: {} (a to apply)	Target periods: {} (press a to apply)
+src/ui/mod.rs:955	Target buffer: {} frames ({} periods) (a to apply)	Target buffer: {} frames ({} periods) (press a to apply)
+src/ui/mod.rs:964	Pending channel: {} (a to apply)	Pending channel: {} (press a to apply)
+src/ui/mod.rs:1040	Terminal trop petit\n{}x{} — minimum 60x18	Terminal too small\n{}x{} (minimum 60x18)
+src/ui/mod.rs:1273	Niv E [{}] {:>5}  S [{}] {:>5}	In [{}] {:>5}  Out [{}] {:>5}
+src/ui/mod.rs:1284	Niveau 	Level
+src/ui/mod.rs:1290	 {:>6} dB   S 	 {:>6} dB   Out
+src/ui/mod.rs:1296	 {:>6} dB   clip E/S {input_clips}/{output_clips}	 {:>6} dB   clip in/out {input_clips}/{output_clips}
+src/ui/mod.rs:1381	 NAM-TUI {}  •  processeur guitare 	 nam-tui {}  •  NAM guitar processor
+src/ui/mod.rs:1432	E/S clip {}/{}  •  OS {}  •  CAB {}	Clip in/out {}/{}  •  OS {}  •  CAB {}
+src/ui/mod.rs:1515	Moteur: {notice}	Engine: {notice}
+src/ui/mod.rs:1543	Moteur: {notice}  |  ALSA: {alsa_message}	Engine: {notice}  |  ALSA: {alsa_message}
+src/ui/mod.rs:1544	Moteur: {notice}	Engine: {notice}
+src/ui/mod.rs:1854	Lettres, chiffres, espace, '-', '_' et '.'	Letters, digits, space, '-', '_' and '.'
+src/ui/mod.rs:1864	 Sauvegarder un preset 	 Save preset
+src/ui/mod.rs:1883	q ou Ctrl-C: quit	q or Ctrl-C: quit
+src/ui/mod.rs:1888	a: restarts ALSA and reloads the model.	a: apply audio settings (ALSA restarts; model and IR stay loaded).
+src/ui/mod.rs:1962	Adaptateur IR: {error}	IR adapter: {error}
+src/ui/mod.rs:2095	en marche	running
+src/ui/pages/cabinet.rs:63	Latence IR: {} samples  •  normalisation: {}	IR latency: {} samples  •  normalization: {}
+src/ui/pages/dsp.rs:105	SRC {} Hz -> 48000 Hz  •  oversampling ignored  •  gate: {}	SRC {} Hz -> 48000 Hz  •  oversampling off  •  gate: {}
+src/ui/pages/dsp.rs:118	Adaptive quality: {}  •  slim: {}	Adaptive quality: {}  •  lock: {}
+src/ui/pages/mod.rs:68	{:.0} ns/sample (~{:.0} us/block at {}x)	{:.0} ns/sample (~{:.0} µs/block at {}x)
+src/ui/pages/mod.rs:82	  [a appliquer]	  [press a]
+src/ui/pages/model.rs:41	Architecture: {} / {}  •  profil {}	Architecture: {} / {}  •  profile {}
+src/ui/pages/model.rs:48	Quality: effective {:.0}% / plafond {:.0}%  •  automate {}	Quality: effective {:.0}% / ceiling {:.0}%  •  state {}
+src/ui/pages/presets.rs:35	{} preset(s) in {}	{} presets in {}  (singular/plural)

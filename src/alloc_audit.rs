@@ -38,11 +38,15 @@ fn in_audio() -> bool {
     IN_AUDIO.try_with(|flag| flag.get()).unwrap_or(false)
 }
 
+// SAFETY: every method forwards the caller's layout and pointer unchanged to
+// the System allocator; counting uses only atomics and never allocates.
 unsafe impl GlobalAlloc for TrackingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if in_audio() {
             AUDIO_ALLOCS.fetch_add(1, Ordering::Relaxed);
         }
+        // SAFETY: the layout is forwarded unchanged to the System allocator,
+        // which fulfils the GlobalAlloc contract for this call.
         unsafe { System.alloc(layout) }
     }
 
@@ -50,6 +54,8 @@ unsafe impl GlobalAlloc for TrackingAllocator {
         if in_audio() {
             AUDIO_DEALLOCS.fetch_add(1, Ordering::Relaxed);
         }
+        // SAFETY: ptr/layout came from this allocator's matching allocation and
+        // are forwarded unchanged to System::dealloc.
         unsafe { System.dealloc(ptr, layout) }
     }
 
@@ -57,6 +63,8 @@ unsafe impl GlobalAlloc for TrackingAllocator {
         if in_audio() {
             AUDIO_ALLOCS.fetch_add(1, Ordering::Relaxed);
         }
+        // SAFETY: ptr/layout came from this allocator; System::realloc receives
+        // the same layout and the new size unchanged.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 
@@ -64,6 +72,7 @@ unsafe impl GlobalAlloc for TrackingAllocator {
         if in_audio() {
             AUDIO_ALLOCS.fetch_add(1, Ordering::Relaxed);
         }
+        // SAFETY: layout is forwarded unchanged to System::alloc_zeroed.
         unsafe { System.alloc_zeroed(layout) }
     }
 }

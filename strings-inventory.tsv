@@ -1,0 +1,457 @@
+src/alsa/devices.rs:24	hw:{},{}
+src/alsa/devices.rs:28	hw:CARD={card_id},DEV={}
+src/alsa/devices.rs:33	playback + capture
+src/alsa/devices.rs:34	playback only
+src/alsa/devices.rs:35	capture only
+src/alsa/devices.rs:97	hw:{card}
+src/alsa/devices.rs:97	no NUL in card name
+src/alsa/devices.rs:107	cannot open ALSA control: {}
+src/alsa/devices.rs:121	failed to allocate card information
+src/alsa/devices.rs:131	failed to read card information
+src/alsa/devices.rs:160	card {card}
+src/alsa/devices.rs:203	PCM {device}
+src/alsa/devices.rs:239	ALSA cards and hardware PCMs:\n
+src/alsa/devices.rs:244	 [{}]
+src/alsa/devices.rs:246	\nCard {}: {}{}
+src/alsa/devices.rs:248	  ({error})
+src/alsa/devices.rs:257	 / {}
+src/alsa/devices.rs:261	  {:<12}{:<36} {:16} {}
+src/alsa/mod.rs:70	ALSA error {code}
+src/alsa/pcm.rs:121	{}: {} (code {})
+src/alsa/pcm.rs:167	hardware parameter allocation
+src/alsa/pcm.rs:192	software parameter allocation
+src/alsa/pcm.rs:219	device name
+src/alsa/pcm.rs:230	opening PCM
+src/alsa/pcm.rs:271	parameter negotiation
+src/alsa/pcm.rs:278	reading PCM capabilities
+src/alsa/pcm.rs:308	channel negotiation
+src/alsa/pcm.rs:322	hardware parameter initialization
+src/alsa/pcm.rs:332	interleaved RW access selection
+src/alsa/pcm.rs:336	sample format selection
+src/alsa/pcm.rs:340	channel count selection
+src/alsa/pcm.rs:354	sample-rate negotiation
+src/alsa/pcm.rs:357	sample rate
+src/alsa/pcm.rs:371	period-size negotiation
+src/alsa/pcm.rs:382	buffer-size negotiation
+src/alsa/pcm.rs:387	applying hardware parameters
+src/alsa/pcm.rs:400	reading negotiated format
+src/alsa/pcm.rs:404	reading negotiated channels
+src/alsa/pcm.rs:408	reading negotiated rate
+src/alsa/pcm.rs:414	reading negotiated period
+src/alsa/pcm.rs:418	reading negotiated buffer
+src/alsa/pcm.rs:429	unexpected negotiated configuration
+src/alsa/pcm.rs:435	negotiated period out of range
+src/alsa/pcm.rs:441	negotiated buffer too small (minimum two periods)
+src/alsa/pcm.rs:447	buffer is not a multiple of the period
+src/alsa/pcm.rs:471	reading software parameters
+src/alsa/pcm.rs:482	start threshold
+src/alsa/pcm.rs:492	stop threshold
+src/alsa/pcm.rs:502	availability threshold
+src/alsa/pcm.rs:507	silence threshold
+src/alsa/pcm.rs:511	silence size
+src/alsa/pcm.rs:516	applying software parameters
+src/alsa/pcm.rs:543	reading software parameters
+src/alsa/pcm.rs:553	availability threshold
+src/alsa/pcm.rs:563	start threshold
+src/alsa/pcm.rs:567	applying software parameters
+src/alsa/pcm.rs:573	preparing PCM
+src/alsa/pcm.rs:577	starting PCM
+src/alsa/pcm.rs:581	dropping PCM
+src/alsa/pcm.rs:587	PCM availability
+src/alsa/pcm.rs:598	PCM availability and delay
+src/alsa/pcm.rs:614	waiting for PCM
+src/alsa/pcm.rs:630	waiting for PCM
+src/alsa/pcm.rs:642	poll PCM
+src/alsa/pcm.rs:658	decoding PCM poll events
+src/alsa/pcm.rs:666	capture buffer
+src/alsa/pcm.rs:676	reading PCM
+src/alsa/pcm.rs:685	playback buffer
+src/alsa/pcm.rs:695	writing PCM
+src/alsa/pcm.rs:704	linking capture and playback
+src/alsa/pcm.rs:709	unlinking PCMs
+src/audio/duplex.rs:44	input channel {input_channel} does not exist (capture negotiated with {} channels)
+src/audio/duplex.rs:51	invalid negotiated block size: {block}
+src/audio/duplex.rs:289	audio device disconnected
+src/audio/duplex.rs:338	empty PCM read
+src/audio/duplex.rs:364	empty PCM write
+src/audio/engine.rs:77	creating the loader thread: {error}
+src/audio/engine.rs:121	fallback was checked
+src/audio/engine.rs:141	audio engine stopped
+src/audio/engine.rs:188	Capture {}: {} Hz, {} channels, {}, period {}, buffer {} ({} periods)
+src/audio/engine.rs:198	Playback {}: {} Hz, {} channels, {}, period {}, buffer {} ({} periods)
+src/audio/engine.rs:208	Effective processing block: {} frames
+src/audio/engine.rs:213	Requested period {}: the hardware adjusted the configuration.
+src/audio/engine.rs:219	Multichannel capture: channel {} selected.
+src/audio/engine.rs:232	Capture/playback link unavailable: streams start separately.
+src/audio/engine.rs:281	{:?}
+src/audio/engine.rs:294	SCHED_FIFO unavailable: higher risk of xruns
+src/audio/engine.rs:322	Configuration refused: back to the previous audio configuration.
+src/audio/engine.rs:324	Configuration refused ({error}): back to the previous session.
+src/audio/engine.rs:362	conversion buffer too small
+src/audio/engine.rs:983	DSP contract violation detected and contained.
+src/bench.rs:113	bench: buffer model: {error}
+src/bench.rs:116	bench: reset model: {error}
+src/bench.rs:165	bench: loading: {error:#}
+src/bench.rs:168	bench: no mono model
+src/bench.rs:175	bench: loading: {error:#}
+src/bench.rs:178	bench: no mono model
+src/bench.rs:186	bench: synthetic model: {error:#}
+src/bench.rs:189	bench: no synthetic model
+src/bench.rs:253	bench: non-finite output
+src/bench.rs:297	bench: IR: {error:?}
+src/bench.rs:299	bench: cab: {error:?}
+src/bench.rs:302	bench: reset silence: {error}
+src/bench.rs:403	bench: container subject: {error}
+src/bench.rs:406	bench: container reference: {error}
+src/bench.rs:417	bench: OS subject: {error}
+src/bench.rs:419	bench: OS subject: {error}
+src/bench.rs:421	bench: OS reference: {error}
+src/bench.rs:423	bench: OS reference: {error}
+src/bench.rs:428	bench: reset subject: {error}
+src/bench.rs:432	bench: reset reference: {error}
+src/bench.rs:609	/sys/devices/system/cpu/cpu{cpu}
+src/bench.rs:610	{base}/cpufreq/scaling_governor
+src/bench.rs:613	{base}/cpufreq/scaling_cur_freq
+src/bench.rs:623	bench: CPU affinity {cpu}: {error}
+src/bench.rs:646	bench: JSON: {error}
+src/bench.rs:650	{}
+src/check.rs:37	[ OK ]
+src/check.rs:38	[WARN]
+src/check.rs:39	[FAIL]
+src/check.rs:40	[INFO]
+src/check.rs:47	{tag} {}
+src/check.rs:53	nam-tui {} — startup check
+src/check.rs:54	================================
+src/check.rs:58	Kernel: {kernel}
+src/check.rs:61	Architecture: {}
+src/check.rs:70	================================
+src/check.rs:72	All checks passed.
+src/check.rs:76	{} {}, {} {}: fix the errors above before starting nam-tui.
+src/check.rs:128	CPU x86-64-v3: AVX2/FMA/BMI1/2/F16C/LZCNT/MOVBE
+src/check.rs:132	CPU incompatible: {} missing
+src/check.rs:139	CPU aarch64: NEON (baseline)
+src/check.rs:141	aarch64 CPU without NEON: unsupported
+src/check.rs:145	architecture not supported
+src/check.rs:152	/dev/snd missing: no direct ALSA access in this environment
+src/check.rs:163	no ALSA card detected
+src/check.rs:168	{} {}, {} duplex {}: {}
+src/check.rs:175	{}:{}
+src/check.rs:184	no hw: PCM combines capture and playback; duplex engine will fail
+src/check.rs:220	{name}: soft {soft} (requested {rt_priority}), hard {hard}
+src/check.rs:223	{name}: soft {soft}, hard {hard}
+src/check.rs:226	{name}: read failed
+src/check.rs:235	{value} bytes
+src/check.rs:250	Real-time scheduling is applied by the audio thread at startup.
+src/check.rs:260	No .nam/.namb model found in {}
+src/check.rs:266	{model_count} {} in {}
+src/check.rs:278	No .wav IR found in {}
+src/check.rs:284	{ir_count} {noun} in {}
+src/cli.rs:12	hw:0,0
+src/cli.rs:93	hw:
+src/cli.rs:100	the period must be at least 8 frames
+src/cli.rs:104	the period exceeds the maximum block size ({MAX_BLOCK_LENGTH} frames)
+src/cli.rs:109	the buffer must contain at least two periods
+src/cli.rs:113	the buffer must not exceed eight periods
+src/cli.rs:117	the host rate is fixed at 48000 Hz; models at other rates are resampled
+src/cli.rs:122	the input channel must be between 0 and 31
+src/cli.rs:127	the real-time priority must be between 1 and 99
+src/cli.rs:171	option names must be UTF-8 (paths may be raw)
+src/cli.rs:188	empty value for {what}
+src/cli.rs:195	missing value for {what}
+src/cli.rs:203	the device name must be UTF-8
+src/cli.rs:233	--rt-priority expects an integer between 1 and 99
+src/cli.rs:275	handled above
+src/cli.rs:278	unknown option \"{other}\" (see --help)
+src/cli.rs:287	use --buffer or --periods, not both
+src/cli.rs:292	the number of periods must be between 2 and 8
+src/cli.rs:313	{option} expects a positive integer
+src/error.rs:58	Invalid option: {message}
+src/error.rs:59	Invalid configuration: {message}
+src/error.rs:60	Diagnostic: {message}
+src/error.rs:67	ALSA error during \"{operation}\": {message} (code {code})
+src/error.rs:69	Audio engine: {message}
+src/error.rs:70	I/O error ({context}): {source}
+src/ipc.rs:31	queue capacity must be a power of two
+src/ipc.rs:32	queue must have at least one usable slot
+src/main.rs:32	{error}
+src/main.rs:43	Settings ignored: {error}
+src/main.rs:52	{}
+src/main.rs:56	nam-tui {}
+src/main.rs:71	{}
+src/main.rs:127	the audio thread stopped on a panic
+src/main.rs:130	creating the audio thread: {error}
+src/main.rs:148	Metrics not written: {error}
+src/main.rs:152	Audio engine error: {fatal}
+src/main.rs:155	The audio thread ended abnormally.
+src/main.rs:158	terminal interface
+src/metrics.rs:202	/sys/devices/system/cpu/cpu{cpu}/cpufreq/scaling_governor
+src/metrics.rs:224	{name}:
+src/metrics.rs:255	metrics serialization: {error}
+src/metrics.rs:259	creating {}: {error}
+src/metrics.rs:262	writing {}: {error}
+src/models.rs:56	the model path is empty
+src/models.rs:60	the model path exceeds {MAX_MODEL_PATH_BYTES} bytes
+src/models.rs:65	the model must have a .nam or .namb extension
+src/models.rs:69	cannot access model {}
+src/models.rs:72	{} is not a model file
+src/models.rs:83	resolving the model {}
+src/models.rs:86	the absolute model path exceeds {MAX_MODEL_PATH_BYTES} bytes
+src/nam/loader.rs:77	panic while loading the model
+src/nam/loader.rs:88	the loader thread stopped after a panic
+src/nam/loader.rs:102	Loader thread ended abnormally: {error:?}
+src/nam/loader.rs:153	{rate} Hz
+src/nam/loader.rs:155	{:.1} MiB
+src/nam/loader.rs:158	loudness {value:.1}
+src/nam/loader.rs:161	input {value:.1} dBu
+src/nam/loader.rs:164	output {value:.1} dBu
+src/nam/loader.rs:182	model initialization: {error:#}
+src/nam/loader.rs:190	loading cancelled
+src/nam/loader.rs:205	Prewarming model: {percent}%
+src/nam/loader.rs:207	prewarm blocked without progress
+src/nam/loader.rs:212	incomplete prewarm
+src/nam/loader.rs:242	loading failed: {error:#}
+src/nam/loader.rs:247	non-finite calibration multipliers
+src/nam/loader.rs:254	model rate {} Hz is outside the supported range (8000-176400 Hz)
+src/nam/loader.rs:262	stereo/multichannel models are not supported: nam-tui processes a mono signal
+src/nam/loader.rs:266	the model has no channels
+src/nam/loader.rs:272	{}-in/{}-out models are not supported: nam-tui processes a mono signal
+src/nam/loader.rs:288	allocating the model buffer: {error:#}
+src/nam/loader.rs:297	resampling capacity too small: {} > {} samples
+src/nam/loader.rs:311	resampling {} -> {} Hz failed: {error}
+src/nam/loader.rs:340	model should still be present
+src/nam/loader.rs:366	oversampling 2x: {error}
+src/nam/loader.rs:373	oversampling 4x: {error}
+src/nam/manager.rs:288	failed: model path too long
+src/nam/manager.rs:308	no model loaded (press m)
+src/nam/manager.rs:390	loader thread stopped: models unavailable
+src/nam/manager.rs:403	failed: loader thread stopped
+src/nam/manager.rs:530	quality is not adjustable for this model
+src/nam/manager.rs:558	quality change failed: loader thread stopped
+src/nam/manager.rs:600	failed: loader thread stopped
+src/nam/manager.rs:611	a load is already in progress
+src/nam/manager.rs:623	failed: load queue full
+src/nam/manager.rs:639	loading in progress…
+src/nam/manager.rs:640	applying quality…
+src/rt.rs:42	Memory locked (mlockall, nam-rs).
+src/rt.rs:47	Memory locking unavailable ({error}); check RLIMIT_MEMLOCK.
+src/rt.rs:55	THP disabled (nam-rs).
+src/rt.rs:56	THP unchanged ({error}).
+src/rt.rs:63	PM QoS CPU DMA active (nam-rs).
+src/rt.rs:67	PM QoS unavailable ({error}).
+src/rt.rs:83	{:?}
+src/rt.rs:86	Audio thread pinned to CPU {cpu} (nam-rs).
+src/rt.rs:88	CPU affinity {cpu} unavailable (error {error}).
+src/rt.rs:92	CPU housekeeping: {:?}.
+src/rt.rs:95	no eligible CPU for affinity
+src/rt.rs:100	Real-time disabled (--no-rt).
+src/rt.rs:104	SCHED_FIFO requested through nam-rs (configurable priority).
+src/rt.rs:106	SCHED_FIFO unavailable (error {error}); using normal scheduling.
+src/settings.rs:111	reading {}: {error}
+src/settings.rs:114	{} is corrupted: {error}
+src/settings.rs:117	{} uses version {} (supported: {})
+src/settings.rs:163	preset name is empty or too long (64 characters max)
+src/settings.rs:169	preset name: letters, digits, space, '-', '_' and '.'
+src/settings.rs:171	preset directory not found
+src/settings.rs:172	{name}.json
+src/settings.rs:177	configuration directory not found
+src/settings.rs:185	invalid path: {}
+src/settings.rs:187	creating {}: {error}
+src/settings.rs:189	serializing settings: {error}
+src/settings.rs:192	writing {}: {error}
+src/settings.rs:194	renaming {}: {error}
+src/settings.rs:201	hw:
+src/settings.rs:288	{byte:02x}
+src/ui/mod.rs:88	settings save: {error}
+src/ui/mod.rs:207	No .nam/.namb model found.
+src/ui/mod.rs:214	{} {noun} found.
+src/ui/mod.rs:303	No .nam/.namb model found.
+src/ui/mod.rs:310	{} {noun} found.
+src/ui/mod.rs:372	Bypass: {}
+src/ui/mod.rs:420	Gate: {}
+src/ui/mod.rs:425	Activation: {}
+src/ui/mod.rs:430	Oversampling: {}
+src/ui/mod.rs:439	Adaptive quality: {}
+src/ui/mod.rs:448	Quality lock: {}
+src/ui/mod.rs:455	Cabinet: {}
+src/ui/mod.rs:457	No cabinet loaded: choose an IR.
+src/ui/mod.rs:468	IR normalization: {}
+src/ui/mod.rs:479	Real-time: {} (press a to apply)
+src/ui/mod.rs:487	RT hardening: {} (press a to apply)
+src/ui/mod.rs:527	Gate: {}
+src/ui/mod.rs:558	Activation: {}
+src/ui/mod.rs:563	Oversampling: {}
+src/ui/mod.rs:572	Adaptive quality: {}
+src/ui/mod.rs:581	Quality lock: {}
+src/ui/mod.rs:597	Target RT priority: {} (press a to apply)
+src/ui/mod.rs:614	No .wav file found in the IR directories.
+src/ui/mod.rs:658	Invalid IR name.
+src/ui/mod.rs:667	Cabinet: {path_text} (latency {latency} samples)
+src/ui/mod.rs:669	Cabinet command queue full: try again.
+src/ui/mod.rs:678	Cabinet: fading out…
+src/ui/mod.rs:680	Cabinet command queue full: try again.
+src/ui/mod.rs:714	Configuration refused: restored the previous audio configuration.
+src/ui/mod.rs:737	No duplex hw: PCM found.
+src/ui/mod.rs:762	Target device: {} (press a to apply)
+src/ui/mod.rs:773	Preset name then Enter (Esc cancels).
+src/ui/mod.rs:785	Preset name is empty.
+src/ui/mod.rs:794	Preset saved: {name}
+src/ui/mod.rs:796	Preset: {error}
+src/ui/mod.rs:826	Preset not found: {name}
+src/ui/mod.rs:830	Preset: {error}
+src/ui/mod.rs:849	Command queue full: try again.
+src/ui/mod.rs:859	Preset loaded: {name} (press a to apply the audio settings)
+src/ui/mod.rs:919	No model selected.
+src/ui/mod.rs:931	Model path too long.
+src/ui/mod.rs:935	Load requested: {}
+src/ui/mod.rs:938	Command queue full: try again.
+src/ui/mod.rs:947	Target period: {} frames (press a to apply)
+src/ui/mod.rs:955	Target periods: {} (press a to apply)
+src/ui/mod.rs:968	Target buffer: {} frames ({} periods) (press a to apply)
+src/ui/mod.rs:977	Pending channel: {} (press a to apply)
+src/ui/mod.rs:982	No pending audio change.
+src/ui/mod.rs:989	Audio engine stopped: restart nam-tui.
+src/ui/mod.rs:999	Channel {} invalid: negotiated capture has {} channel(s).
+src/ui/mod.rs:1018	Audio restart: negotiating the new configuration...
+src/ui/mod.rs:1021	Command queue full: try again.
+src/ui/mod.rs:1053	Terminal too small\n{}x{} (minimum 60x18)
+src/ui/mod.rs:1056	 nam-tui 
+src/ui/mod.rs:1193	{applied_quality:.2}{}
+src/ui/mod.rs:1194	 n/a
+src/ui/mod.rs:1199	{rate} Hz
+src/ui/mod.rs:1203	P—
+src/ui/mod.rs:1205	P{capture_period}
+src/ui/mod.rs:1208	P{capture_period}/{playback_period}
+src/ui/mod.rs:1212	B—
+src/ui/mod.rs:1214	B{buffer}
+src/ui/mod.rs:1217	B{capture_buffer}/{playback_buffer}
+src/ui/mod.rs:1221	{} {}
+src/ui/mod.rs:1228	Amp  
+src/ui/mod.rs:1235	NAM 
+src/ui/mod.rs:1236	{arch} / {topology}
+src/ui/mod.rs:1238	Quality 
+src/ui/mod.rs:1246	NAM    
+src/ui/mod.rs:1247	{arch} / {topology}
+src/ui/mod.rs:1249	Quality 
+src/ui/mod.rs:1254	ALSA   {}  {}  {period_text}  {buffer_text}  ch{}
+src/ui/mod.rs:1259	ALSA   {}  {}  {period_text} {buffer_text} ({periods} p.)  channel {input_channel}  {link_text}
+src/ui/mod.rs:1266	ALSA   {}  {}  {}ch {} -> {}ch {}  {period_text}  {buffer_text} ({} p.)  channel {input_channel}  {link_text}
+src/ui/mod.rs:1286	In [{}] {:>5}  Out [{}] {:>5}
+src/ui/mod.rs:1303	 {:>6} dB   Out
+src/ui/mod.rs:1309	 {:>6} dB   clip in/out {input_clips}/{output_clips}
+src/ui/mod.rs:1321	Lat {:.1}ms  DSP {:.0}% p99 {:.0}%  xr {}/{}
+src/ui/mod.rs:1329	Load {}  mod {}/{}  RT {}
+src/ui/mod.rs:1337	Lat {:.1} ms  •  DSP {:.1}% p99 {:.1}%  •  xruns {}/{}  •  RT {}
+src/ui/mod.rs:1346	Loader {}  •  models {}/{}  •  alloc/dealloc {}/{}  •  engine {}
+src/ui/mod.rs:1357	DSP {:.1}%  p99 {:.1}%  max {:.0} µs  •  OS {}  •  CAB {}  •  lat {:.1} ms  •  xr {}/{}  •  ign {}  •  ret {}
+src/ui/mod.rs:1370	Loader {}  •  models {}/{}  •  alloc/dealloc {}/{}  •  blocks {}  •  RT {}  •  mlock {}  •  {}
+src/ui/mod.rs:1394	 nam-tui {}  •  NAM guitar processor
+src/ui/mod.rs:1419	 Signal 
+src/ui/mod.rs:1432	Input  {:>6} dB
+src/ui/mod.rs:1438	Output  {:>6} dB
+src/ui/mod.rs:1445	Clip in/out {}/{}  •  OS {}  •  CAB {}
+src/ui/mod.rs:1452	Lat {:.1} ms  •  P{} B{} ({} p.)
+src/ui/mod.rs:1464	 DSP load — {:.1}% avg 
+src/ui/mod.rs:1473	p99 {:.1}%  max {:.0} µs
+src/ui/mod.rs:1501	ERROR: {fatal}
+src/ui/mod.rs:1522	Model: {model_message}
+src/ui/mod.rs:1525	Loader: {loader_message}
+src/ui/mod.rs:1528	Engine: {notice}
+src/ui/mod.rs:1531	ALSA: {alsa_message}
+src/ui/mod.rs:1544	Model: {model_message}
+src/ui/mod.rs:1547	Loader: {loader_message}
+src/ui/mod.rs:1556	Engine: {notice}  |  ALSA: {alsa_message}
+src/ui/mod.rs:1557	Engine: {notice}
+src/ui/mod.rs:1558	ALSA: {alsa_message}
+src/ui/mod.rs:1568	Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit
+src/ui/mod.rs:1582	 Status 
+src/ui/mod.rs:1595	 Models — Enter: load  Esc: close 
+src/ui/mod.rs:1606	Type to filter...
+src/ui/mod.rs:1612	Filter: {filter_text}    ({} models)
+src/ui/mod.rs:1628	No .nam/.namb model found.\nDirectories: {}
+src/ui/mod.rs:1698	↑↓ select  •  Enter load  •  Backspace clear  •  F5 rescan
+src/ui/mod.rs:1713	 IR cabinet .wav 
+src/ui/mod.rs:1727	No .wav file found.\n\nDirectories: {}
+src/ui/mod.rs:1756	↑↓ select  Enter load  r rescan  Esc close
+src/ui/mod.rs:1768	 Settings — {} 
+src/ui/mod.rs:1814	 Devices hw: duplex 
+src/ui/mod.rs:1821	No duplex hw: PCM found.\n\nCheck /dev/snd and ALSA permissions.
+src/ui/mod.rs:1853	↑↓ select  Enter apply  r rescan  Esc close
+src/ui/mod.rs:1863	Preset name:
+src/ui/mod.rs:1864	{}_
+src/ui/mod.rs:1866	Enter: save  •  Esc: cancel
+src/ui/mod.rs:1867	Letters, digits, space, '-', '_' and '.'
+src/ui/mod.rs:1877	 Save preset
+src/ui/mod.rs:1889	Tab/Shift-Tab: pages; ↑↓ control; ←→ adjust (Shift = end)
+src/ui/mod.rs:1890	b or Space: toggle bypass
+src/ui/mod.rs:1891	Period/Periods/Buffer/Channel: arrows then a to apply
+src/ui/mod.rs:1892	m: select a .nam / .namb model
+src/ui/mod.rs:1893	Pages: Amp, DSP, Cabinet, Audio, Model, Presets
+src/ui/mod.rs:1894	Presets: Enter loads, s saves the current state
+src/ui/mod.rs:1895	r or F5: rescan model directories
+src/ui/mod.rs:1896	q or Ctrl-C: quit
+src/ui/mod.rs:1898	Bypass: 10 ms dry/wet crossfade, click-free.
+src/ui/mod.rs:1899	Quality: off-RT reload; current model keeps playing.
+src/ui/mod.rs:1900	Audio/Cabinet: hw: PCM, RT priority, latency, buffer, .wav IR.
+src/ui/mod.rs:1901	a: apply audio settings (ALSA restarts; model and IR stay loaded).
+src/ui/mod.rs:1902	Estimated latency excludes ADC/DAC converters.
+src/ui/mod.rs:1903	Esc or ?: close this help
+src/ui/mod.rs:1910	 Help 
+src/ui/mod.rs:1970	IR loading: {error}
+src/ui/mod.rs:1972	IR: {error}
+src/ui/mod.rs:1975	IR adapter: {error}
+src/ui/mod.rs:1994	{label:<13}
+src/ui/mod.rs:2007	{}{}
+src/ui/mod.rs:2083	{:+.1}
+src/ui/mod.rs:2089	[none]
+src/ui/mod.rs:2090	[loading...]
+src/ui/mod.rs:2091	[active]
+src/ui/mod.rs:2092	[failed]
+src/ui/pages/amp.rs:18	{:+.1} dB
+src/ui/pages/amp.rs:24	{:+.1} dB
+src/ui/pages/amp.rs:31	{:.2}{}
+src/ui/pages/amp.rs:41	 n/a
+src/ui/pages/amp.rs:64	Model cost: {}
+src/ui/pages/amp.rs:66	Quality: {}
+src/ui/pages/amp.rs:68	adjustable (reload)
+src/ui/pages/amp.rs:70	not adjustable
+src/ui/pages/amp.rs:73	Bypass: 10 ms dry/wet crossfade.
+src/ui/pages/audio.rs:23	{} frames
+src/ui/pages/audio.rs:29	{}
+src/ui/pages/audio.rs:35	{} frames
+src/ui/pages/audio.rs:41	{}
+src/ui/pages/audio.rs:46	RT priority
+src/ui/pages/audio.rs:47	{}
+src/ui/pages/audio.rs:81	Target: {}  P{}  {} periods  B{}{}
+src/ui/pages/audio.rs:89	Effective: P{}  B{}  ({} p.)  channel {}
+src/ui/pages/audio.rs:96	Hardening: {}  •  CPU {} / TID {}  •  err sched {} aff {}
+src/ui/pages/audio.rs:98	THP/PM QoS/affinity
+src/ui/pages/audio.rs:108	RT selection: isolated {}  •  housekeeping {}  •  reason {}
+src/ui/pages/audio.rs:117	Device: Enter opens the duplex hw: PCMs.
+src/ui/pages/cabinet.rs:53	IR: {}
+src/ui/pages/cabinet.rs:63	IR latency: {} samples  •  normalization: {}
+src/ui/pages/cabinet.rs:67	Press Enter on IR to load a .wav; Remove clears it.
+src/ui/pages/dsp.rs:29	{:.1} dB
+src/ui/pages/dsp.rs:35	{:.1} dB
+src/ui/pages/dsp.rs:41	{} ms
+src/ui/pages/dsp.rs:47	{} ms
+src/ui/pages/dsp.rs:74	Adaptive quality
+src/ui/pages/dsp.rs:86	Quality lock
+src/ui/pages/dsp.rs:105	SRC {} Hz -> 48000 Hz  •  oversampling off  •  gate: {}
+src/ui/pages/dsp.rs:111	Oversampling: {}  •  gate: {}
+src/ui/pages/dsp.rs:116	Activation Standard = NAMCore parity; Fast = lower CPU.
+src/ui/pages/dsp.rs:118	Adaptive quality: {}  •  lock: {}
+src/ui/pages/dsp.rs:123	FTZ/DAZ restored: {}  •  retired leaks: {}
+src/ui/pages/mod.rs:68	{:.0} ns/sample (~{:.0} µs/block at {}x)
+src/ui/pages/mod.rs:81	  [press a]
+src/ui/pages/model.rs:34	Path: {}
+src/ui/pages/model.rs:41	Architecture: {} / {}  •  profile {}
+src/ui/pages/model.rs:46	Model cost: {}
+src/ui/pages/model.rs:48	Quality: effective {:.0}% / ceiling {:.0}%  •  state {}
+src/ui/pages/model.rs:59	Metadata: --
+src/ui/pages/model.rs:61	Metadata: {}
+src/ui/pages/presets.rs:25	s / Enter
+src/ui/pages/presets.rs:35	{} {} in {}
+src/ui/pages/presets.rs:46	Enter: load. s: save the current state.
+src/ui/pages/presets.rs:47	Presets include model, IR, gains, gate, RT and latency.
+src/version.rs:6	El Finlandés
+src/version.rs:10	{VERSION} \"{CODENAME}\"

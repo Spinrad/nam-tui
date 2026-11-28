@@ -60,7 +60,7 @@ fn db_to_amplitude(db: f32) -> f32 {
     10.0f32.powf(db / 20.0)
 }
 
-/// Mean square energy of a block, with non-finite samples treated as silence.
+/// Mean square energy of a block, with not-finite samples treated as silence.
 fn block_energy(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;

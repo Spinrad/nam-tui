@@ -102,7 +102,7 @@ pub struct Buffers {
     /// Host -> model-rate staging for the left/right mono duplicates.
     pub resample_l: Box<ResampleBuffer>,
     pub resample_r: Box<ResampleBuffer>,
-    /// Model output plus output-resampler carry before conversion.
+    /// Model output more output-resampler carry before conversion.
     pub resample_stage: Box<ResampleStage>,
     /// Second host-rate buffer required by the mono resampler API.
     pub resample_host_r: Box<MonoBuffer>,

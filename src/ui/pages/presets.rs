@@ -1,4 +1,4 @@
-//! Page « Presets » : chargement et sauvegarde de l'état courant.
+//! Presets page: load and save the current state.
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
@@ -14,15 +14,15 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
         .map(|name| {
             control_item(
                 name,
-                "Entrée".to_string(),
+                "Enter".to_string(),
                 Style::new().add_modifier(Modifier::BOLD),
                 None,
             )
         })
         .collect::<Vec<_>>();
     items.push(control_item(
-        "Sauvegarder",
-        "s / Entrée".to_string(),
+        "Save",
+        "s / Enter".to_string(),
         Style::new().fg(Color::Yellow),
         None,
     ));
@@ -32,13 +32,18 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
 pub(crate) fn info(app: &App) -> Vec<Line<'static>> {
     vec![
         Line::from(format!(
-            "{} preset(s) dans {}",
+            "{} {} in {}",
             app.presets.len(),
+            if app.presets.len() == 1 {
+                "preset"
+            } else {
+                "presets"
+            },
             Settings::presets_dir()
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|| "—".to_string())
         )),
-        Line::from("Entrée : charger. s : sauvegarder l'état courant."),
-        Line::from("Les presets incluent modèle, IR, gains, gate, RT et latence."),
+        Line::from("Enter: load. s: save the current state."),
+        Line::from("Presets include model, IR, gains, gate, RT and latency."),
     ]
 }

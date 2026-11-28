@@ -11,13 +11,14 @@ fail() { printf 'check-release: %s\n' "$*" >&2; exit 1; }
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 [ -n "$version" ] || fail "version Cargo.toml absente"
-grep -q "version = \"$version\"" Cargo.lock || fail "Cargo.lock désynchronisé"
-grep -q "^## \[$version\]" CHANGELOG.md || fail "CHANGELOG sans section $version"
-grep -q "El Finlandés" CHANGELOG.md || fail "nom de code absent du CHANGELOG"
+grep -q "version = \"$version\"" Cargo.lock || fail "Cargo.lock is out of sync"
+grep -q "^## \[$version\]" CHANGELOG.md || fail "CHANGELOG has no section $version"
+codename=$(sed -n 's/.*CODENAME: &str = "\([^"]*\)".*/\1/p' src/version.rs | head -1)
+grep -q "$codename" CHANGELOG.md || fail "codename missing from CHANGELOG"
 
 tag="${1:-v$version}"
 git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null || fail "tag $tag absent"
-git merge-base --is-ancestor "$(git rev-parse "$tag")" HEAD || fail "tag non ancêtre de HEAD"
+git merge-base --is-ancestor "$(git rev-parse "$tag")" HEAD || fail "tag is not an ancestor of HEAD"
 
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
@@ -36,14 +37,14 @@ if [ ! -f "$archive" ]; then
     [ -x "$bin" ] || bin=target/release/nam-tui
 fi
 if [ -f "$archive" ]; then
-    [ -f "$archive.sha256" ] || fail "checksum archive absent"
+    [ -f "$archive.sha256" ] || fail "archive checksum missing"
     if grep -q '/' "$archive.sha256"; then
-        fail "le .sha256 contient un chemin absolu"
+        fail ".sha256 contains an absolute path"
     fi
     (cd dist && sha256sum -c "$(basename "$archive").sha256")
     manifest=$(tar -xOzf "$archive" "$(basename "$archive" .tar.gz)/SHA256SUMS")
     if printf '%s\n' "$manifest" | grep -qE '^/|\.\.'; then
-        fail "SHA256SUMS contient un chemin absolu ou .."
+        fail "SHA256SUMS contains an absolute path or .."
     fi
     tmp=$(mktemp -d)
     extract=$(mktemp -d)
@@ -57,15 +58,19 @@ if [ -f "$archive" ]; then
     found=$(cd "$rootdir" && find . -type f ! -name SHA256SUMS -printf '%P\n' | sort)
     listed=$(printf '%s\n' "$manifest" | awk '{print $2}' | sort)
     if [ "$found" != "$listed" ]; then
-        fail "SHA256SUMS ne couvre pas exactement les fichiers de l'archive"
+        fail "SHA256SUMS does not cover exactly the archive files"
     fi
 fi
 out=$("$bin" --version)
 printf '%s\n' "$out"
-case "$out" in
-    "nam-tui $version « El Finlandés »") ;;
-    *) fail "--version incohérent : $out" ;;
-esac
+if [ "$version" = "0.2.0" ]; then
+    case "$out" in
+        "nam-tui $version \"$codename\""|"nam-tui $version « $codename »") ;;
+        *) fail "--version mismatch: $out" ;;
+    esac
+else
+    [ "$out" = "nam-tui $version \"$codename\"" ] || fail "--version mismatch: $out"
+fi
 slash_home="/""home/"
 cache_home=".cargo""-home"
 rustup_home=".rustup""-home"
@@ -73,7 +78,7 @@ dev_path="Dev/""NAMTUI"
 user_name="vin""ce"
 host_name="Gil""gamesh"
 if strings "$bin" | grep -Eq "$slash_home|$dev_path|$cache_home|$rustup_home|$user_name|$host_name"; then
-    fail "le binaire contient un chemin ou une identité interdite"
+    fail "binary contains a forbidden path or identity"
 fi
 
 printf 'check-release: OK (%s)\n' "$version"

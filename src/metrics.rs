@@ -51,6 +51,8 @@ struct AudioSnapshot {
     late_cycles: u64,
     audio_allocations: u64,
     audio_deallocations: u64,
+    retired_leaks: u64,
+    ftz_restores: u64,
     estimated_latency_us: u32,
     model_profile: String,
     oversample_factor: u8,
@@ -149,6 +151,8 @@ impl Snapshot {
                 late_cycles: t.late_cycles.load(Ordering::Relaxed),
                 audio_allocations: t.audio_allocations.load(Ordering::Relaxed),
                 audio_deallocations: t.audio_deallocations.load(Ordering::Relaxed),
+                retired_leaks: t.retired_leaks.load(Ordering::Relaxed),
+                ftz_restores: t.ftz_restores.load(Ordering::Relaxed),
                 estimated_latency_us: t.estimated_latency_us.load(Ordering::Relaxed),
                 model_profile: t.model_profile.read(),
                 oversample_factor: t.oversample_factor.load(Ordering::Relaxed),
@@ -248,14 +252,14 @@ pub fn write_snapshot(
 ) -> std::result::Result<(), String> {
     let snapshot = Snapshot::capture(engine, config);
     let json = serde_json::to_vec_pretty(&snapshot)
-        .map_err(|error| format!("sérialisation des métriques : {error}"))?;
+        .map_err(|error| format!("metrics serialization: {error}"))?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
-                .map_err(|error| format!("création de {} : {error}", parent.display()))?;
+                .map_err(|error| format!("creating {}: {error}", parent.display()))?;
         }
     }
-    std::fs::write(path, json).map_err(|error| format!("écriture de {} : {error}", path.display()))
+    std::fs::write(path, json).map_err(|error| format!("writing {}: {error}", path.display()))
 }
 
 #[cfg(test)]

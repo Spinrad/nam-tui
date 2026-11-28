@@ -1,7 +1,7 @@
 //! Direct `hw:` PCM access through libasound.
 //!
 //! The transfer strategy is RW (`snd_pcm_readi`/`snd_pcm_writei`) in
-//! non-blocking mode, with ALSA poll descriptors used for waiting.  This keeps
+//! not-blocking mode, with ALSA poll descriptors used for waiting.  This keeps
 //! one clearly visible copy per direction, which is easy to audit and can be
 //! compared with MMAP later without changing the rest of the engine.
 
@@ -118,7 +118,7 @@ impl fmt::Display for PcmError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "{} : {} (code {})",
+            "{}: {} (code {})",
             self.operation, self.message, self.code
         )
     }
@@ -162,9 +162,10 @@ struct HwParams(*mut snd_pcm_hw_params_t);
 impl HwParams {
     fn new() -> Result<Self, PcmError> {
         let mut pointer: *mut snd_pcm_hw_params_t = std::ptr::null_mut();
+        // SAFETY: the output pointer is a local null-initialized variable; the return value is checked and the pointer is owned by its RAII guard.
         let result = unsafe { snd_pcm_hw_params_malloc(&mut pointer) };
         if result < 0 {
-            return Err(PcmError::new("allocation des paramètres matériels", result));
+            return Err(PcmError::new("hardware parameter allocation", result));
         }
         Ok(Self(pointer))
     }
@@ -176,6 +177,7 @@ impl HwParams {
 
 impl Drop for HwParams {
     fn drop(&mut self) {
+        // SAFETY: the guard owns the non-null ALSA object and is being dropped exactly once; no later use is possible.
         unsafe {
             snd_pcm_hw_params_free(self.0);
         }
@@ -187,9 +189,10 @@ struct SwParams(*mut snd_pcm_sw_params_t);
 impl SwParams {
     fn new() -> Result<Self, PcmError> {
         let mut pointer: *mut snd_pcm_sw_params_t = std::ptr::null_mut();
+        // SAFETY: the output pointer is a local null-initialized variable; the return value is checked and the pointer is owned by its RAII guard.
         let result = unsafe { snd_pcm_sw_params_malloc(&mut pointer) };
         if result < 0 {
-            return Err(PcmError::new("allocation des paramètres logiciels", result));
+            return Err(PcmError::new("software parameter allocation", result));
         }
         Ok(Self(pointer))
     }
@@ -201,12 +204,19 @@ impl SwParams {
 
 impl Drop for SwParams {
     fn drop(&mut self) {
+        // SAFETY: the guard owns the non-null ALSA object and is being dropped exactly once; no later use is possible.
         unsafe {
             snd_pcm_sw_params_free(self.0);
         }
     }
 }
 
+/// # Safety invariants
+///
+/// `handle` is non-null, opened by `Pcm::open_hw`, owned exclusively by this
+/// value and closed only by `Drop`. Functions taking `&mut self` run on the
+/// calling thread, and buffer lengths are checked against the negotiated
+/// frames/channels/format before being passed to ALSA.
 pub struct Pcm {
     handle: *mut snd_pcm_t,
     name: String,
@@ -216,9 +226,9 @@ pub struct Pcm {
 
 impl Pcm {
     pub fn open_hw(name: &str, stream: Stream, request: &Request) -> Result<Self, PcmError> {
-        let c_name =
-            CString::new(name).map_err(|_| PcmError::new("nom de périphérique", -libc::EINVAL))?;
+        let c_name = CString::new(name).map_err(|_| PcmError::new("device name", -libc::EINVAL))?;
         let mut handle: *mut snd_pcm_t = std::ptr::null_mut();
+        // SAFETY: `c_name` is a live CString for the call, `handle` is a local null pointer, and the returned handle is stored only on success; no handle exists before the call.
         let result = unsafe {
             snd_pcm_open(
                 &mut handle,
@@ -228,7 +238,7 @@ impl Pcm {
             )
         };
         if result < 0 {
-            return Err(PcmError::new("ouverture du PCM", result));
+            return Err(PcmError::new("opening PCM", result));
         }
 
         let mut pcm = Self {
@@ -269,17 +279,18 @@ impl Pcm {
             }
         }
 
-        Err(last_error
-            .unwrap_or_else(|| PcmError::new("négociation des paramètres", -libc::EINVAL)))
+        Err(last_error.unwrap_or_else(|| PcmError::new("parameter negotiation", -libc::EINVAL)))
     }
 
     fn channel_candidates(&self, request: &Request) -> Result<Vec<u32>, PcmError> {
         let params = HwParams::new()?;
         check(
+            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_any).
             unsafe { snd_pcm_hw_params_any(self.handle, params.as_ptr()) },
-            "lecture des capacités du PCM",
+            "reading PCM capabilities",
         )?;
         let mut maximum = 0u32;
+        // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_get_channels_max).
         let query = unsafe { snd_pcm_hw_params_get_channels_max(params.as_ptr(), &mut maximum) };
         if query < 0 || maximum == 0 {
             maximum = 8;
@@ -307,7 +318,7 @@ impl Pcm {
             }
         }
         if candidates.is_empty() {
-            return Err(PcmError::new("négociation des canaux", -libc::EINVAL));
+            return Err(PcmError::new("channel negotiation", -libc::EINVAL));
         }
         Ok(candidates)
     }
@@ -320,10 +331,12 @@ impl Pcm {
     ) -> Result<StreamConfig, PcmError> {
         let params = HwParams::new()?;
         check(
+            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_any).
             unsafe { snd_pcm_hw_params_any(self.handle, params.as_ptr()) },
-            "initialisation des paramètres matériels",
+            "hardware parameter initialization",
         )?;
         check(
+            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_set_access).
             unsafe {
                 snd_pcm_hw_params_set_access(
                     self.handle,
@@ -331,20 +344,23 @@ impl Pcm {
                     SND_PCM_ACCESS_RW_INTERLEAVED,
                 )
             },
-            "sélection de l'accès RW entrelacé",
+            "interleaved RW access selection",
         )?;
         check(
+            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_set_format).
             unsafe { snd_pcm_hw_params_set_format(self.handle, params.as_ptr(), format.alsa()) },
-            "sélection du format d'échantillon",
+            "sample format selection",
         )?;
         check(
+            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_set_channels).
             unsafe { snd_pcm_hw_params_set_channels(self.handle, params.as_ptr(), channels) },
-            "sélection du nombre de canaux",
+            "channel count selection",
         )?;
 
         let mut rate = request.rate;
         let mut rate_dir = 0;
         check(
+            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_set_rate_near).
             unsafe {
                 snd_pcm_hw_params_set_rate_near(
                     self.handle,
@@ -353,15 +369,16 @@ impl Pcm {
                     &mut rate_dir,
                 )
             },
-            "négociation du taux d'échantillonnage",
+            "sample-rate negotiation",
         )?;
         if rate != request.rate {
-            return Err(PcmError::new("taux d'échantillonnage", -libc::EINVAL));
+            return Err(PcmError::new("sample rate", -libc::EINVAL));
         }
 
         let mut period = request.period as snd_pcm_uframes_t;
         let mut period_dir = 0;
         check(
+            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_set_period_size_near).
             unsafe {
                 snd_pcm_hw_params_set_period_size_near(
                     self.handle,
@@ -370,23 +387,26 @@ impl Pcm {
                     &mut period_dir,
                 )
             },
-            "négociation de la taille de période",
+            "period-size negotiation",
         )?;
         // Not all drivers expose this constraint; the validated buffer must
         // still be an integer multiple of the period.
+        // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_set_period_size_integer).
         let _ = unsafe { snd_pcm_hw_params_set_period_size_integer(self.handle, params.as_ptr()) };
 
         let mut buffer = snd_pcm_uframes_t::from(request.buffer);
         check(
+            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_set_buffer_size_near).
             unsafe {
                 snd_pcm_hw_params_set_buffer_size_near(self.handle, params.as_ptr(), &mut buffer)
             },
-            "négociation de la taille du tampon",
+            "buffer-size negotiation",
         )?;
 
         check(
+            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params).
             unsafe { snd_pcm_hw_params(self.handle, params.as_ptr()) },
-            "application des paramètres matériels",
+            "applying hardware parameters",
         )?;
 
         let mut actual_format = 0;
@@ -398,27 +418,33 @@ impl Pcm {
         let mut dir = 0;
 
         check(
+            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_get_format).
             unsafe { snd_pcm_hw_params_get_format(params.as_ptr(), &mut actual_format) },
-            "lecture du format négocié",
+            "reading negotiated format",
         )?;
         check(
+            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_get_channels).
             unsafe { snd_pcm_hw_params_get_channels(params.as_ptr(), &mut actual_channels) },
-            "lecture des canaux négociés",
+            "reading negotiated channels",
         )?;
         check(
+            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_get_rate).
             unsafe { snd_pcm_hw_params_get_rate(params.as_ptr(), &mut actual_rate, &mut dir) },
-            "lecture du taux négocié",
+            "reading negotiated rate",
         )?;
         check(
+            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_get_period_size).
             unsafe {
                 snd_pcm_hw_params_get_period_size(params.as_ptr(), &mut actual_period, &mut dir)
             },
-            "lecture de la période négociée",
+            "reading negotiated period",
         )?;
         check(
+            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_get_buffer_size).
             unsafe { snd_pcm_hw_params_get_buffer_size(params.as_ptr(), &mut actual_buffer) },
-            "lecture du tampon négocié",
+            "reading negotiated buffer",
         )?;
+        // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_get_periods).
         let periods_result = unsafe {
             snd_pcm_hw_params_get_periods(params.as_ptr(), &mut actual_periods, &mut dir)
         };
@@ -428,25 +454,25 @@ impl Pcm {
             || actual_channels != channels
         {
             return Err(PcmError::new(
-                "configuration négociée inattendue",
+                "unexpected negotiated configuration",
                 -libc::EINVAL,
             ));
         }
         if actual_period < 8 || actual_period > u64::from(request.max_period) as snd_pcm_uframes_t {
             return Err(PcmError::new(
-                "période négociée hors limites",
+                "negotiated period out of range",
                 -libc::EINVAL,
             ));
         }
         if actual_buffer < actual_period.saturating_mul(2) {
             return Err(PcmError::new(
-                "tampon négocié trop petit (minimum deux périodes)",
+                "negotiated buffer too small (minimum two periods)",
                 -libc::EINVAL,
             ));
         }
         if !actual_buffer.is_multiple_of(actual_period) {
             return Err(PcmError::new(
-                "tampon non multiple de la période",
+                "buffer is not a multiple of the period",
                 -libc::EINVAL,
             ));
         }
@@ -469,8 +495,9 @@ impl Pcm {
     fn setup_software_params(&mut self) -> Result<(), PcmError> {
         let params = SwParams::new()?;
         check(
+            // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_current).
             unsafe { snd_pcm_sw_params_current(self.handle, params.as_ptr()) },
-            "lecture des paramètres logiciels",
+            "reading software parameters",
         )?;
 
         // Manual start is used so capture and playback begin together. A
@@ -478,12 +505,14 @@ impl Pcm {
         // auto-start, including priming a full two-period queue.
         let start_threshold = (self.config.buffer as snd_pcm_uframes_t).saturating_add(1);
         check(
+            // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_set_start_threshold).
             unsafe {
                 snd_pcm_sw_params_set_start_threshold(self.handle, params.as_ptr(), start_threshold)
             },
-            "seuil de démarrage",
+            "start threshold",
         )?;
         check(
+            // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_set_stop_threshold).
             unsafe {
                 snd_pcm_sw_params_set_stop_threshold(
                     self.handle,
@@ -491,9 +520,10 @@ impl Pcm {
                     self.config.buffer as snd_pcm_uframes_t,
                 )
             },
-            "seuil d'arrêt",
+            "stop threshold",
         )?;
         check(
+            // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_set_avail_min).
             unsafe {
                 snd_pcm_sw_params_set_avail_min(
                     self.handle,
@@ -501,21 +531,24 @@ impl Pcm {
                     self.config.period as snd_pcm_uframes_t,
                 )
             },
-            "seuil de disponibilité",
+            "availability threshold",
         )?;
         if self.stream == Stream::Playback {
             check(
+                // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_set_silence_threshold).
                 unsafe { snd_pcm_sw_params_set_silence_threshold(self.handle, params.as_ptr(), 0) },
-                "seuil de silence",
+                "silence threshold",
             )?;
             check(
+                // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_set_silence_size).
                 unsafe { snd_pcm_sw_params_set_silence_size(self.handle, params.as_ptr(), 0) },
-                "taille de silence",
+                "silence size",
             )?;
         }
         check(
+            // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params).
             unsafe { snd_pcm_sw_params(self.handle, params.as_ptr()) },
-            "application des paramètres logiciels",
+            "applying software parameters",
         )?;
         Ok(())
     }
@@ -541,10 +574,12 @@ impl Pcm {
     ) -> Result<(), PcmError> {
         let params = SwParams::new()?;
         check(
+            // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_current).
             unsafe { snd_pcm_sw_params_current(self.handle, params.as_ptr()) },
-            "lecture des paramètres logiciels",
+            "reading software parameters",
         )?;
         check(
+            // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_set_avail_min).
             unsafe {
                 snd_pcm_sw_params_set_avail_min(
                     self.handle,
@@ -552,9 +587,10 @@ impl Pcm {
                     avail_min as snd_pcm_uframes_t,
                 )
             },
-            "seuil de disponibilité",
+            "availability threshold",
         )?;
         check(
+            // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_set_start_threshold).
             unsafe {
                 snd_pcm_sw_params_set_start_threshold(
                     self.handle,
@@ -562,34 +598,36 @@ impl Pcm {
                     start_threshold as snd_pcm_uframes_t,
                 )
             },
-            "seuil de démarrage",
+            "start threshold",
         )?;
         check(
+            // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params).
             unsafe { snd_pcm_sw_params(self.handle, params.as_ptr()) },
-            "application des paramètres logiciels",
+            "applying software parameters",
         )?;
         Ok(())
     }
 
     pub fn prepare(&mut self) -> Result<(), PcmError> {
-        check(
-            unsafe { snd_pcm_prepare(self.handle) },
-            "préparation du PCM",
-        )
+        // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_prepare`; the return value is checked.
+        check(unsafe { snd_pcm_prepare(self.handle) }, "preparing PCM")
     }
 
     pub fn start(&mut self) -> Result<(), PcmError> {
-        check(unsafe { snd_pcm_start(self.handle) }, "démarrage du PCM")
+        // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_start`; the return value is checked.
+        check(unsafe { snd_pcm_start(self.handle) }, "starting PCM")
     }
 
     pub fn drop_stream(&mut self) -> Result<(), PcmError> {
-        check(unsafe { snd_pcm_drop(self.handle) }, "arrêt brutal du PCM")
+        // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_drop`; the return value is checked.
+        check(unsafe { snd_pcm_drop(self.handle) }, "dropping PCM")
     }
 
     pub fn avail_update(&self) -> Result<u32, PcmError> {
+        // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_avail_update`; the return value is checked.
         let frames = unsafe { snd_pcm_avail_update(self.handle) };
         if frames < 0 {
-            Err(PcmError::new("disponibilité PCM", frames as i32))
+            Err(PcmError::new("PCM availability", frames as i32))
         } else {
             Ok(frames as u32)
         }
@@ -598,9 +636,10 @@ impl Pcm {
     pub fn avail_delay(&self) -> Result<(u32, i32), PcmError> {
         let mut available: snd_pcm_sframes_t = 0;
         let mut delay: snd_pcm_sframes_t = 0;
+        // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_avail_delay`; the return value is checked.
         let result = unsafe { snd_pcm_avail_delay(self.handle, &mut available, &mut delay) };
         if result < 0 {
-            return Err(PcmError::new("disponibilité et délai PCM", result));
+            return Err(PcmError::new("PCM availability and delay", result));
         }
         let available = available.clamp(0, i64::from(u32::MAX)) as u32;
         let delay = delay.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
@@ -612,16 +651,20 @@ impl Pcm {
     /// A timeout or EINTR returns `Ok(false)`; the caller must re-check
     /// availability and the engine quit flag.
     pub fn wait(&self, timeout_ms: i32) -> Result<bool, PcmError> {
+        // SAFETY: the count is read for `self.handle` under the Pcm invariant and is checked against `MAX_POLL_FDS` before any array is used.
         let descriptor_count = unsafe { snd_pcm_poll_descriptors_count(self.handle) };
         if descriptor_count <= 0 || descriptor_count as usize > MAX_POLL_FDS {
+            // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_wait`; the return value is checked.
             let result = unsafe { snd_pcm_wait(self.handle, timeout_ms) };
             if result < 0 {
-                return Err(PcmError::new("attente PCM", result));
+                return Err(PcmError::new("waiting for PCM", result));
             }
             return Ok(result > 0);
         }
 
+        // SAFETY: the pointer comes from the fixed `descriptors` array and `filled` was checked against its length.
         let mut descriptors: [libc::pollfd; MAX_POLL_FDS] = unsafe { std::mem::zeroed() };
+        // SAFETY: `descriptors` has `MAX_POLL_FDS` elements, and the count was checked to fit in that array.
         let filled = unsafe {
             snd_pcm_poll_descriptors(
                 self.handle,
@@ -630,14 +673,16 @@ impl Pcm {
             )
         };
         if filled <= 0 {
+            // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_wait`; the return value is checked.
             let result = unsafe { snd_pcm_wait(self.handle, timeout_ms) };
             if result < 0 {
-                return Err(PcmError::new("attente PCM", result));
+                return Err(PcmError::new("waiting for PCM", result));
             }
             return Ok(result > 0);
         }
 
         let poll_result =
+            // SAFETY: the pointer comes from the fixed `descriptors` array and `filled` was checked against its length.
             unsafe { libc::poll(descriptors.as_mut_ptr(), filled as libc::nfds_t, timeout_ms) };
         if poll_result < 0 {
             let error = std::io::Error::last_os_error();
@@ -651,6 +696,7 @@ impl Pcm {
         }
 
         let mut revents: std::os::raw::c_ushort = 0;
+        // SAFETY: `descriptors` holds `filled` initialized entries from `snd_pcm_poll_descriptors`, and `revents` is a local output.
         let decode = unsafe {
             snd_pcm_poll_descriptors_revents(
                 self.handle,
@@ -660,7 +706,7 @@ impl Pcm {
             )
         };
         if decode < 0 {
-            return Err(PcmError::new("décodage des événements PCM", decode));
+            return Err(PcmError::new("decoding PCM poll events", decode));
         }
         Ok(revents != 0)
     }
@@ -668,8 +714,9 @@ impl Pcm {
     pub fn readi(&mut self, buffer: &mut [u8], frames: u32) -> Result<u32, PcmError> {
         let needed = frames as usize * self.frame_bytes();
         if buffer.len() < needed {
-            return Err(PcmError::new("tampon de capture", -libc::EINVAL));
+            return Err(PcmError::new("capture buffer", -libc::EINVAL));
         }
+        // SAFETY: `buffer` length is checked above against `frames * frame_bytes()`, and the handle follows the Pcm invariant.
         let result = unsafe {
             snd_pcm_readi(
                 self.handle,
@@ -678,7 +725,7 @@ impl Pcm {
             )
         };
         if result < 0 {
-            Err(PcmError::new("lecture PCM", result as i32))
+            Err(PcmError::new("reading PCM", result as i32))
         } else {
             Ok(result as u32)
         }
@@ -687,8 +734,9 @@ impl Pcm {
     pub fn writei(&mut self, buffer: &[u8], frames: u32) -> Result<u32, PcmError> {
         let needed = frames as usize * self.frame_bytes();
         if buffer.len() < needed {
-            return Err(PcmError::new("tampon de lecture", -libc::EINVAL));
+            return Err(PcmError::new("playback buffer", -libc::EINVAL));
         }
+        // SAFETY: `buffer` length is checked above against `frames * frame_bytes()`, and the handle follows the Pcm invariant.
         let result = unsafe {
             snd_pcm_writei(
                 self.handle,
@@ -697,7 +745,7 @@ impl Pcm {
             )
         };
         if result < 0 {
-            Err(PcmError::new("écriture PCM", result as i32))
+            Err(PcmError::new("writing PCM", result as i32))
         } else {
             Ok(result as u32)
         }
@@ -705,18 +753,21 @@ impl Pcm {
 
     pub fn link_master(master: &mut Pcm, slave: &mut Pcm) -> Result<(), PcmError> {
         check(
+            // SAFETY: both PCM handles follow the Pcm invariant and remain alive for the call.
             unsafe { snd_pcm_link(master.handle, slave.handle) },
-            "liaison capture/lecture",
+            "linking capture and playback",
         )
     }
 
     pub fn unlink(&mut self) -> Result<(), PcmError> {
-        check(unsafe { snd_pcm_unlink(self.handle) }, "dissociation PCM")
+        // SAFETY: `self.handle` follows the Pcm invariant and is alive for the call.
+        check(unsafe { snd_pcm_unlink(self.handle) }, "unlinking PCMs")
     }
 }
 
 impl Drop for Pcm {
     fn drop(&mut self) {
+        // SAFETY: this is the unique `Drop` of the owning `Pcm`; `handle` is non-null and is not used after `snd_pcm_close`.
         unsafe {
             snd_pcm_close(self.handle);
         }

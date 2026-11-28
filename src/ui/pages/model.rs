@@ -1,4 +1,4 @@
-//! Page « Modèle » : sélection, rescanner et métadonnées du modèle courant.
+//! Model page: selection, rescan and metadata for the current model.
 
 use std::sync::atomic::Ordering;
 
@@ -15,13 +15,13 @@ pub(crate) fn items(_app: &App) -> Vec<ListItem<'static>> {
     vec![
         control_item(
             "Choisir",
-            "Entrée".to_string(),
+            "Enter".to_string(),
             Style::new().add_modifier(Modifier::BOLD),
             None,
         ),
         control_item(
             "Rescanner",
-            "Entrée".to_string(),
+            "Enter".to_string(),
             Style::new().fg(Color::DarkGray),
             None,
         ),
@@ -31,21 +31,21 @@ pub(crate) fn items(_app: &App) -> Vec<ListItem<'static>> {
 pub(crate) fn info(app: &App, area: Rect, data: &PageData) -> Vec<Line<'static>> {
     vec![
         Line::from(format!(
-            "Chemin : {}",
+            "Path: {}",
             shorten(
                 &app.engine.telemetry.model_path.read(),
                 area.width.saturating_sub(14) as usize
             )
         )),
         Line::from(format!(
-            "Architecture : {} / {}  •  profil {}",
+            "Architecture: {} / {}  •  profile {}",
             shorten(&app.engine.telemetry.model_arch.read(), 24),
             shorten(&app.engine.telemetry.model_topology.read(), 24),
             app.engine.telemetry.model_profile.read()
         )),
-        Line::from(format!("Coût modèle : {}", data.cost_block)),
+        Line::from(format!("Model cost: {}", data.cost_block)),
         Line::from(format!(
-            "Qualité : effective {:.0}% / plafond {:.0}%  •  automate {}",
+            "Quality: effective {:.0}% / ceiling {:.0}%  •  state {}",
             f32::from_bits(
                 app.engine
                     .telemetry
@@ -56,9 +56,9 @@ pub(crate) fn info(app: &App, area: Rect, data: &PageData) -> Vec<Line<'static>>
             adaptive_state_label(app.engine.telemetry.adaptive_state.load(Ordering::Relaxed))
         )),
         Line::from(if data.model_details.is_empty() {
-            "Métadonnées : —".to_string()
+            "Metadata: --".to_string()
         } else {
-            format!("Métadonnées : {}", data.model_details)
+            format!("Metadata: {}", data.model_details)
         }),
     ]
 }

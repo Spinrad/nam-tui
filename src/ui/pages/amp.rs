@@ -1,4 +1,4 @@
-//! Page « Ampli » : gains, qualité et bypass.
+//! Amp page: gains, quality and bypass.
 
 use std::sync::atomic::Ordering;
 
@@ -14,35 +14,40 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
     let controls = &app.engine.controls;
     vec![
         control_item(
-            "Entrée",
+            "Input",
             format!("{:+.1} dB", controls.input_db()),
             Style::new().add_modifier(Modifier::BOLD),
             None,
         ),
         control_item(
-            "Sortie",
+            "Output",
             format!("{:+.1} dB", controls.output_db()),
             Style::new().add_modifier(Modifier::BOLD),
             None,
         ),
         control_item(
-            "Qualité",
-            format!(
-                "{:.2}{}",
-                controls.quality(),
-                if app
-                    .engine
-                    .telemetry
-                    .quality_supported
-                    .load(Ordering::Relaxed)
-                {
-                    ""
-                } else {
-                    " n/a"
-                }
-            ),
+            "Quality",
+            if app
+                .engine
+                .telemetry
+                .quality_supported
+                .load(Ordering::Relaxed)
+            {
+                format!("{:.2}", controls.quality())
+            } else {
+                "fixed".to_string()
+            },
             Style::new().add_modifier(Modifier::BOLD),
-            Some(meter_bar(controls.quality(), 0.0, 1.0, 8)),
+            if app
+                .engine
+                .telemetry
+                .quality_supported
+                .load(Ordering::Relaxed)
+            {
+                Some(meter_bar(controls.quality(), 0.0, 1.0, 8))
+            } else {
+                None
+            },
         ),
         control_item(
             "Bypass",
@@ -61,15 +66,15 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
 
 pub(crate) fn info(data: &PageData) -> Vec<Line<'static>> {
     vec![
-        Line::from(format!("Coût modèle : {}", data.cost_block)),
+        Line::from(format!("Model cost: {}", data.cost_block)),
         Line::from(format!(
-            "Qualité : {}",
+            "Quality: {}",
             if data.quality {
-                "réglable (rechargement)"
+                "adjustable (reload)"
             } else {
-                "non réglable"
+                "not adjustable"
             }
         )),
-        Line::from("Bypass : fondu sec/traité de 10 ms."),
+        Line::from("Bypass: 10 ms dry/wet crossfade."),
     ]
 }

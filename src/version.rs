@@ -7,7 +7,7 @@ pub const CODENAME: &str = "El Finlandés";
 
 /// Human-readable version used by `--version`, help and the TUI title.
 pub fn display() -> String {
-    format!("{VERSION} « {CODENAME} »")
+    format!("{VERSION} \"{CODENAME}\"")
 }
 
 #[cfg(test)]

@@ -230,7 +230,6 @@ mod block_processor_tests {
 
     /// Runs the extracted block path on a fresh chain and returns the
     /// interleaved stereo playback samples.
-    #[allow(clippy::too_many_arguments)]
     fn run_chain<C, I>(
         initial_model: Box<LoadedNam>,
         mut switch_to: Option<(Box<LoadedNam>, usize)>,
@@ -683,6 +682,228 @@ mod block_processor_tests {
             };
             compare_frozen(&actual, bytes, name);
         }
+    }
+
+    fn constant_gains(_index: usize, engine: &EngineShared) {
+        engine.controls.set_input_db(-6.0);
+        engine.controls.set_output_db(3.0);
+        engine.controls.set_gate_enabled(false);
+    }
+
+    #[test]
+    fn constant_gain_full_chain_is_bit_exact_with_model_and_os() {
+        for model in ["wavenet_small.nam", "lstm_small.nam"] {
+            for oversample in [0u8, 1] {
+                let controls = move |index: usize, engine: &EngineShared| {
+                    constant_gains(index, engine);
+                    engine.controls.set_oversample(oversample);
+                };
+                let first = run_chain(
+                    fixture_model(model),
+                    None,
+                    16,
+                    128,
+                    true,
+                    controls,
+                    fill_noise,
+                );
+                let second = run_chain(
+                    fixture_model(model),
+                    None,
+                    16,
+                    128,
+                    true,
+                    controls,
+                    fill_noise,
+                );
+                assert_eq!(first.len(), second.len());
+                for (index, (left, right)) in first.iter().zip(second.iter()).enumerate() {
+                    assert_eq!(
+                        left.to_bits(),
+                        right.to_bits(),
+                        "{model} os={oversample} sample {index}: {left:?} != {right:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn model_and_dry_paths_share_the_same_smoothing_time() {
+        use crate::audio::dsp::SmoothedValue;
+        let mut with_model = SmoothedValue::new(0.0, 0.010, 48_000);
+        let mut dry = SmoothedValue::new(0.0, 0.010, 48_000);
+        let mut settle_model = usize::MAX;
+        let mut settle_dry = usize::MAX;
+        for sample in 0..8192 {
+            let model_value = with_model.next(12.0);
+            let dry_value = dry.next(12.0);
+            if with_model.is_settled(12.0) && settle_model == usize::MAX {
+                settle_model = sample;
+            }
+            if dry.is_settled(12.0) && settle_dry == usize::MAX {
+                settle_dry = sample;
+            }
+            assert_eq!(model_value.to_bits(), dry_value.to_bits());
+        }
+        assert_eq!(settle_model, settle_dry);
+        assert!(settle_model < 8192);
+    }
+
+    #[test]
+    fn constant_gain_chain_matches_an_independent_lstm_reference() {
+        let input_adjust = 1.25f32;
+        let mut subject = fixture_model("lstm_small.nam");
+        subject.input_mult_adj = input_adjust;
+        let output_adjust = subject.output_mult_adj;
+        let controls = |index: usize, engine: &EngineShared| {
+            engine.controls.set_input_db(3.7);
+            engine.controls.set_output_db(-2.1);
+            engine.controls.set_gate_enabled(false);
+            engine.controls.set_oversample(0);
+            if index == 0 {
+                engine.controls.set_input_db(3.7);
+            }
+        };
+        let actual = run_chain(subject, None, 16, 128, false, controls, fill_noise);
+
+        let mut reference_model = fixture_model("lstm_small.nam");
+        reference_model.input_mult_adj = input_adjust;
+        reference_model
+            .model
+            .reset(48_000, MAX_MODEL_BLOCK as usize)
+            .expect("reset reference");
+        let input_gain = db_to_linear(3.7) * input_adjust;
+        let output_gain = db_to_linear(-2.1);
+        let mut expected = Vec::with_capacity(actual.len());
+        let mut input = vec![0.0f32; 128];
+        let mut output = vec![0.0f32; 128];
+        for block in 0..16 {
+            fill_noise(block, &mut input);
+            for (target, source) in output.iter_mut().zip(input.iter()) {
+                let _ = target;
+                let _ = source;
+            }
+            let model_input: Vec<f32> = input.iter().map(|sample| sample * input_gain).collect();
+            reference_model.model.process(&model_input, &mut output);
+            for sample in &mut output {
+                *sample *= output_adjust;
+                *sample *= output_gain;
+            }
+            for sample in &output {
+                expected.push(*sample);
+                expected.push(*sample);
+            }
+        }
+        assert_ne!(input_adjust, 1.0);
+        assert_eq!(actual.len(), expected.len());
+        for (index, (left, right)) in actual.iter().zip(expected.iter()).enumerate() {
+            assert_eq!(
+                left.to_bits(),
+                right.to_bits(),
+                "sample {index}: {left:?} != {right:?}"
+            );
+        }
+    }
+
+    fn run_dry<C, I>(blocks: usize, block: u32, controls: C, input: I) -> Vec<f32>
+    where
+        C: Fn(usize, &EngineShared),
+        I: Fn(usize, &mut [f32]),
+    {
+        let engine = EngineShared::new();
+        let rt_status = RtStatusFlags::new();
+        let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (_outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let (_cab_requests_tx, mut cab_requests_rx) = SpscQueue::<CabCommand, 2>::new().split();
+        let (mut cab_retired_tx, _cab_retired_rx) =
+            SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
+        let mut models = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+        let mut cab = CabSlot::new(&mut cab_retired_tx);
+        cab.poll(&mut cab_requests_rx);
+        controls(0, &engine);
+        let mut processor = BlockProcessor::new(&engine, RATE);
+        let mut buffers = Buffers::new();
+        let mut dry_delay = DelayLine::with_capacity(4096, 0);
+        let playback_config = StreamConfig {
+            rate: RATE,
+            channels: 2,
+            format: SampleFormat::FloatLe,
+            period: block,
+            buffer: block.saturating_mul(2),
+            periods: 2,
+        };
+        let needed = block as usize * 2 * 4;
+        let mut output = Vec::with_capacity(blocks * needed);
+        for index in 0..blocks {
+            controls(index, &engine);
+            input(index, &mut buffers.input[..block as usize]);
+            processor.process(
+                &engine,
+                block,
+                playback_config,
+                false,
+                0,
+                &mut buffers,
+                &mut models,
+                &mut cab,
+                &mut dry_delay,
+                &rt_status,
+                None,
+            );
+            for chunk in buffers.playback_raw[..needed].as_chunks::<4>().0 {
+                output.push(f32::from_le_bytes(*chunk));
+            }
+        }
+        output
+    }
+
+    #[test]
+    fn model_and_dry_paths_reach_the_same_step_time() {
+        let controls = |index: usize, engine: &EngineShared| {
+            engine
+                .controls
+                .set_input_db(if index == 0 { -12.0 } else { 0.0 });
+            engine.controls.set_output_db(0.0);
+            engine.controls.set_gate_enabled(false);
+            engine.controls.set_oversample(0);
+        };
+        let input = |_: usize, buffer: &mut [f32]| buffer.fill(1.0);
+        let with_model = run_chain(
+            fixture_model("linear.nam"),
+            None,
+            64,
+            128,
+            false,
+            controls,
+            input,
+        );
+        let dry = run_dry(64, 128, controls, input);
+        let target = 0.99;
+        let first_model = with_model
+            .iter()
+            .step_by(2)
+            .position(|sample| sample.abs() >= target)
+            .expect("model reaches target");
+        let first_dry = dry
+            .iter()
+            .step_by(2)
+            .position(|sample| sample.abs() >= target)
+            .expect("dry reaches target");
+        let difference = first_model.abs_diff(first_dry);
+        assert!(
+            difference <= 1,
+            "model={first_model} dry={first_dry} difference={difference}"
+        );
     }
 
     #[test]

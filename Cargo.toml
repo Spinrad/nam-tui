@@ -1,9 +1,9 @@
 [package]
 name = "nam-tui"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 rust-version = "1.99"
-description = "Minimal low-latency ALSA guitar processor using NeuralAmpModeler-rs"
+description = "Minimal TUI for nam-rs, straight to ALSA. Chasing latency."
 authors = ["Vincent Bonnevialle"]
 repository = "https://github.com/Spinrad/nam-tui"
 homepage = "https://github.com/Spinrad/nam-tui"

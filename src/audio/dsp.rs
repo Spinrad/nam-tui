@@ -36,6 +36,30 @@ impl SmoothedValue {
         }
     }
 
+    pub fn is_settled(&mut self, target: f32) -> bool {
+        if !target.is_finite() {
+            return true;
+        }
+        if (self.current - target).abs() < 1.0e-3 {
+            self.current = target;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn next(&mut self, target: f32) -> f32 {
+        if !target.is_finite() {
+            return self.current;
+        }
+        if self.coefficient == 0.0 {
+            self.current = target;
+            return target;
+        }
+        self.current = target + (self.current - target) * self.coefficient;
+        self.current
+    }
+
     pub fn process_block(&mut self, target: f32, frames: u32) -> f32 {
         if !target.is_finite() {
             return self.current;
@@ -144,5 +168,31 @@ mod tests {
         let mut active = BypassCrossfade::new(false, 48_000, 0.010);
         active.mix(false, &dry, &mut processed, 1);
         assert_eq!(processed[0], 0.0);
+    }
+
+    #[test]
+    fn settled_value_is_bit_exact() {
+        let mut smoother = SmoothedValue::new(-6.0, 0.010, 48_000);
+        assert!(smoother.is_settled(-6.0));
+        assert_eq!(smoother.next(-6.0), -6.0);
+        assert_eq!(smoother.process_block(-6.0, 1024), -6.0);
+    }
+
+    #[test]
+    fn twelve_db_step_has_no_staircase_and_settles() {
+        let mut smoother = SmoothedValue::new(0.0, 0.001, 48_000);
+        let mut previous = 0.0f32;
+        let mut max_step = 0.0f32;
+        for _ in 0..1024 {
+            let value = smoother.next(12.0);
+            max_step = max_step.max((value - previous).abs());
+            previous = value;
+        }
+        assert!(
+            max_step < 0.3,
+            "per-sample step {max_step} looks like a staircase"
+        );
+        assert!(smoother.is_settled(12.0));
+        assert_eq!(smoother.next(12.0), 12.0);
     }
 }

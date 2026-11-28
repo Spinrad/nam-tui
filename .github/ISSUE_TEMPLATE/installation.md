@@ -1,14 +1,14 @@
 ---
 name: Installation / question
-about: Aide à l'installation, au lancement ou à la configuration
+about: Installation, startup or configuration help
 ---
 
-**Distribution et version** (`cat /etc/os-release`) :
-**Noyau** (`uname -r`) :
-**glibc** (`ldd --version | head -1`) :
-**libasound** (`ldconfig -p | grep libasound`) :
-**CPU** (`grep -m1 -E 'avx2|fma' /proc/cpuinfo`) :
-**Sortie de `nam-tui --version`** :
-**Sortie de `nam-tui --check`** :
-**Message d'erreur exact** :
-**Question** :
+**Distribution and version** (`cat /etc/os-release`):
+**Kernel** (`uname -r`):
+**glibc** (`ldd --version | head -1`):
+**libasound** (`ldconfig -p | grep libasound`):
+**CPU** (`grep -m1 -E 'avx2|fma' /proc/cpuinfo`):
+**Output of `nam-tui --version`**:
+**Output of `nam-tui --check`**:
+**Exact error message**:
+**Question**:

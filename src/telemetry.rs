@@ -67,9 +67,9 @@ pub enum FormatCode {
 impl FormatCode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::FloatLe => "f32",
-            Self::S32Le => "s32",
-            Self::S16Le => "s16",
+            Self::FloatLe => "F32_LE",
+            Self::S32Le => "S32_LE",
+            Self::S16Le => "S16_LE",
             Self::Unknown => "?",
         }
     }
@@ -153,6 +153,7 @@ impl SharedText {
             for (destination, slot) in local.iter_mut().zip(self.buffer.iter()).take(length) {
                 *destination = slot.load(Ordering::Relaxed);
             }
+            std::sync::atomic::fence(Ordering::Acquire);
             let second = self.seq.load(Ordering::Acquire);
             if first == second && second & 1 == 0 {
                 return String::from_utf8_lossy(&local[..length]).into_owned();
@@ -309,6 +310,8 @@ pub struct Telemetry {
     pub cab_latency_frames: AtomicU32,
     pub audio_allocations: AtomicU64,
     pub audio_deallocations: AtomicU64,
+    pub retired_leaks: AtomicU64,
+    pub ftz_restores: AtomicU64,
 
     pub capture_delay_frames: AtomicI32,
     pub playback_delay_frames: AtomicI32,
@@ -396,6 +399,8 @@ impl Telemetry {
             cab_latency_frames: AtomicU32::new(0),
             audio_allocations: AtomicU64::new(0),
             audio_deallocations: AtomicU64::new(0),
+            retired_leaks: AtomicU64::new(0),
+            ftz_restores: AtomicU64::new(0),
             capture_delay_frames: AtomicI32::new(0),
             playback_delay_frames: AtomicI32::new(0),
             estimated_latency_us: AtomicU32::new(0),
@@ -576,19 +581,19 @@ mod tests {
         let reader = Arc::clone(&text);
         let a = std::thread::spawn(move || {
             for _ in 0..WRITER_ITERATIONS {
-                writer_a.write(b"writer-a");
+                writer_a.write(b"aaaaaaaa");
             }
         });
         let b = std::thread::spawn(move || {
             for _ in 0..WRITER_ITERATIONS {
-                writer_b.write(b"writer-b");
+                writer_b.write(b"bbbbbbbb");
             }
         });
         let read = std::thread::spawn(move || {
             for _ in 0..WRITER_ITERATIONS {
                 let value = reader.read();
                 assert!(value.len() <= TEXT_CAPACITY);
-                assert!(value.is_empty() || value == "writer-a" || value == "writer-b");
+                assert!(value.is_empty() || value == "aaaaaaaa" || value == "bbbbbbbb");
             }
         });
         a.join().expect("writer a");
@@ -599,7 +604,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "pas d'unsafe ni de concurrence : coût Miri de Telemetry::new() sans valeur ajoutée"
+        ignore = "no unsafe or concurrency: Miri cost of Telemetry::new() with no added value"
     )]
     fn histogram_percentiles_are_monotonic() {
         let telemetry = Telemetry::new();
@@ -652,7 +657,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "pas d'unsafe ni de concurrence : coût Miri de Telemetry::new() sans valeur ajoutée"
+        ignore = "no unsafe or concurrency: Miri cost of Telemetry::new() with no added value"
     )]
     fn record_cycle_publishes_the_last_block_duration() {
         let telemetry = Telemetry::new();
@@ -663,7 +668,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "pas d'unsafe ni de concurrence : coût Miri de Telemetry::new() sans valeur ajoutée"
+        ignore = "no unsafe or concurrency: Miri cost of Telemetry::new() with no added value"
     )]
     fn load_meter_drops_after_a_burst() {
         let telemetry = Telemetry::new();
@@ -694,15 +699,15 @@ mod tests {
     #[test]
     fn format_labels_cover_all_variants() {
         assert_eq!(FormatCode::Unknown.label(), "?");
-        assert_eq!(FormatCode::FloatLe.label(), "f32");
-        assert_eq!(FormatCode::S32Le.label(), "s32");
-        assert_eq!(FormatCode::S16Le.label(), "s16");
+        assert_eq!(FormatCode::FloatLe.label(), "F32_LE");
+        assert_eq!(FormatCode::S32Le.label(), "S32_LE");
+        assert_eq!(FormatCode::S16Le.label(), "S16_LE");
     }
 
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "pas d'unsafe ni de concurrence : coût Miri de Telemetry::new() sans valeur ajoutée"
+        ignore = "no unsafe or concurrency: Miri cost of Telemetry::new() with no added value"
     )]
     fn levels_peaks_clips_and_stage_counters_are_published() {
         let telemetry = Telemetry::new();
@@ -733,7 +738,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "pas d'unsafe ni de concurrence : coût Miri de Telemetry::new() sans valeur ajoutée"
+        ignore = "no unsafe or concurrency: Miri cost of Telemetry::new() with no added value"
     )]
     fn empty_histogram_has_default_percentiles() {
         let p = Telemetry::new().percentiles();
@@ -744,7 +749,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "pas d'unsafe ni de concurrence : coût Miri de Telemetry::new() sans valeur ajoutée"
+        ignore = "no unsafe or concurrency: Miri cost of Telemetry::new() with no added value"
     )]
     fn histogram_uses_bucket_width_and_tracks_max() {
         let telemetry = Telemetry::new();
@@ -803,7 +808,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "pas d'unsafe ni de concurrence : coût Miri de Telemetry::new() sans valeur ajoutée"
+        ignore = "no unsafe or concurrency: Miri cost of Telemetry::new() with no added value"
     )]
     fn load_meter_uses_period_budget() {
         let telemetry = Telemetry::new();

@@ -1,113 +1,114 @@
-# Références techniques
+# Technical references
 
-Documentation consultée avant l'implémentation, avec les décisions qui en
-découlent. Aucun code des projets cités n'a été copié ou adapté.
+Documentation read before and during implementation, with the decisions that
+came out of it. No code from the projects below has been copied or adapted.
 
-## Moteur NAM
+## NAM engine
 
-- [NeuralAmpModeler-rs — dépôt](https://github.com/fabiohl/NeuralAmpModeler-rs)
-- [Documentation API](https://docs.rs/NeuralAmpModeler-rs)
-- [README du crate](https://github.com/fabiohl/NeuralAmpModeler-rs/blob/main/README.md)
-- [Architecture du moteur](https://github.com/fabiohl/NeuralAmpModeler-rs/blob/main/docs/architecture.md)
-- [Contrat de qualité](https://github.com/fabiohl/NeuralAmpModeler-rs/blob/main/docs/quality-contract.json)
-- [Spécification `.namb`](https://github.com/fabiohl/NeuralAmpModeler-rs/blob/main/docs/namb-spec.md)
-- [Neural Amp Modeler upstream](https://github.com/sdatkinson/neural-amp-modeler)
+- [NeuralAmpModeler-rs repository](https://github.com/fabiohl/NeuralAmpModeler-rs)
+- [API documentation](https://docs.rs/NeuralAmpModeler-rs)
+- [Crate README](https://github.com/fabiohl/NeuralAmpModeler-rs/blob/main/README.md)
+- [Engine architecture](https://github.com/fabiohl/NeuralAmpModeler-rs/blob/main/docs/architecture.md)
+- [Quality contract](https://github.com/fabiohl/NeuralAmpModeler-rs/blob/main/docs/quality-contract.json)
+- [`.namb` specification](https://github.com/fabiohl/NeuralAmpModeler-rs/blob/main/docs/namb-spec.md)
+- [Neural Amp Modeler (upstream project)](https://github.com/sdatkinson/neural-amp-modeler)
+- [NeuralAmpModelerCore (upstream C++ engine)](https://github.com/sdatkinson/NeuralAmpModelerCore)
 - [NeuralAudio](https://github.com/mikeoliphant/NeuralAudio)
 
-Observations décisives :
+What shaped nam-tui:
 
-- MSRV **1.99.0**, édition 2024 du crate, `x86-64-v3` sur x86_64, NEON sur aarch64
-  (AVX2/FMA/BMI/F16C/LZCNT/MOVBE).
-- Noyau Linux **≥ 6.3** pour `memfd_create(MFD_NOEXEC_SEAL)` dans les
-  delay-lines. Le noyau 6.8 de la machine convient.
-- `load_and_build_model(path, &SystemSnapshot, dual_mono, LoadOptions)` fait
-  tout le travail hors temps réel : I/O, JSON/binaire, allocation des poids,
-  prewarm SIMD.
-- `StaticModel::process(input, output)` est le point d'entrée temps réel. Le
-  crate documente zéro allocation, zéro verrou et zéro I/O bloquante dans ce
-  chemin, et exige que le host active DAZ/FTZ sur le thread audio
+- The crate requires Rust **1.99.0** (edition 2024) and `x86-64-v3` on x86_64
+  (AVX2, FMA, BMI, F16C, LZCNT, MOVBE), or NEON on aarch64.
+- It needs Linux **≥ 6.3** for `memfd_create(MFD_NOEXEC_SEAL)` in its delay
+  lines.
+- `load_and_build_model(path, &SystemSnapshot, dual_mono, LoadOptions)` does all
+  the work outside real time: I/O, JSON or binary parsing, weight allocation,
+  SIMD prewarm.
+- `StaticModel::process(input, output)` is the real-time entry point. The crate
+  documents no allocation, no lock and no blocking I/O on this path, and
+  requires the host to enable DAZ/FTZ on the audio thread
   (`math::common::set_daz_ftz()`).
-- Les multiplicateurs `input_mult_adj` et `output_mult_adj` sont fournis par le
-  loader et doivent être appliqués par le host autour du modèle.
-- `StaticModel::set_slimmable_size()` existe, mais pour un `Container` il
-  exécute un `reset()` du sous-modèle ciblé : ce n'est pas une opération à
-  faire sur le thread audio. Le host recharge donc le modèle hors temps réel
-  pour appliquer une nouvelle qualité.
-- Les modèles non-48 kHz sont rééchantillonnés par `NamResampler` (8 k..176,4 k) ; ils sont
-  refusés explicitement.
+- The `input_mult_adj` and `output_mult_adj` multipliers come from the loader
+  and must be applied by the host around the model.
+- `StaticModel::set_slimmable_size()` exists, but for a `Container` it resets
+  the selected sub-model, which must not happen on the audio thread. nam-tui
+  therefore reloads the model outside real time to apply a new quality.
+- Models whose native rate is not 48 kHz are resampled with `NamResampler`
+  (8 kHz to 176.4 kHz); rates outside that range are rejected explicitly.
 
 ## ALSA
 
-- [PCM — documentation officielle](https://www.alsa-project.org/alsa-doc/alsa-lib/pcm.html)
-- [Interface PCM](https://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m.html)
-- [Accès MMAP direct](https://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m___direct.html)
-- [Programmes de test ALSA](https://github.com/alsa-project/alsa-lib/tree/master/test)
+- [PCM interface overview](https://www.alsa-project.org/alsa-doc/alsa-lib/pcm.html)
+- [PCM API](https://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m.html)
+- [Direct (MMAP) access](https://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m___direct.html)
+- [alsa-lib test programs](https://github.com/alsa-project/alsa-lib/tree/master/test)
 
-Observations retenues :
+What shaped nam-tui:
 
-- Les paramètres matériels se négocient par contraintes ; le host relit les
-  valeurs effectives après `snd_pcm_hw_params()` et refuse une configuration
-  qui dépasse la taille de bloc maximale.
-- `snd_pcm_wait()` et `snd_pcm_poll_descriptors()` ne prouvent pas qu'une
-  période complète est disponible. Le code vérifie toujours
-  `snd_pcm_avail_update()` après l'attente.
-- `snd_pcm_link()` synchronise les transitions d'état ; il ne prouve pas à lui
-  seul une horloge commune. Le host tente la liaison et sait fonctionner sans.
-- `snd_pcm_delay()` donne un délai dans le tampon ALSA, pas la latence
-  ADC → DAC. L'interface l'affiche comme une estimation logicielle.
-- RW entrelacé (`snd_pcm_readi`/`snd_pcm_writei`) a été retenu pour v0 : une
-  copie par sens, code simple et vérifiable. MMAP reste une expérience future à
-  mesurer.
-- Les seuils logiciels sont choisis pour un démarrage manuel :
-  `start_threshold` au-dessus du tampon afin d'éviter un auto-démarrage,
-  `avail_min` à la taille de bloc effective.
-- Une période négociée plus grande que l'autre flux est gérée en prenant le
-  plus petit bloc et en ajustant `avail_min`.
+- Hardware parameters are negotiated through constraints. nam-tui reads back
+  the effective values after `snd_pcm_hw_params()` and rejects a configuration
+  above the maximum block size.
+- `snd_pcm_wait()` and `snd_pcm_poll_descriptors()` do not guarantee that a
+  full period is available, so the code always checks `snd_pcm_avail_update()`
+  after waiting.
+- `snd_pcm_link()` synchronizes state transitions; on its own it does not prove
+  a shared clock. nam-tui tries to link the streams and also works without it.
+- `snd_pcm_delay()` is the delay inside the ALSA buffer, not the ADC → DAC
+  latency. The interface shows it as a software estimate.
+- Interleaved read/write access (`snd_pcm_readi`/`snd_pcm_writei`) is used for
+  now: one copy per direction, simple and verifiable code. MMAP access remains
+  an experiment to measure.
+- Software thresholds are set for a manual start: `start_threshold` above the
+  buffer size to prevent an automatic start, and `avail_min` at the effective
+  block size.
+- When one stream negotiates a larger period than the other, the smaller block
+  is used and `avail_min` is adjusted.
 
 ## PiPedal
 
-- [Dépôt](https://github.com/rerdavies/pipedal)
-- [Guide de latence audio](https://github.com/rerdavies/pipedal/blob/main/docs/AudioLatency.md)
-- [Implémentation ALSA](https://github.com/rerdavies/pipedal/blob/main/src/PiPedalAlsa.cpp)
+- [Repository](https://github.com/rerdavies/pipedal)
+- [Audio latency guide](https://github.com/rerdavies/pipedal/blob/main/docs/AudioLatency.md)
+- [ALSA implementation](https://github.com/rerdavies/pipedal/blob/main/src/PiPedalAlsa.cpp)
 
-Observations : séparation capture/lecture, négociation de tampon, thread audio
-temps réel, récupération d'erreurs, mesure physique de latence par boucle
-analogique. Ces idées ont guidé la structure, sans reprendre l'architecture ni
-le code.
+Takeaways: separate capture and playback, buffer negotiation, a real-time audio
+thread, error recovery, and physical latency measurement with an analog
+loopback. These ideas guided the structure; neither the architecture nor the
+code was reused.
 
 ## Ardour
 
-- [Dépôt](https://github.com/Ardour/ardour)
-- [Backend ALSA](https://github.com/Ardour/ardour/tree/master/libs/backends/alsa)
-- [Doxygen AlsaAudioBackend](https://ardour.org/files/doxygen/classARDOUR_1_1AlsaAudioBackend.html)
+- [Repository](https://github.com/Ardour/ardour)
+- [ALSA backend](https://github.com/Ardour/ardour/tree/master/libs/backends/alsa)
+- [AlsaAudioBackend reference](https://ardour.org/files/doxygen/classARDOUR_1_1AlsaAudioBackend.html)
 
-Observations : thread de traitement séparé, synchronisation duplex, mesure de
-charge DSP, gestion d'état du périphérique. Ardour est beaucoup plus large que
-nam-tui ; seuls les principes ont été retenus.
+Takeaways: a separate processing thread, duplex synchronization, DSP load
+measurement, device state handling. Ardour is far broader than nam-tui; only
+the principles were kept.
 
-## Temps réel Linux
+## Linux real time
 
-- [Documentation noyau RT](https://www.kernel.org/doc/html/latest/core-api/real-time/index.html)
+- [Kernel real-time documentation](https://www.kernel.org/doc/html/latest/core-api/real-time/index.html)
 - [sched(7)](https://man7.org/linux/man-pages/man7/sched.7.html)
 - [cpuidle](https://www.kernel.org/doc/html/latest/admin-guide/pm/cpuidle.html)
 - [ALSA low latency howto](https://www.alsa-project.org/wiki/Low_latency_howto)
 
-Observations : SCHED_FIFO est tenté avec une priorité configurable (70 par
-défaut, pas 90 imposé), sans exiger PREEMPT_RT. `mlockall()` est tenté et son
-échec est signalé. Les réglages CPU latency PM QoS, affinité, IRQ, governor et
-noyau restent des expérimentations futures, jamais appliqués automatiquement.
+Takeaways: SCHED_FIFO is requested with a configurable priority (70 by default,
+not a hard-coded 90) and PREEMPT_RT is not required. `mlockall()` is attempted
+and a failure is reported. CPU latency PM QoS, CPU affinity and transparent huge
+pages are only changed with `--rt-hardening`. IRQ priorities, the CPU governor
+and kernel parameters are never changed by nam-tui.
 
-## Interface terminal
+## Terminal interface
 
 - [Ratatui 0.29](https://docs.rs/ratatui/0.29.0/ratatui/)
 - [Crossterm 0.28](https://docs.rs/crossterm/0.28.1/crossterm/)
 
-Observations : rafraîchissement à 15 Hz, lecture d'atomiques uniquement,
-restauration du terminal par hook de panique. Aucun accès ALSA ou moteur NAM
-depuis l'UI.
+Takeaways: the screen refreshes at about 15 Hz and only reads atomics; a panic
+hook restores the terminal. The UI never touches the audio streams: it only
+lists devices and prepares cabinet IRs, outside real time.
 
-## Note historique
+## History
 
-La première version hébergeait le plugin LV2 `neural_amp_modeler.lv2` via un
-petit hôte Atom/Worker/URID. Cette voie a été retirée : le projet n'utilise plus
-LV2, ni Lilv, ni plugin externe.
+The first version hosted the `neural_amp_modeler.lv2` plugin through a small
+Atom/Worker/URID host. That approach was removed: the project no longer uses
+LV2, Lilv or any external plugin.

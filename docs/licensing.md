@@ -1,20 +1,25 @@
-# Licence et distribution
+# Licensing and distribution
 
-- Le code de `nam-tui` est original et distribué sous **BSD 3-Clause** (voir `LICENSE`).
-- Les dépendances Rust directes sont listées dans `THIRD_PARTY_NOTICES.md` ;
-  `Cargo.lock` reste la source de vérité des versions transitives.
-- Le moteur **NeuralAmpModeler-rs** 4.0.0 est une dépendance Cargo externe
-  publiée sous **Apache-2.0** (voir `THIRD_PARTY_NOTICES.md`). Il est lié au
-  binaire, mais son code n'est pas copié dans ce dépôt.
-- Les modèles NAM (`.nam`/`.namb`) sont fournis par l'utilisateur et ont leurs
-  propres licences ; ils ne sont pas inclus.
-- Aucun code du plugin LV2 NAM, de NeuralAudio, de PiPedal ou d'Ardour n'a été
-  copié ou adapté. Les sources citées ont été consultées pour comprendre les
-  interfaces et les principes d'ingénierie.
-- La version précédente hébergeait un plugin LV2 GPL externe. Cette voie a été
-  retirée ; le projet n'utilise plus LV2 ni le bundle
-  `neural_amp_modeler.lv2`.
-- La distribution d'un binaire qui lie statiquement `NeuralAmpModeler-rs`
-  (Apache-2.0) doit inclure la licence Apache-2.0 et les éventuels fichiers
-  `NOTICE` du crate. `THIRD_PARTY_NOTICES.md` le rappelle ; ce document ne
-  constitue pas un avis juridique et ne formule aucune conclusion de conformité.
+- The nam-tui code is original and distributed under the **BSD 3-Clause**
+  license (see `LICENSE`).
+- Direct Rust dependencies are listed in `THIRD_PARTY_NOTICES.md`;
+  `Cargo.lock` is the reference for transitive versions, and the release
+  archive includes a CycloneDX SBOM (`sbom.cdx.json`).
+- The **NeuralAmpModeler-rs** 4.0.0 engine is an external Cargo dependency
+  published under **Apache-2.0** (see `THIRD_PARTY_NOTICES.md`). It is linked
+  into the binary, but its code is not copied into this repository.
+- libasound (LGPL-2.1-or-later) is linked dynamically.
+- NAM models (`.nam`, `.namb`) and cabinet IRs are provided by the user and
+  carry their own licenses; none are included. The test fixtures in
+  `tests/fixtures/models/` come from NeuralAmpModelerCore (MIT, see
+  `tests/fixtures/README.md`) and are not shipped in the binary.
+- No code from the NAM LV2 plugin, NeuralAudio, PiPedal or Ardour has been
+  copied or adapted. These projects were read to understand interfaces and
+  engineering principles.
+- An earlier version hosted an external GPL LV2 plugin. That approach was
+  removed; the project no longer uses LV2 or the `neural_amp_modeler.lv2`
+  bundle.
+- Distributing a binary that statically links NeuralAmpModeler-rs
+  (Apache-2.0) requires including the Apache-2.0 license and the crate's
+  `NOTICE` file, if any. `THIRD_PARTY_NOTICES.md` covers this. This document is
+  not legal advice and draws no conclusion about compliance.

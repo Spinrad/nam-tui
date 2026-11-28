@@ -40,7 +40,7 @@ mod pages;
 
 const REFRESH: Duration = Duration::from_millis(66);
 const PAGE_COUNT: usize = 6;
-const PAGE_LABELS: [&str; PAGE_COUNT] = ["Ampli", "DSP", "Cabinet", "Audio", "Modèle", "Presets"];
+const PAGE_LABELS: [&str; PAGE_COUNT] = ["Amp", "DSP", "Cabinet", "Audio", "Model", "Presets"];
 const CAB_PARTITION: usize = 64;
 
 const ASCII_BARS: ratatui::symbols::bar::Set = ratatui::symbols::bar::Set {
@@ -85,7 +85,7 @@ pub fn run(
         Ok(())
     })();
     if let Err(error) = app.save_settings() {
-        app.engine.log(format!("sauvegarde des réglages : {error}"));
+        app.engine.log(format!("settings save: {error}"));
     }
     let _ = app.commands.push(AudioCommand::Quit);
     app.engine.shutdown.store(true, Ordering::Release);
@@ -204,9 +204,14 @@ impl App {
         };
         app.reload_models(false);
         app.status = if app.models.is_empty() {
-            "Aucun modèle .nam/.namb trouvé.".to_string()
+            "No .nam/.namb model found.".to_string()
         } else {
-            format!("{} modèles .nam trouvés.", app.models.len())
+            let noun = if app.models.len() == 1 {
+                "model"
+            } else {
+                "models"
+            };
+            format!("{} {noun} found.", app.models.len())
         };
         if let Some(path) = initial_ir {
             let enabled = app.engine.controls.cab_enabled();
@@ -295,9 +300,14 @@ impl App {
         self.apply_filter();
         if announce {
             self.status = if self.models.is_empty() {
-                "Aucun modèle .nam/.namb trouvé.".to_string()
+                "No .nam/.namb model found.".to_string()
             } else {
-                format!("{} modèles .nam trouvés.", self.models.len())
+                let noun = if self.models.len() == 1 {
+                    "model"
+                } else {
+                    "models"
+                };
+                format!("{} {noun} found.", self.models.len())
             };
         }
     }
@@ -359,7 +369,7 @@ impl App {
             KeyCode::Char('b') | KeyCode::Char(' ') => {
                 let bypass = self.engine.controls.bypass();
                 self.engine.controls.set_bypass(!bypass);
-                self.status = format!("Bypass : {}", if bypass { "désactivé" } else { "activé" });
+                self.status = format!("Bypass: {}", if bypass { "off" } else { "on" });
             }
             KeyCode::Tab => self.switch_page(true),
             KeyCode::BackTab => self.switch_page(false),
@@ -407,17 +417,17 @@ impl App {
             (1, 0) => {
                 let enabled = self.engine.controls.gate_enabled();
                 self.engine.controls.set_gate_enabled(!enabled);
-                self.status = format!("Gate : {}", if enabled { "désactivé" } else { "activé" });
+                self.status = format!("Gate: {}", if enabled { "off" } else { "on" });
             }
             (1, 5) => {
                 let fast = self.engine.controls.activation_fast();
                 self.engine.controls.set_activation_fast(!fast);
-                self.status = format!("Activation : {}", if fast { "Standard" } else { "Fast" });
+                self.status = format!("Activation: {}", if fast { "Standard" } else { "Fast" });
             }
             (1, 6) => {
                 let next = (self.engine.controls.oversample() + 1) % 3;
                 self.engine.controls.set_oversample(next);
-                self.status = format!("Oversampling : {}", os_label(next));
+                self.status = format!("Oversampling: {}", os_label(next));
             }
             (1, 7) => {
                 let next = match self.engine.controls.adaptive_mode() {
@@ -426,7 +436,7 @@ impl App {
                     _ => AdaptiveComputeMode::Off,
                 };
                 self.engine.controls.set_adaptive_mode(next);
-                self.status = format!("Adaptatif : {}", adaptive_label(next));
+                self.status = format!("Adaptive quality: {}", adaptive_label(next));
             }
             (1, 8) => {
                 let next = match self.engine.controls.slim_override() {
@@ -435,17 +445,16 @@ impl App {
                     _ => SlimOverride::Auto,
                 };
                 self.engine.controls.set_slim_override(next);
-                self.status = format!("Slim override : {}", slim_label(next));
+                self.status = format!("Quality lock: {}", slim_label(next));
             }
             (2, 0) => self.open_ir_selector(),
             (2, 1) => {
                 let enabled = self.engine.controls.cab_enabled();
                 if self.cab_path.is_some() {
                     self.engine.controls.set_cab_enabled(!enabled);
-                    self.status =
-                        format!("Cabinet : {}", if enabled { "désactivé" } else { "activé" });
+                    self.status = format!("Cabinet: {}", if enabled { "off" } else { "on" });
                 } else {
-                    self.status = "Aucun cabinet chargé : choisissez un IR.".to_string();
+                    self.status = "No cabinet loaded: choose an IR.".to_string();
                 }
             }
             (2, 2) => {
@@ -456,8 +465,8 @@ impl App {
                     self.engine.controls.set_cab_enabled(enabled);
                 } else {
                     self.status = format!(
-                        "Normalisation IR : {}",
-                        if self.cab_normalize { "oui" } else { "non" }
+                        "IR normalization: {}",
+                        if self.cab_normalize { "yes" } else { "no" }
                     );
                 }
             }
@@ -467,20 +476,16 @@ impl App {
                 self.no_rt = !self.no_rt;
                 self.audio_dirty = true;
                 self.status = format!(
-                    "Temps réel : {} (a pour appliquer)",
-                    if self.no_rt { "désactivé" } else { "activé" }
+                    "Real-time: {} (press a to apply)",
+                    if self.no_rt { "off" } else { "on" }
                 );
             }
             (3, 7) => {
                 self.rt_hardening = !self.rt_hardening;
                 self.audio_dirty = true;
                 self.status = format!(
-                    "RT hardening : {} (a pour appliquer)",
-                    if self.rt_hardening {
-                        "activé"
-                    } else {
-                        "désactivé"
-                    }
+                    "RT hardening: {} (press a to apply)",
+                    if self.rt_hardening { "on" } else { "off" }
                 );
             }
             (4, 0) => self.open_selector(),
@@ -519,7 +524,7 @@ impl App {
             (1, 0) => {
                 let enabled = self.engine.controls.gate_enabled();
                 self.engine.controls.set_gate_enabled(!enabled);
-                self.status = format!("Gate : {}", if enabled { "désactivé" } else { "activé" });
+                self.status = format!("Gate: {}", if enabled { "off" } else { "on" });
             }
             (1, 1) => {
                 let step = if fine { 0.5 } else { 1.0 } * direction;
@@ -550,12 +555,12 @@ impl App {
             (1, 5) => {
                 let fast = self.engine.controls.activation_fast();
                 self.engine.controls.set_activation_fast(!fast);
-                self.status = format!("Activation : {}", if fast { "Standard" } else { "Fast" });
+                self.status = format!("Activation: {}", if fast { "Standard" } else { "Fast" });
             }
             (1, 6) => {
                 let next = (self.engine.controls.oversample() + 1) % 3;
                 self.engine.controls.set_oversample(next);
-                self.status = format!("Oversampling : {}", os_label(next));
+                self.status = format!("Oversampling: {}", os_label(next));
             }
             (1, 7) => {
                 let next = match self.engine.controls.adaptive_mode() {
@@ -564,7 +569,7 @@ impl App {
                     _ => AdaptiveComputeMode::Off,
                 };
                 self.engine.controls.set_adaptive_mode(next);
-                self.status = format!("Adaptatif : {}", adaptive_label(next));
+                self.status = format!("Adaptive quality: {}", adaptive_label(next));
             }
             (1, 8) => {
                 let next = match self.engine.controls.slim_override() {
@@ -573,7 +578,7 @@ impl App {
                     _ => SlimOverride::Auto,
                 };
                 self.engine.controls.set_slim_override(next);
-                self.status = format!("Slim override : {}", slim_label(next));
+                self.status = format!("Quality lock: {}", slim_label(next));
             }
             (2, 0) => self.open_ir_selector(),
             (2, 1) => self.activate_page(),
@@ -589,7 +594,7 @@ impl App {
                 self.rt_priority = (self.rt_priority + step).clamp(1, 99);
                 self.audio_dirty = true;
                 self.status = format!(
-                    "Priorité RT cible : {} (a pour appliquer)",
+                    "Target RT priority: {} (press a to apply)",
                     self.rt_priority
                 );
             }
@@ -606,7 +611,7 @@ impl App {
             .and_then(|path| self.ir_files.iter().position(|candidate| candidate == path))
             .unwrap_or(0);
         if self.ir_files.is_empty() {
-            self.status = "Aucun fichier .wav trouvé dans les répertoires d'IR.".to_string();
+            self.status = "No .wav file found in the IR directories.".to_string();
         }
         self.ir_open = true;
     }
@@ -650,7 +655,7 @@ impl App {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
         else {
-            self.status = "Nom d'IR invalide.".to_string();
+            self.status = "Invalid IR name.".to_string();
             return;
         };
         if self.cab_requests.push(CabCommand::Set(adapter)).is_ok() {
@@ -659,9 +664,9 @@ impl App {
             self.cab_latency = latency;
             self.cab_clearing = false;
             self.engine.controls.set_cab_enabled(true);
-            self.status = format!("Cabinet : {path_text} (latence {latency} samples)");
+            self.status = format!("Cabinet: {path_text} (latency {latency} samples)");
         } else {
-            self.status = "File de commandes cabine pleine : réessayez.".to_string();
+            self.status = "Cabinet command queue full: try again.".to_string();
         }
     }
 
@@ -670,9 +675,9 @@ impl App {
             self.cab_path = None;
             self.cab_latency = 0;
             self.cab_clearing = true;
-            self.status = "Cabinet : fondu de retrait en cours…".to_string();
+            self.status = "Cabinet: fading out…".to_string();
         } else {
-            self.status = "File de commandes cabine pleine : réessayez.".to_string();
+            self.status = "Cabinet command queue full: try again.".to_string();
         }
     }
 
@@ -706,7 +711,7 @@ impl App {
         }
         self.audio_dirty = false;
         self.status =
-            "Configuration refusée : retour à la configuration audio précédente.".to_string();
+            "Configuration refused: restored the previous audio configuration.".to_string();
     }
 
     fn settle_cab_clear(&mut self) {
@@ -729,7 +734,7 @@ impl App {
             .position(|device| device.hw_name() == self.device)
             .unwrap_or(0);
         if self.devices.is_empty() {
-            self.status = "Aucun PCM hw: duplex trouvé.".to_string();
+            self.status = "No duplex hw: PCM found.".to_string();
         }
         self.device_open = true;
     }
@@ -754,8 +759,7 @@ impl App {
                 if let Some(device) = self.devices.get(self.selected_device) {
                     self.device = device.hw_name();
                     self.audio_dirty = true;
-                    self.status =
-                        format!("Périphérique cible : {} (a pour appliquer)", self.device);
+                    self.status = format!("Target device: {} (press a to apply)", self.device);
                 }
                 self.device_open = false;
             }
@@ -766,7 +770,7 @@ impl App {
     fn open_preset_save(&mut self) {
         self.preset_input.clear();
         self.preset_open = true;
-        self.status = "Nom du preset puis Entrée (Échap annule).".to_string();
+        self.status = "Preset name then Enter (Esc cancels).".to_string();
     }
 
     fn handle_preset_key(&mut self, key: KeyEvent) {
@@ -778,7 +782,7 @@ impl App {
             KeyCode::Enter => {
                 let name = self.preset_input.trim().to_string();
                 if name.is_empty() {
-                    self.status = "Nom de preset vide.".to_string();
+                    self.status = "Preset name is empty.".to_string();
                     return;
                 }
                 let settings = self.current_settings();
@@ -787,9 +791,9 @@ impl App {
                         self.preset_open = false;
                         self.preset_input.clear();
                         self.refresh_presets();
-                        self.status = format!("Preset sauvegardé : {name}");
+                        self.status = format!("Preset saved: {name}");
                     }
-                    Err(error) => self.status = format!("Preset : {error}"),
+                    Err(error) => self.status = format!("Preset: {error}"),
                 }
             }
             KeyCode::Backspace => {
@@ -819,11 +823,11 @@ impl App {
         let settings = match Settings::load_preset(&name) {
             Ok(Some(settings)) => settings,
             Ok(None) => {
-                self.status = format!("Preset introuvable : {name}");
+                self.status = format!("Preset not found: {name}");
                 return;
             }
             Err(error) => {
-                self.status = format!("Preset : {error}");
+                self.status = format!("Preset: {error}");
                 return;
             }
         };
@@ -842,7 +846,7 @@ impl App {
         if let Some(path) = config.model {
             if let Some(model) = ModelPath::from_path(&path) {
                 if self.commands.push(AudioCommand::LoadModel(model)).is_err() {
-                    self.status = "File de commandes pleine.".to_string();
+                    self.status = "Command queue full: try again.".to_string();
                     return;
                 }
             }
@@ -852,7 +856,7 @@ impl App {
         } else {
             self.clear_cab();
         }
-        self.status = format!("Preset chargé : {name} (a pour appliquer la latence)");
+        self.status = format!("Preset loaded: {name} (press a to apply the audio settings)");
     }
 
     fn handle_selector_key(&mut self, key: KeyEvent) {
@@ -912,7 +916,7 @@ impl App {
 
     fn load_selected_model(&mut self) {
         let Some(index) = self.filtered.get(self.selected_model) else {
-            self.status = "Aucun modèle sélectionné.".to_string();
+            self.status = "No model selected.".to_string();
             return;
         };
         let entry = &self.models[*index];
@@ -924,14 +928,14 @@ impl App {
             }
         };
         let Some(model) = ModelPath::from_path(&path) else {
-            self.status = "Chemin de modèle trop long.".to_string();
+            self.status = "Model path too long.".to_string();
             return;
         };
         if self.commands.push(AudioCommand::LoadModel(model)).is_ok() {
-            self.status = format!("Chargement demandé : {}", entry.name);
+            self.status = format!("Load requested: {}", entry.name);
             self.selector_open = false;
         } else {
-            self.status = "File de commandes pleine : réessayez.".to_string();
+            self.status = "Command queue full: try again.".to_string();
         }
     }
 
@@ -940,7 +944,7 @@ impl App {
         self.period = (self.period as f32 + step).clamp(8.0, 1024.0) as u32;
         self.buffer = self.period.saturating_mul(self.periods);
         self.audio_dirty = true;
-        self.status = format!("Période cible : {} frames (a pour appliquer)", self.period);
+        self.status = format!("Target period: {} frames (press a to apply)", self.period);
     }
 
     fn change_periods(&mut self, direction: f32) {
@@ -948,7 +952,7 @@ impl App {
         self.periods = next.clamp(2, 8) as u32;
         self.buffer = self.period.saturating_mul(self.periods);
         self.audio_dirty = true;
-        self.status = format!("Périodes cibles : {} (a pour appliquer)", self.periods);
+        self.status = format!("Target periods: {} (press a to apply)", self.periods);
     }
 
     fn change_buffer(&mut self, direction: f32) {
@@ -961,7 +965,7 @@ impl App {
         self.buffer = self.period.saturating_mul(self.periods);
         self.audio_dirty = true;
         self.status = format!(
-            "Tampon cible : {} frames ({} périodes) (a pour appliquer)",
+            "Target buffer: {} frames ({} periods) (press a to apply)",
             self.buffer, self.periods
         );
     }
@@ -970,22 +974,19 @@ impl App {
         let next = self.input_channel as i32 + direction as i32;
         self.input_channel = next.clamp(0, 31) as u32;
         self.audio_dirty = true;
-        self.status = format!(
-            "Canal en attente : {} (a pour appliquer)",
-            self.input_channel
-        );
+        self.status = format!("Pending channel: {} (press a to apply)", self.input_channel);
     }
 
     fn apply_audio_settings(&mut self) {
         if !self.audio_dirty {
-            self.status = "Aucun changement audio en attente.".to_string();
+            self.status = "No pending audio change.".to_string();
             return;
         }
         if matches!(
             self.engine.telemetry.engine_state(),
             EngineState::Error | EngineState::Stopped
         ) {
-            self.status = "Moteur audio arrêté : relancez nam-tui.".to_string();
+            self.status = "Audio engine stopped: restart nam-tui.".to_string();
             return;
         }
         let capture_channels = self
@@ -995,7 +996,7 @@ impl App {
             .load(Ordering::Relaxed);
         if capture_channels > 0 && self.input_channel >= capture_channels {
             self.status = format!(
-                "Canal {} invalide : la capture négociée a {} canal(caux).",
+                "Channel {} invalid: negotiated capture has {} channel(s).",
                 self.input_channel, capture_channels
             );
             return;
@@ -1014,11 +1015,10 @@ impl App {
         *lock(&self.engine.pending_config) = Some(pending);
         if self.commands.push(AudioCommand::Reconfigure).is_ok() {
             self.audio_dirty = false;
-            self.status =
-                "Redémarrage audio : négociation de la nouvelle configuration…".to_string();
+            self.status = "Audio restart: negotiating the new configuration…".to_string();
         } else {
             *lock(&self.engine.pending_config) = None;
-            self.status = "File de commandes pleine : réessayez.".to_string();
+            self.status = "Command queue full: try again.".to_string();
         }
     }
 
@@ -1050,7 +1050,7 @@ impl App {
 
         if area.width < 60 || area.height < 18 {
             let message = format!(
-                "Terminal trop petit\n{}x{} — minimum 60x18",
+                "Terminal too small\n{}x{} (minimum 60x18)",
                 area.width, area.height
             );
             let block = Block::default().borders(Borders::ALL).title(" nam-tui ");
@@ -1148,8 +1148,6 @@ impl App {
             0.0
         };
         let estimated_us = telemetry.estimated_latency_us.load(Ordering::Relaxed);
-        let discarded = telemetry.discarded_frames.load(Ordering::Relaxed);
-        let late = telemetry.late_cycles.load(Ordering::Relaxed);
         let capture_xruns = telemetry.capture_xruns.load(Ordering::Relaxed);
         let playback_xruns = telemetry.playback_xruns.load(Ordering::Relaxed);
         let model_loads = telemetry.model_loads.load(Ordering::Relaxed);
@@ -1189,10 +1187,11 @@ impl App {
         } else {
             &model_topology
         };
-        let quality = format!(
-            "{applied_quality:.2}{}",
-            if quality_supported { "" } else { " n/a" }
-        );
+        let quality = if quality_supported {
+            format!("{applied_quality:.2}")
+        } else {
+            "fixed".to_string()
+        };
         let rate_text = if rate == 0 {
             "—".to_string()
         } else {
@@ -1216,7 +1215,7 @@ impl App {
         } else {
             format!("B{capture_buffer}/{playback_buffer}")
         };
-        let link_text = if linked { "lié" } else { "séparé" };
+        let link_text = if linked { "linked" } else { "split" };
         let rt_text = if rt_priority > 0 {
             format!("{} {}", rt::policy_label(rt_policy), rt_priority)
         } else {
@@ -1225,7 +1224,7 @@ impl App {
 
         let mut lines = Vec::with_capacity(6);
         let mut title_line = vec![
-            Span::styled("Ampli  ", label),
+            Span::styled("Amp  ", label),
             Span::styled(model_name, value),
             Span::raw("  "),
             Span::styled(model_state_label(model_state), Style::new().fg(model_color)),
@@ -1235,7 +1234,7 @@ impl App {
             title_line.push(Span::styled("NAM ", label));
             title_line.push(Span::raw(format!("{arch} / {topology}")));
             title_line.push(Span::raw("   "));
-            title_line.push(Span::styled("Qualité ", label));
+            title_line.push(Span::styled("Quality ", label));
             title_line.push(Span::raw(quality.clone()));
         }
         lines.push(Line::from(title_line));
@@ -1246,7 +1245,7 @@ impl App {
                 Span::styled("NAM    ", label),
                 Span::raw(format!("{arch} / {topology}")),
                 Span::raw("   "),
-                Span::styled("Qualité ", label),
+                Span::styled("Quality ", label),
                 Span::raw(quality),
             ]));
             let alsa = if narrow {
@@ -1256,14 +1255,14 @@ impl App {
                 )
             } else {
                 format!(
-                    "ALSA   {}  {}  {period_text} {buffer_text} ({periods} p.)  canal {input_channel}  {link_text}",
+                    "ALSA   {}  {}  {period_text} {buffer_text} ({periods} p.)  channel {input_channel}  {link_text}",
                     self.device, rate_text
                 )
             };
             lines.push(Line::from(alsa));
         } else {
             lines.push(Line::from(format!(
-                "ALSA   {}  {}  {}ch {} -> {}ch {}  {period_text}  {buffer_text} ({} p.)  canal {input_channel}  {link_text}",
+                "ALSA   {}  {}  {}ch {} -> {}ch {}  {period_text} {buffer_text} ({} p.)  ch{input_channel}  {link_text}",
                 self.device,
                 rate_text,
                 capture_channels,
@@ -1283,7 +1282,7 @@ impl App {
             if narrow {
                 lines.push(
                     Line::from(format!(
-                        "Niv E [{}] {:>5}  S [{}] {:>5}",
+                        "In [{}] {:>5}  Out [{}] {:>5}",
                         level_bar_width(input_peak, 8),
                         level_db(input_peak),
                         level_bar_width(output_peak, 8),
@@ -1294,19 +1293,18 @@ impl App {
             } else {
                 lines.push(
                     Line::from(vec![
-                        Span::styled("Niveau ", label),
-                        Span::raw("E "),
+                        Span::styled("In  ", label),
                         Span::styled(
                             level_bar(input_peak),
                             Style::new().fg(level_color(input_peak)),
                         ),
-                        Span::raw(format!(" {:>6} dB   S ", level_db(input_peak))),
+                        Span::raw(format!(" {:>6} dB   Out ", level_db(input_peak))),
                         Span::styled(
                             level_bar(output_peak),
                             Style::new().fg(level_color(output_peak)),
                         ),
                         Span::raw(format!(
-                            " {:>6} dB   clip E/S {input_clips}/{output_clips}",
+                            " {:>6} dB   clip in/out {input_clips}/{output_clips}",
                             level_db(output_peak)
                         )),
                     ])
@@ -1327,7 +1325,7 @@ impl App {
                 )));
                 lines.push(Line::from(format!(
                     "Load {}  mod {}/{}  RT {}",
-                    if loader_alive { "actif" } else { "arrêté" },
+                    if loader_alive { "active" } else { "stopped" },
                     model_loads,
                     model_failures,
                     rt_text
@@ -1343,8 +1341,8 @@ impl App {
                     rt_text
                 )));
                 lines.push(Line::from(format!(
-                    "Chargeur {}  •  modèles {}/{}  •  alloc/dealloc {}/{}  •  moteur {}",
-                    if loader_alive { "actif" } else { "arrêté" },
+                    "Loader {}  •  models {}/{}  •  alloc/dealloc {}/{}  •  engine {}",
+                    if loader_alive { "active" } else { "stopped" },
                     model_loads,
                     model_failures,
                     audio_allocs,
@@ -1354,7 +1352,7 @@ impl App {
             }
         } else {
             lines.push(Line::from(format!(
-                "DSP {:.1}%  p99 {:.1}%  max {:.0} µs  •  OS {}  •  CAB {}  •  lat {:.1} ms  •  xr {}/{}  •  ign {}  •  ret {}",
+                "DSP {:.1}%  p99 {:.1}%  max {:.0} µs  •  OS {}  •  CAB {}  •  lat {:.1} ms  •  xr {}/{}",
                 dsp_load,
                 p99_load,
                 percentiles.max_us,
@@ -1362,21 +1360,17 @@ impl App {
                 if telemetry.cab_active() { "on" } else { "off" },
                 estimated_us as f32 / 1000.0,
                 capture_xruns,
-                playback_xruns,
-                discarded,
-                late
+                playback_xruns
             )));
             lines.push(Line::from(format!(
-                "Chargeur {}  •  modèles {}/{}  •  alloc/dealloc {}/{}  •  blocs {}  •  RT {}  •  mlock {}  •  {}",
-                if loader_alive { "actif" } else { "arrêté" },
+                "Loader {}  •  models {}/{}  •  alloc {}/{}  •  RT {}  •  mlock {}",
+                if loader_alive { "active" } else { "stopped" },
                 model_loads,
                 model_failures,
                 audio_allocs,
                 audio_deallocs,
-                percentiles.count,
                 rt_text,
-                if mlock { "oui" } else { "non" },
-                engine_state_label(engine_state)
+                if mlock { "ON" } else { "OFF" }
             )));
         }
 
@@ -1391,7 +1385,7 @@ impl App {
             .padding(Padding::horizontal(1))
             .title_alignment(Alignment::Center)
             .title(format!(
-                " NAM-TUI {}  •  processeur guitare ",
+                " nam-tui {}  •  NAM guitar processor ",
                 crate::version::display()
             ));
         frame.render_widget(Paragraph::new(Text::from(lines)).block(block), area);
@@ -1429,20 +1423,20 @@ impl App {
 
         let input_gauge = Gauge::default()
             .ratio(peak_ratio(input_peak))
-            .label(format!("Entrée  {:>6} dB", level_db(input_peak)))
+            .label(format!("Input  {:>6} dB", level_db(input_peak)))
             .use_unicode(false)
             .gauge_style(Style::new().fg(level_color(input_peak)));
         frame.render_widget(input_gauge, chunks[0]);
         let output_gauge = Gauge::default()
             .ratio(peak_ratio(output_peak))
-            .label(format!("Sortie  {:>6} dB", level_db(output_peak)))
+            .label(format!("Output  {:>6} dB", level_db(output_peak)))
             .use_unicode(false)
             .gauge_style(Style::new().fg(level_color(output_peak)));
         frame.render_widget(output_gauge, chunks[1]);
 
         let info = Text::from(vec![
             Line::from(format!(
-                "E/S clip {}/{}  •  OS {}  •  CAB {}",
+                "Clip {}/{}  •  OS {}  •  CAB {}",
                 input_clips,
                 output_clips,
                 os_label(telemetry.oversample_factor()),
@@ -1461,7 +1455,7 @@ impl App {
         let spark_block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::new().fg(Color::DarkGray))
-            .title(format!(" Charge DSP — {:.1}% moy ", dsp_load));
+            .title(format!(" DSP load — {:.1}% avg ", dsp_load));
         let sparkline = Sparkline::default()
             .data(self.dsp_history.iter().copied())
             .max(100)
@@ -1498,13 +1492,13 @@ impl App {
         let last_log = self.engine.last_log().unwrap_or_default();
 
         let status = if let Some(fatal) = &fatal {
-            format!("ERREUR : {fatal}")
+            format!("ERROR: {fatal}")
         } else if !self.status.is_empty() {
             self.status.clone()
         } else if !last_log.is_empty() {
             last_log
         } else {
-            "Prêt.".to_string()
+            "Ready.".to_string()
         };
         let status_style = if fatal.is_some() {
             Style::new().fg(Color::Red).add_modifier(Modifier::BOLD)
@@ -1519,16 +1513,16 @@ impl App {
 
         let mut messages = Vec::new();
         if !model_message.is_empty() {
-            messages.push(format!("Modèle : {model_message}"));
+            messages.push(format!("Model: {model_message}"));
         }
         if !loader_message.is_empty() {
-            messages.push(format!("Chargeur : {loader_message}"));
+            messages.push(format!("Loader: {loader_message}"));
         }
         if !notice.is_empty() {
-            messages.push(format!("Moteur : {notice}"));
+            messages.push(format!("Engine: {notice}"));
         }
         if !alsa_message.is_empty() {
-            messages.push(format!("ALSA : {alsa_message}"));
+            messages.push(format!("ALSA: {alsa_message}"));
         }
         if compact {
             if !messages.is_empty() {
@@ -1541,10 +1535,10 @@ impl App {
             if !model_message.is_empty() || !loader_message.is_empty() {
                 let mut parts = Vec::new();
                 if !model_message.is_empty() {
-                    parts.push(format!("Modèle : {model_message}"));
+                    parts.push(format!("Model: {model_message}"));
                 }
                 if !loader_message.is_empty() {
-                    parts.push(format!("Chargeur : {loader_message}"));
+                    parts.push(format!("Loader: {loader_message}"));
                 }
                 lines.push(Line::from(Span::styled(
                     parts.join("  |  "),
@@ -1553,9 +1547,9 @@ impl App {
             }
             if !notice.is_empty() || !alsa_message.is_empty() {
                 let message = match (notice.is_empty(), alsa_message.is_empty()) {
-                    (false, false) => format!("Moteur : {notice}  |  ALSA : {alsa_message}"),
-                    (false, true) => format!("Moteur : {notice}"),
-                    (true, false) => format!("ALSA : {alsa_message}"),
+                    (false, false) => format!("Engine: {notice}  |  ALSA: {alsa_message}"),
+                    (false, true) => format!("Engine: {notice}"),
+                    (true, false) => format!("ALSA: {alsa_message}"),
                     (true, true) => String::new(),
                 };
                 lines.push(Line::from(Span::styled(
@@ -1565,7 +1559,7 @@ impl App {
             }
         }
         lines.push(Line::from(
-            "Tab page  ↑↓/←→  a appliquer  b bypass  m modèles  ? aide  q quitter",
+            "Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit",
         ));
 
         let border = if fatal.is_some() {
@@ -1579,7 +1573,7 @@ impl App {
                     .borders(Borders::ALL)
                     .border_style(Style::new().fg(border))
                     .padding(Padding::horizontal(1))
-                    .title(" État "),
+                    .title(" Status "),
             )
             .wrap(Wrap { trim: true });
         frame.render_widget(paragraph, area);
@@ -1592,7 +1586,7 @@ impl App {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::new().fg(Color::Cyan))
-            .title(" Modèles — Entrée: charger  Échap: fermer ");
+            .title(" Models — Enter: load  Esc: close ");
         let inner = block.inner(popup);
         frame.render_widget(block, popup);
         let chunks = Layout::vertical([
@@ -1603,13 +1597,13 @@ impl App {
         .split(inner);
 
         let filter_text = if self.filter.is_empty() {
-            "Tapez pour filtrer…".to_string()
+            "Type to filter…".to_string()
         } else {
             self.filter.clone()
         };
         frame.render_widget(
             Paragraph::new(format!(
-                "Filtre : {filter_text}    ({} modèles)",
+                "Filter: {filter_text}    ({} models)",
                 self.filtered.len()
             ))
             .style(Style::new().fg(Color::Cyan)),
@@ -1625,7 +1619,7 @@ impl App {
                 .join(", ");
             frame.render_widget(
                 Paragraph::new(format!(
-                    "Aucun modèle .nam/.namb trouvé.\nRépertoires : {}",
+                    "No .nam/.namb model found.\nDirectories: {}",
                     if directories.is_empty() {
                         "—"
                     } else {
@@ -1658,7 +1652,7 @@ impl App {
                     ])
                 })
                 .collect::<Vec<_>>();
-            let header = Row::new(["Modèle", "Chemin"])
+            let header = Row::new(["Model", "Chemin"])
                 .style(Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD));
             let table = Table::new(
                 rows,
@@ -1695,10 +1689,8 @@ impl App {
         }
 
         frame.render_widget(
-            Paragraph::new(
-                "↑↓ choisir  •  Entrée charger  •  Retour arrière effacer  •  F5 rescanner",
-            )
-            .style(Style::new().fg(Color::DarkGray)),
+            Paragraph::new("↑↓ select  •  Enter load  •  Backspace clear  •  F5 rescan")
+                .style(Style::new().fg(Color::DarkGray)),
             chunks[2],
         );
     }
@@ -1712,7 +1704,7 @@ impl App {
             .border_style(Style::new().fg(Color::Cyan))
             .padding(Padding::horizontal(1))
             .title_alignment(Alignment::Center)
-            .title(" IR cabinet .wav ");
+            .title(" Cabinet IR (.wav) ");
         let inner = block.inner(popup);
         frame.render_widget(block, popup);
         let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(2)]).split(inner);
@@ -1726,7 +1718,7 @@ impl App {
                 .join(", ");
             frame.render_widget(
                 Paragraph::new(format!(
-                    "Aucun fichier .wav trouvé.\n\nRépertoires : {}",
+                    "No .wav file found.\n\nDirectories: {}",
                     if directories.is_empty() {
                         "—"
                     } else {
@@ -1755,7 +1747,7 @@ impl App {
             frame.render_stateful_widget(list, chunks[0], &mut state);
         }
         frame.render_widget(
-            Paragraph::new("↑↓ choisir  Entrée charger  r rescanner  Échap fermer")
+            Paragraph::new("↑↓ select  Enter load  r rescan  Esc close")
                 .style(Style::new().fg(Color::DarkGray)),
             chunks[1],
         );
@@ -1767,7 +1759,7 @@ impl App {
             .border_style(Style::new().fg(Color::Blue))
             .padding(Padding::horizontal(1))
             .title_alignment(Alignment::Center)
-            .title(format!(" Réglages — {} ", PAGE_LABELS[self.page]));
+            .title(format!(" Settings — {} ", PAGE_LABELS[self.page]));
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let (list_area, info_area) = if inner.height >= 9 {
@@ -1813,17 +1805,15 @@ impl App {
             .border_style(Style::new().fg(Color::Cyan))
             .padding(Padding::horizontal(1))
             .title_alignment(Alignment::Center)
-            .title(" Périphériques hw: duplex ");
+            .title(" Duplex hw: devices ");
         let inner = block.inner(popup);
         frame.render_widget(block, popup);
         let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(2)]).split(inner);
 
         if self.devices.is_empty() {
             frame.render_widget(
-                Paragraph::new(
-                    "Aucun PCM hw: lecture + capture trouvé.\n\nVérifiez /dev/snd et les permissions ALSA.",
-                )
-                .wrap(Wrap { trim: true }),
+                Paragraph::new("No duplex hw: PCM found.\n\nCheck /dev/snd and ALSA permissions.")
+                    .wrap(Wrap { trim: true }),
                 chunks[0],
             );
         } else {
@@ -1854,7 +1844,7 @@ impl App {
             frame.render_stateful_widget(list, chunks[0], &mut state);
         }
         frame.render_widget(
-            Paragraph::new("↑↓ choisir  Entrée appliquer  r rescanner  Échap fermer")
+            Paragraph::new("↑↓ select  Enter apply  r rescan  Esc close")
                 .style(Style::new().fg(Color::DarkGray)),
             chunks[1],
         );
@@ -1864,11 +1854,11 @@ impl App {
         let popup = centered_rect(area, 60, 30);
         frame.render_widget(Clear, popup);
         let lines = vec![
-            Line::from("Nom du preset :"),
+            Line::from("Preset name:"),
             Line::from(format!("{}_", self.preset_input)),
             Line::from(""),
-            Line::from("Entrée : sauvegarder  •  Échap : annuler"),
-            Line::from("Lettres, chiffres, espace, '-', '_' et '.'"),
+            Line::from("Enter: save  •  Esc: cancel"),
+            Line::from("Letters, digits, space, '-', '_' and '.'"),
         ];
         frame.render_widget(
             Paragraph::new(Text::from(lines))
@@ -1878,7 +1868,7 @@ impl App {
                         .borders(Borders::ALL)
                         .border_style(Style::new().fg(Color::Yellow))
                         .padding(Padding::horizontal(1))
-                        .title(" Sauvegarder un preset "),
+                        .title(" Save preset "),
                 ),
             popup,
         );
@@ -1890,28 +1880,28 @@ impl App {
         let popup = centered_rect(area, width, height);
         frame.render_widget(Clear, popup);
         let lines = vec![
-            Line::from("Tab/Maj-Tab : pages ; ↑↓ contrôle ; ←→ réglage (Maj = fin)"),
-            Line::from("b ou Espace : activer/désactiver le bypass"),
-            Line::from("Période/Périodes/Tampon/Canal : flèches puis a pour appliquer"),
-            Line::from("m : sélectionner un modèle .nam / .namb"),
-            Line::from("Pages : Ampli, DSP, Cabinet, Audio, Modèle, Presets"),
-            Line::from("Presets : Entrée charge, s sauvegarde l'état courant"),
-            Line::from("r ou F5 : rescanner les répertoires de modèles"),
-            Line::from("q ou Ctrl-C : quitter"),
+            Line::from("Tab/Shift-Tab: pages; ↑↓ control; ←→ adjust (Shift = end)"),
+            Line::from("b or Space: toggle bypass"),
+            Line::from("Period/Periods/Buffer/Channel: arrows, then press a to apply"),
+            Line::from("m: select a .nam / .namb model"),
+            Line::from("Pages: Amp, DSP, Cabinet, Audio, Model, Presets"),
+            Line::from("Presets: Enter loads, s saves the current state"),
+            Line::from("r or F5: rescan model directories"),
+            Line::from("q or Ctrl-C: quit"),
             Line::from(""),
-            Line::from("Bypass : fondu sec/traité de 10 ms, sans clic."),
-            Line::from("Qualité : rechargement hors RT, le modèle courant continue."),
-            Line::from("Audio/Cabinet : PCM hw:, priorité RT, latence, tampon, IR .wav."),
-            Line::from("a : redémarre ALSA et recharge le modèle."),
-            Line::from("Latence estimée hors convertisseurs ADC/DAC."),
-            Line::from("Échap ou ? : fermer cette aide"),
+            Line::from("Bypass: 10 ms dry/wet crossfade, click-free."),
+            Line::from("Quality: off-RT reload; current model keeps playing."),
+            Line::from("Audio/Cabinet: hw: PCM, RT priority, latency, buffer, .wav IR."),
+            Line::from("a: apply audio settings (ALSA restarts; model and IR stay loaded)."),
+            Line::from("Estimated latency excludes ADC/DAC converters."),
+            Line::from("Esc or ?: close this help"),
         ];
         let paragraph = Paragraph::new(Text::from(lines))
             .block(
                 Block::default()
                     .borders(Borders::ALL)
                     .border_style(Style::new().fg(Color::Cyan))
-                    .title(" Aide "),
+                    .title(" Help "),
             )
             .wrap(Wrap { trim: true });
         frame.render_widget(paragraph, popup);
@@ -1958,7 +1948,7 @@ fn centered_rect(area: Rect, percent_x: u16, percent_y: u16) -> Rect {
 
 fn model_name(path: &str) -> String {
     if path.is_empty() {
-        return "aucun".to_string();
+        return "none".to_string();
     }
     std::path::Path::new(path)
         .file_stem()
@@ -1970,13 +1960,13 @@ fn build_cab_adapter(
     path: &std::path::Path,
     normalize: bool,
 ) -> Result<Box<CabSimAdapter>, String> {
-    let ir = CabSimIr::load(path, 48_000, normalize)
-        .map_err(|error| format!("Chargement IR : {error}"))?;
+    let ir =
+        CabSimIr::load(path, 48_000, normalize).map_err(|error| format!("IR loading: {error}"))?;
     let engine =
-        ConvEngine::new(&ir.samples, CAB_PARTITION).map_err(|error| format!("IR : {error}"))?;
+        ConvEngine::new(&ir.samples, CAB_PARTITION).map_err(|error| format!("IR: {error}"))?;
     CabSimAdapter::new(Box::new(engine))
         .map(Box::new)
-        .map_err(|error| format!("Adaptateur IR : {error}"))
+        .map_err(|error| format!("IR adapter: {error}"))
 }
 
 fn shorten(text: &str, max: usize) -> String {
@@ -1984,7 +1974,7 @@ fn shorten(text: &str, max: usize) -> String {
         return text.to_string();
     }
     let mut shortened: String = text.chars().take(max.saturating_sub(3)).collect();
-    shortened.push_str("...");
+    shortened.push('…');
     shortened
 }
 
@@ -2090,10 +2080,10 @@ fn level_db(peak: f32) -> String {
 
 fn model_state_label(state: ModelState) -> &'static str {
     match state {
-        ModelState::None => "[aucun]",
-        ModelState::Loading => "[chargement…]",
-        ModelState::Active => "[actif]",
-        ModelState::Failed => "[échec]",
+        ModelState::None => "[none]",
+        ModelState::Loading => "[loading…]",
+        ModelState::Active => "[active]",
+        ModelState::Failed => "[failed]",
     }
 }
 
@@ -2108,10 +2098,10 @@ fn model_color(state: ModelState) -> Color {
 
 fn engine_state_label(state: EngineState) -> &'static str {
     match state {
-        EngineState::Starting => "démarrage",
-        EngineState::Running => "en marche",
-        EngineState::Recovering => "récupération",
-        EngineState::Stopped => "arrêté",
+        EngineState::Starting => "starting",
+        EngineState::Running => "running",
+        EngineState::Recovering => "recovering",
+        EngineState::Stopped => "stopped",
         EngineState::Error => "erreur",
     }
 }
@@ -2184,6 +2174,17 @@ mod tests {
     }
 
     #[test]
+    fn dsp_sparkline_keeps_a_fixed_scale() {
+        let mut app = test_app();
+        app.dsp_history = (0..80).map(|_| 8).collect();
+        let text = render_size(&mut app, 100, 30);
+        assert!(
+            text.matches('#').count() < 80,
+            "10% must not fill the graph"
+        );
+    }
+
+    #[test]
     #[ignore = "regenerates docs/screenshot.txt"]
     fn write_main_screen_capture() {
         let mut app = test_app();
@@ -2194,8 +2195,11 @@ mod tests {
         app.engine.telemetry.model_arch.write(b"WaveNet");
         app.engine.telemetry.model_topology.write(b"A1 small");
         app.engine.telemetry.model_profile.write(b"specialized");
-        app.engine.telemetry.model_message.write(b"model loaded");
-        app.engine.telemetry.model_loads.store(3, Ordering::Relaxed);
+        app.engine
+            .telemetry
+            .model_message
+            .write(b"wavenet_small loaded");
+        app.engine.telemetry.model_loads.store(4, Ordering::Relaxed);
         app.engine
             .telemetry
             .loader_alive
@@ -2208,15 +2212,62 @@ mod tests {
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models")
         ];
         app.reload_models(false);
-        app.status = format!("{} modèles .nam trouvés.", app.models.len());
+        let noun = if app.models.len() == 1 {
+            "model"
+        } else {
+            "models"
+        };
+        app.status = format!("{} {noun} found.", app.models.len());
         app.engine.telemetry.set_model_state(ModelState::Active);
         app.engine.telemetry.set_cab(true, 64);
+        app.engine.controls.set_cab_enabled(true);
         app.cab_path = Some(std::path::PathBuf::from(
-            "tests/fixtures/models/cabinet-demo.wav",
+            "~/.local/share/nam/irs/cabinet-demo.wav",
         ));
         app.cab_latency = 64;
-        app.dsp_load = 31.4;
-        app.dsp_history = (0..80).map(|index| 2800 + (index % 9) * 90).collect();
+        app.device = "hw:CARD=U192k,DEV=0".to_string();
+        app.engine
+            .telemetry
+            .rt_policy
+            .store(libc::SCHED_FIFO as u8, Ordering::Relaxed);
+        app.engine
+            .telemetry
+            .rt_priority
+            .store(70, Ordering::Relaxed);
+        app.engine.telemetry.rt_cpu.store(2, Ordering::Relaxed);
+        app.engine.telemetry.rt_tid.store(4242, Ordering::Relaxed);
+        app.engine
+            .telemetry
+            .rt_isolated
+            .store(true, Ordering::Relaxed);
+        app.engine.telemetry.mlock.store(true, Ordering::Relaxed);
+        app.engine.telemetry.linked.store(true, Ordering::Relaxed);
+        app.engine
+            .telemetry
+            .input_channel
+            .store(0, Ordering::Relaxed);
+        app.engine
+            .telemetry
+            .capture_xruns
+            .store(0, Ordering::Relaxed);
+        app.engine
+            .telemetry
+            .playback_xruns
+            .store(0, Ordering::Relaxed);
+        app.engine
+            .telemetry
+            .estimated_latency_us
+            .store(12_000, Ordering::Relaxed);
+        app.dsp_load = 12.0;
+        app.dsp_history = (0..80).map(|_| 8).collect();
+        app.engine
+            .telemetry
+            .capture_format
+            .store(2, Ordering::Relaxed);
+        app.engine
+            .telemetry
+            .playback_format
+            .store(2, Ordering::Relaxed);
         app.engine.controls.set_input_db(-6.0);
         app.engine.controls.set_output_db(3.0);
         app.engine.controls.set_quality(1.0);
@@ -2248,10 +2299,10 @@ mod tests {
         app.engine
             .telemetry
             .process_total_ns
-            .store(10_451_400_000, Ordering::Relaxed);
-        app.engine.telemetry.record_cycle(1_400_000);
+            .store(10_450_213_000, Ordering::Relaxed);
+        app.engine.telemetry.record_cycle(270_000);
         app.engine.telemetry.set_engine_state(EngineState::Running);
-        let backend = TestBackend::new(100, 28);
+        let backend = TestBackend::new(100, 30);
         let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
         terminal.draw(|frame| app.draw(frame)).expect("draw");
         let buffer = terminal.backend().buffer();
@@ -2271,15 +2322,15 @@ mod tests {
     }
 
     #[test]
-    fn main_screen_contains_french_labels_and_model() {
+    fn main_screen_contains_english_labels_and_model() {
         let mut app = test_app();
         let text = render(&mut app);
-        assert!(text.contains("processeur guitare"));
-        assert!(text.contains("Réglages — Ampli"));
-        assert!(text.contains("Ampli"));
+        assert!(text.contains("guitar processor"));
+        assert!(text.contains("Settings — Amp"));
+        assert!(text.contains("Amp"));
         assert!(text.contains("amp"));
         assert!(text.contains("Bypass"));
-        assert!(text.contains("quitter"));
+        assert!(text.contains("quit"));
     }
 
     #[test]
@@ -2461,8 +2512,8 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(app.ir_open);
         let text = render(&mut app);
-        assert!(text.contains("IR cabinet"));
-        assert!(text.contains("Échap"));
+        assert!(text.contains("Cabinet IR"));
+        assert!(text.contains("Esc"));
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(!app.ir_open);
     }
@@ -2507,7 +2558,7 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(app.device_open);
         let text = render(&mut app);
-        assert!(text.contains("Périphériques"));
+        assert!(text.contains("Duplex hw: devices"));
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(!app.device_open);
     }
@@ -2517,7 +2568,7 @@ mod tests {
         let mut app = test_app();
         let text = render_size(&mut app, 140, 40);
         assert!(text.contains("Signal"));
-        assert!(text.contains("Entrée"));
+        assert!(text.contains("Input"));
         assert!(text.contains("Lat"));
     }
 
@@ -2528,17 +2579,17 @@ mod tests {
             app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
         }
         let text = render_size(&mut app, 80, 24);
-        assert!(text.contains("Niveau"));
-        assert!(text.contains("Tampon"));
+        assert!(text.contains("Device"));
+        assert!(text.contains("Buffer"));
         assert!(text.contains("ALSA"));
-        assert!(text.contains("quitter"));
+        assert!(text.contains("quit"));
     }
 
     #[test]
     fn small_terminal_gets_a_clear_message() {
         let mut app = test_app();
         let text = render_size(&mut app, 50, 15);
-        assert!(text.contains("Terminal trop petit"));
+        assert!(text.contains("Terminal too small"));
         assert!(text.contains("60x18"));
     }
 
@@ -2547,8 +2598,7 @@ mod tests {
         let mut app = test_app();
         let text = render_size(&mut app, 60, 18);
         assert!(text.contains("ALSA"));
-        assert!(text.contains("Niv"));
-        assert!(!text.contains("Terminal trop petit"));
+        assert!(!text.contains("Terminal too small"));
     }
 
     #[test]
@@ -2596,7 +2646,7 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
         assert!(app.preset_open);
         let text = render_size(&mut app, 100, 30);
-        assert!(text.contains("Nom du preset"));
+        assert!(text.contains("Preset name"));
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(!app.preset_open);
     }
@@ -2688,7 +2738,7 @@ mod tests {
         let mut app = App::new(engine, ui, Config::default(), vec![root.clone()]);
         app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
         let text = render(&mut app);
-        assert!(text.contains("Modèle"));
+        assert!(text.contains("Model"));
         assert!(text.contains("amp.nam"));
         assert!(text.contains("bass.nam"));
         std::fs::remove_dir_all(&root).expect("cleanup");
@@ -2702,7 +2752,7 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
         assert!(app.selector_open);
         let text = render(&mut app);
-        assert!(text.contains("Modèles"));
+        assert!(text.contains("Models"));
     }
 
     #[test]
@@ -2712,8 +2762,8 @@ mod tests {
             app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
         }
         let text = render(&mut app);
-        assert!(text.contains("Réglages — Modèle"));
-        assert!(text.contains("Modèle"));
-        assert!(text.contains("Qualité") || text.contains("Architecture"));
+        assert!(text.contains("Settings — Model"));
+        assert!(text.contains("Model"));
+        assert!(text.contains("Quality") || text.contains("Architecture"));
     }
 }

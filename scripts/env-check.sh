@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Diagnostic de l'environnement nam-tui. Ne modifie rien.
-# Usage : ./scripts/env-check.sh
+# Build-environment check for nam-tui. It changes nothing.
+# Usage: ./scripts/env-check.sh
+# For runtime checks, use: nam-tui --check
 
 set -u
 
@@ -19,19 +20,19 @@ warn()    { printf '  %sATTENTION%s %s\n' "$C_WARN" "$C_OFF" "$1"; warnings=$((w
 err()     { printf '  %sERREUR%s %s\n' "$C_ERR" "$C_OFF" "$1"; errors=$((errors + 1)); }
 have()    { command -v "$1" >/dev/null 2>&1; }
 
-section "Système"
+section "System"
 if [ -r /etc/os-release ]; then
     # shellcheck disable=SC1091
     . /etc/os-release
-    ok "Distribution : ${PRETTY_NAME:-inconnue}"
+    ok "Distribution : ${PRETTY_NAME:-unknown}"
 else
-    warn "Fichier /etc/os-release illisible"
+    warn "Fichier /etc/os-release unreadable"
 fi
-ok "Noyau : $(uname -srm)"
+ok "Kernel : $(uname -srm)"
 arch=$(uname -m)
 printf '  Info  Architecture : %s\n' "$arch"
 if [ "$arch" != "x86_64" ] && [ "$arch" != "aarch64" ]; then
-    err "Architecture non supportée : $arch (x86_64 ou aarch64 attendu)"
+    err "Unsupported architecture : $arch (x86_64 ou aarch64 expected)"
 fi
 
 kernel_release=$(uname -r | cut -d- -f1)
@@ -39,9 +40,9 @@ kernel_major=$(printf '%s' "$kernel_release" | cut -d. -f1)
 kernel_minor=$(printf '%s' "$kernel_release" | cut -d. -f2)
 if [ -n "$kernel_major" ] && [ -n "$kernel_minor" ] \
    && { [ "$kernel_major" -gt 6 ] || { [ "$kernel_major" -eq 6 ] && [ "$kernel_minor" -ge 3 ]; }; }; then
-    ok "Noyau ≥ 6.3 (memfd MFD_NOEXEC_SEAL)"
+    ok "Kernel ≥ 6.3 (memfd MFD_NOEXEC_SEAL)"
 else
-    err "Le moteur NAM exige Linux ≥ 6.3 (noyau détecté : $kernel_release)"
+    err "The NAM engine requires Linux ≥ 6.3 (detected kernel : $kernel_release)"
 fi
 
 section "CPU"
@@ -59,19 +60,19 @@ if [ "$arch" = "x86_64" ]; then
         fi
     done
     if [ -z "$missing" ]; then
-        ok "Toutes les instructions x86-64-v3 requises sont présentes"
+        ok "All required x86-64-v3 instructions are present"
     else
-        err "Instructions manquantes :$missing"
+        err "Instructions missing :$missing"
     fi
 elif [ "$arch" = "aarch64" ]; then
     if grep -qw asimd /proc/cpuinfo || grep -qw neon /proc/cpuinfo; then
-        ok "NEON/ASIMD présent (baseline aarch64)"
+        ok "NEON/ASIMD present (baseline aarch64)"
     else
         err "NEON/ASIMD absent"
     fi
 fi
 
-section "Chaîne Rust (≥ 1.99)"
+section "Chaine Rust (≥ 1.99)"
 rustc_ok=0
 if have rustc; then
     rustc_version=$(rustc --version)
@@ -98,7 +99,7 @@ if [ -x "$HOME/.cargo/bin/rustc" ]; then
     fi
 fi
 if [ "$rustc_ok" -eq 0 ]; then
-    err "Aucun rustc ≥ 1.99 trouvé (1.99 requis par le moteur)"
+    err "No rustc >= 1.99 found (1.99 required by the engine)"
 fi
 cargo_ok=0
 if have cargo; then
@@ -119,7 +120,7 @@ if have cargo; then
     if [ -n "$path_major" ] && [ -n "$path_minor" ] \
        && { [ "$path_major" -lt 1 ] || { [ "$path_major" -eq 1 ] && [ "$path_minor" -lt 99 ]; }; } \
        && [ -x "$HOME/.cargo/bin/cargo" ]; then
-        warn "cargo du PATH est $path_cargo_version ; utilisez $HOME/.cargo/bin/cargo (≥ 1.99)"
+        warn "cargo du PATH is $path_cargo_version ; utilisez $HOME/.cargo/bin/cargo (≥ 1.99)"
     fi
 fi
 rustup_bin=""
@@ -132,20 +133,20 @@ if [ -n "$rustup_bin" ]; then
     printf '  Info  Toolchains rustup :\n'
     "$rustup_bin" toolchain list 2>/dev/null | sed 's/^/        /'
 else
-    warn "rustup absent : vérifiez que rustc/cargo ≥ 1.99 sont bien installés"
+    warn "rustup missing: check that rustc/cargo >= 1.99 are installed"
 fi
 if [ -f Cargo.lock ]; then
-    ok "Cargo.lock présent (dépendances verrouillées)"
+    ok "Cargo.lock present (dependances verrouillees)"
 else
-    err "Cargo.lock absent à la racine du projet"
+    err "Cargo.lock absent a la racine du projet"
 fi
 if [ -f .cargo/config.toml ]; then
     if [ "$arch" = "x86_64" ] && ! grep -q 'x86-64-v3' .cargo/config.toml; then
-        err ".cargo/config.toml sans cible x86-64-v3"
+        err ".cargo/config.toml without cible x86-64-v3"
     elif [ "$arch" = "x86_64" ]; then
-        ok "Cible x86-64-v3 configurée pour x86_64"
+        ok "Cible x86-64-v3 configuree for x86_64"
     else
-        ok "Pas de flags x86 imposés à l'architecture $arch"
+        ok "No x86 flags forced for architecture $arch"
     fi
 else
     err ".cargo/config.toml absent"
@@ -153,13 +154,13 @@ fi
 
 section "Moteur NeuralAmpModeler-rs"
 if [ -f Cargo.toml ] && grep -q 'NeuralAmpModeler-rs' Cargo.toml; then
-    ok "Dépendance NeuralAmpModeler-rs déclarée"
+    ok "Dependance NeuralAmpModeler-rs declaree"
 else
-    err "Dépendance NeuralAmpModeler-rs absente de Cargo.toml"
+    err "Dependance NeuralAmpModeler-rs absente de Cargo.toml"
 fi
 if [ -f Cargo.lock ] && grep -q 'name = "NeuralAmpModeler-rs"' Cargo.lock; then
     version=$(awk '/name = "NeuralAmpModeler-rs"/{getline; print $3}' Cargo.lock | tr -d '"')
-    ok "NeuralAmpModeler-rs verrouillé (${version:-version inconnue})"
+    ok "NeuralAmpModeler-rs verrouille (${version:-version unknown})"
 else
     err "NeuralAmpModeler-rs absent de Cargo.lock"
 fi
@@ -183,15 +184,15 @@ if have pkg-config; then
     if pkg-config --cflags --libs alsa >/dev/null 2>&1; then
         ok "Flags ALSA : $(pkg-config --cflags --libs alsa)"
     else
-        warn "pkg-config ne fournit pas les flags ALSA"
+        warn "pkg-config does not provide ALSA flags"
     fi
 else
-    warn "pkg-config absent : ALSA ne peut pas être vérifié"
+    warn "pkg-config missing: ALSA cannot be checked"
 fi
 if [ -f /usr/include/alsa/asoundlib.h ]; then
-    ok "En-têtes ALSA : /usr/include/alsa/asoundlib.h"
+    ok "En-tetes ALSA : /usr/include/alsa/asoundlib.h"
 else
-    err "En-têtes ALSA absents (/usr/include/alsa/asoundlib.h)"
+    err "En-tetes ALSA absents (/usr/include/alsa/asoundlib.h)"
 fi
 if [ -e /dev/snd ]; then
     ok "/dev/snd accessible"
@@ -199,43 +200,43 @@ if [ -e /dev/snd ]; then
     if have aplay; then
         aplay -l 2>&1 | sed 's/^/        /' | head -20
     else
-        printf '        aplay absent (non requis par nam-tui)\n'
+        printf '        aplay absent (not requis par nam-tui)\n'
     fi
 else
-    err "/dev/snd absent : les PCM matériels ne sont pas accessibles"
+    err "/dev/snd missing: hardware PCMs are not accessible"
 fi
 if modinfo snd-aloop >/dev/null 2>&1; then
-    ok "Module snd-aloop disponible (chargement non tenté)"
+    ok "Module snd-aloop disponible (chargement not tente)"
 else
     warn "Module snd-aloop introuvable (tests de boucle logicielle indisponibles)"
 fi
 
-section "Temps réel et mémoire"
+section "Temps reel et memoire"
 printf '  Info  RLIMIT_RTPRIO (soft) : %s\n' "$(ulimit -r 2>/dev/null || echo '?')"
 printf '  Info  RLIMIT_MEMLOCK (soft) : %s\n' "$(ulimit -l 2>/dev/null || echo '?')"
 if [ "$(ulimit -r 2>/dev/null || echo 0)" = "0" ]; then
-    warn "SCHED_FIFO sera probablement refusé (RLIMIT_RTPRIO=0) ; --no-rt reste possible"
+    warn "SCHED_FIFO sera probablement refuse (RLIMIT_RTPRIO=0) ; --no-rt reste possible"
 else
-    ok "Une priorité temps réel est autorisée par la limite logicielle"
+    ok "A real-time priority is allowed by the soft limit"
 fi
 
-section "Modèles"
+section "Modeles"
 default_models="$HOME/.local/share/nam/models"
 if [ -d "$default_models" ]; then
     count=$(find "$default_models" -type f \( -name '*.nam' -o -name '*.namb' \) 2>/dev/null | wc -l)
-    ok "Répertoire par défaut : $default_models ($count modèles)"
+    ok "Repertoire par defaut : $default_models ($count modeles)"
 else
-    warn "Répertoire par défaut absent : $default_models"
+    warn "Repertoire par defaut absent : $default_models"
 fi
-printf '  Info  Utilisez --models-dir pour un autre répertoire.\n'
+printf '  Info  Utilisez --models-dir for un autre repertoire.\n'
 
-section "Résumé"
+section "Resume"
 printf '  Erreurs : %d\n  Avertissements : %d\n' "$errors" "$warnings"
 if [ "$errors" -gt 0 ]; then
-    printf '  Certains prérequis manquent. Le projet peut être compilé, mais\n'
-    printf '  l’exécution audio nécessite les éléments signalés ci-dessus.\n'
+    printf '  Some prerequisites are missing. The project may still build, but\n'
+    printf '  l’execution audio necessite the elements signales ci-dessus.\n'
     exit 1
 fi
-printf '  Environnement prêt pour la compilation et, si /dev/snd est accessible,\n'
-printf '  pour un premier test audio.\n'
+printf '  Environnement pret for la compilation et, si /dev/snd is accessible,\n'
+printf '  for un premier test audio.\n'
 exit 0

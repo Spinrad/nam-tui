@@ -7,7 +7,7 @@ cd "$root"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 tag="${1:-v$version}"
 if ! git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
-    printf 'tag %s introuvable ; créez-le avant la release\n' "$tag" >&2
+    printf 'tag %s not found; create it before the release\n' "$tag" >&2
     exit 1
 fi
 if [ -n "$(git status --porcelain)" ]; then
@@ -41,6 +41,10 @@ cat > "$stage/run.sh" <<'RUN'
 #!/bin/sh
 set -u
 cd "$(dirname "$0")"
+if ! grep -qw avx2 /proc/cpuinfo || ! grep -qw fma /proc/cpuinfo; then
+    echo "nam-tui requires an x86-64-v3 CPU with AVX2 and FMA; this CPU is missing one of them." >&2
+    exit 1
+fi
 ./nam-tui --check "$@" || true
 exec ./nam-tui --rt-hardening "$@"
 RUN
@@ -75,7 +79,6 @@ fi
 
 {
     printf 'version=%s\n' "$version"
-    printf 'codename=El Finlandés\n'
     printf 'commit=%s\n' "$(git -C "$clone" rev-parse HEAD)"
     printf 'tag=%s\n' "$tag"
     printf 'source_date_epoch=%s\n' "$source_date_epoch"

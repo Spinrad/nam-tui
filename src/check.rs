@@ -10,7 +10,6 @@ use crate::alsa::devices;
 use crate::cli::Config;
 use crate::irs;
 use crate::models;
-use crate::rt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Level {
@@ -51,30 +50,42 @@ impl Report {
 
 /// Prints the launch diagnostic and returns `true` when no blocking check failed.
 pub fn run(config: &Config) -> bool {
-    println!("nam-tui — diagnostic de lancement");
+    println!("nam-tui {} — startup check", crate::version::display());
     println!("================================");
     let mut report = Report::new();
 
-    report.line(Level::Info, format!("OS : {}", kernel_release()));
+    let kernel = kernel_release();
+    report.line(kernel_level(&kernel), format!("Kernel: {kernel}"));
     report.line(
         Level::Info,
-        format!("Architecture : {}", std::env::consts::ARCH),
+        format!("Architecture: {}", std::env::consts::ARCH),
     );
 
     check_cpu(&mut report);
     check_alsa(&mut report);
-    check_limits(&mut report);
+    check_limits(&mut report, config.rt_priority);
     check_scheduling(&mut report);
     check_directories(&mut report, config);
 
     println!("================================");
     if report.failures == 0 {
-        println!("Résultat : prêt ({} avertissement(s)).", report.warnings);
+        println!("All checks passed.");
         true
     } else {
         println!(
-            "Résultat : {} point(s) bloquant(s), {} avertissement(s).",
-            report.failures, report.warnings
+            "{} {}, {} {}: fix the errors above before starting nam-tui.",
+            report.failures,
+            if report.failures == 1 {
+                "error"
+            } else {
+                "errors"
+            },
+            report.warnings,
+            if report.warnings == 1 {
+                "warning"
+            } else {
+                "warnings"
+            }
         );
         false
     }
@@ -84,6 +95,16 @@ fn kernel_release() -> String {
     std::fs::read_to_string("/proc/sys/kernel/osrelease")
         .map(|value| value.trim().to_string())
         .unwrap_or_else(|_| "inconnu".to_string())
+}
+
+fn kernel_level(release: &str) -> Level {
+    let mut parts = release
+        .split('.')
+        .filter_map(|part| part.parse::<u32>().ok());
+    match (parts.next(), parts.next()) {
+        (Some(major), Some(minor)) if major > 6 || (major == 6 && minor >= 3) => Level::Ok,
+        _ => Level::Fail,
+    }
 }
 
 fn check_cpu(report: &mut Report) {
@@ -104,34 +125,31 @@ fn check_cpu(report: &mut Report) {
             .map(|(name, _)| *name)
             .collect::<Vec<_>>();
         if missing.is_empty() {
-            report.line(
-                Level::Ok,
-                "CPU x86-64-v3 : AVX2/FMA/BMI1/2/F16C/LZCNT/MOVBE",
-            );
+            report.line(Level::Ok, "CPU x86-64-v3: AVX2/FMA/BMI1/2/F16C/LZCNT/MOVBE");
         } else {
             report.line(
                 Level::Fail,
-                format!("CPU incompatible : {} manquant(s)", missing.join(", ")),
+                format!("CPU incompatible: {} missing", missing.join(", ")),
             );
         }
     }
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
-            report.line(Level::Ok, "CPU aarch64 : NEON (baseline)");
+            report.line(Level::Ok, "CPU aarch64: NEON (baseline)");
         } else {
-            report.line(Level::Fail, "CPU aarch64 sans NEON : non supporté");
+            report.line(Level::Fail, "aarch64 CPU without NEON: unsupported");
         }
     }
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    report.line(Level::Fail, "architecture non prise en charge");
+    report.line(Level::Fail, "architecture not supported");
 }
 
 fn check_alsa(report: &mut Report) {
     if !Path::new("/dev/snd").exists() {
         report.line(
             Level::Fail,
-            "/dev/snd absent : aucun accès ALSA direct dans cet environnement",
+            "/dev/snd missing: no direct ALSA access in this environment",
         );
         return;
     }
@@ -142,14 +160,16 @@ fn check_alsa(report: &mut Report) {
         .filter(|device| device.playback && device.capture)
         .count();
     if cards.is_empty() {
-        report.line(Level::Warn, "aucune carte ALSA détectée");
+        report.line(Level::Warn, "no ALSA card detected");
     } else {
         report.line(
             Level::Ok,
             format!(
-                "{} carte(s), {} PCM duplex : {}",
+                "{} {}, {} duplex {}: {}",
                 cards.len(),
+                if cards.len() == 1 { "card" } else { "cards" },
                 duplex,
+                if duplex == 1 { "PCM" } else { "PCMs" },
                 cards
                     .iter()
                     .map(|card| format!("{}:{}", card.card, card.id))
@@ -161,17 +181,19 @@ fn check_alsa(report: &mut Report) {
     if duplex == 0 {
         report.line(
             Level::Warn,
-            "aucun PCM hw: ne combine capture et lecture ; le moteur duplex échouera",
+            "no hw: PCM combines capture and playback; duplex engine will fail",
         );
     }
 }
 
-fn check_limits(report: &mut Report) {
+fn check_limits(report: &mut Report, rt_priority: i32) {
     for (name, resource) in [
         ("RLIMIT_RTPRIO", libc::RLIMIT_RTPRIO),
         ("RLIMIT_MEMLOCK", libc::RLIMIT_MEMLOCK),
     ] {
+        // SAFETY: `rlimit` is a plain C struct; zeroing it is a valid initial state before getrlimit fills it.
         let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+        // SAFETY: `resource` is one of the libc constants above and `limit` is a valid writable local struct.
         if unsafe { libc::getrlimit(resource, &mut limit) } == 0 {
             let soft = if resource == libc::RLIMIT_RTPRIO {
                 format_priority_limit(limit.rlim_cur)
@@ -183,58 +205,51 @@ fn check_limits(report: &mut Report) {
             } else {
                 format_limit(limit.rlim_max)
             };
-            let level = if limit.rlim_cur == 0 {
-                Level::Warn
+            let level = if resource == libc::RLIMIT_RTPRIO {
+                if limit.rlim_cur == libc::RLIM_INFINITY || limit.rlim_cur >= rt_priority as u64 {
+                    Level::Ok
+                } else {
+                    Level::Warn
+                }
+            } else if limit.rlim_cur == libc::RLIM_INFINITY || limit.rlim_cur >= 64 * 1024 * 1024 {
+                Level::Ok
             } else {
-                Level::Info
+                Level::Warn
             };
-            report.line(level, format!("{name} : soft {soft}, hard {hard}"));
+            if resource == libc::RLIMIT_RTPRIO {
+                report.line(
+                    level,
+                    format!("{name}: soft {soft} (requested {rt_priority}), hard {hard}"),
+                );
+            } else {
+                report.line(level, format!("{name}: soft {soft}, hard {hard}"));
+            }
         } else {
-            report.line(Level::Warn, format!("{name} : lecture impossible"));
+            report.line(Level::Warn, format!("{name}: read failed"));
         }
-    }
-    if let Some(locked) = locked_memory_kib() {
-        report.line(Level::Info, format!("VmLck courant : {} kio", locked));
     }
 }
 
 fn format_limit(value: libc::rlim_t) -> String {
     if value == libc::RLIM_INFINITY {
-        "illimité".to_string()
+        "unlimited".to_string()
     } else {
-        format!("{value} octets")
+        format!("{value} bytes")
     }
 }
 
 fn format_priority_limit(value: libc::rlim_t) -> String {
     if value == libc::RLIM_INFINITY {
-        "illimité".to_string()
+        "unlimited".to_string()
     } else {
         value.to_string()
     }
 }
 
-fn locked_memory_kib() -> Option<u64> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    status
-        .lines()
-        .find(|line| line.starts_with("VmLck:"))
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|value| value.parse().ok())
-}
-
 fn check_scheduling(report: &mut Report) {
-    let (policy, priority) = rt::current_scheduling();
     report.line(
         Level::Info,
-        format!(
-            "Ordonnancement du processus de diagnostic : {} (priorité {priority})",
-            rt::policy_label(policy)
-        ),
-    );
-    report.line(
-        Level::Info,
-        "Le thread audio appliquera SCHED_FIFO au démarrage ; ce diagnostic ne le fait pas.",
+        "Real-time scheduling is applied by the audio thread at startup.",
     );
 }
 
@@ -244,13 +259,17 @@ fn check_directories(report: &mut Report, config: &Config) {
     if model_count == 0 {
         report.line(
             Level::Warn,
+            format!("No .nam/.namb model found in {}", join_paths(&models_dirs)),
+        );
+    } else {
+        report.line(
+            Level::Ok,
             format!(
-                "aucun modèle .nam/.namb trouvé dans {}",
+                "{model_count} {} in {}",
+                if model_count == 1 { "model" } else { "models" },
                 join_paths(&models_dirs)
             ),
         );
-    } else {
-        report.line(Level::Ok, format!("{model_count} modèle(s) trouvé(s)"));
     }
 
     let ir_dirs = config.resolved_ir_dirs();
@@ -258,10 +277,14 @@ fn check_directories(report: &mut Report, config: &Config) {
     if ir_count == 0 {
         report.line(
             Level::Info,
-            format!("aucun IR .wav trouvé dans {}", join_paths(&ir_dirs)),
+            format!("No .wav IR found in {}", join_paths(&ir_dirs)),
         );
     } else {
-        report.line(Level::Ok, format!("{ir_count} IR .wav trouvé(s)"));
+        let noun = if ir_count == 1 { "IR" } else { "IRs" };
+        report.line(
+            Level::Ok,
+            format!("{ir_count} {noun} in {}", join_paths(&ir_dirs)),
+        );
     }
 }
 
@@ -283,7 +306,7 @@ mod tests {
 
     #[test]
     fn limit_formatting_is_readable() {
-        assert_eq!(format_limit(libc::RLIM_INFINITY), "illimité");
-        assert_eq!(format_limit(8 * 1024 * 1024), "8388608 octets");
+        assert_eq!(format_limit(libc::RLIM_INFINITY), "unlimited");
+        assert_eq!(format_limit(8 * 1024 * 1024), "8388608 bytes");
     }
 }

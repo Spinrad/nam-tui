@@ -1,13 +1,13 @@
-# Contribuer
+# Contributing
 
-## Prérequis
+## Requirements
 
-- Rust 1.99.1 (voir `rust-toolchain.toml`) ;
-- noyau ≥ 6.3, CPU x86-64-v3 ;
-- ALSA (`libasound2-dev`, `pkg-config`) ;
-- pour les tests matériels : une carte ALSA et, si possible, `snd-aloop`.
+- Rust 1.99.1 (see `rust-toolchain.toml`);
+- Linux kernel >= 6.3, x86-64-v3 CPU;
+- ALSA (`libasound2-dev`, `pkg-config`);
+- for hardware tests: an ALSA card and, when possible, `snd-aloop`.
 
-## Contrôles avant commit
+## Checks before committing
 
 ```sh
 cargo fmt --check
@@ -19,15 +19,16 @@ cargo audit
 scripts/check-release.sh
 ```
 
-Les références audio figées, l'audit d'allocation et les tests d'intégration
-doivent rester verts. Un test sans matériel est `#[ignore]` avec une raison
-explicite ; il ne doit jamais « passer » silencieusement.
+Audio reference tests compare samples with a **max and RMS tolerance of 1e-6**.
+This covers CPU/FMA and reduction-order differences without hiding a DSP change.
+Allocation audits and integration tests must stay green. A hardware-only test is
+`#[ignore]` with an explicit reason; it must never "pass" silently.
 
-## Règles temps réel non négociables
+## Non-negotiable real-time rules
 
-- zéro allocation, verrou ou I/O dans la boucle audio ;
-- jamais d'attente active entre le thread SCHED_FIFO et un thread SCHED_OTHER ;
-- jamais de `set_effective_layers` ;
-- `NeuralAmpModeler-rs` reste figé à `=4.0.0` ;
-- toute modification audio doit passer les golden et l'audit d'allocation ;
-- `panic = "unwind"` est requis par `catch_unwind` du thread audio.
+- zero allocation, locks or I/O in the audio loop;
+- no busy-waiting between the SCHED_FIFO thread and a SCHED_OTHER thread;
+- never call `set_effective_layers`;
+- `NeuralAmpModeler-rs` remains pinned to `=4.0.0`;
+- every audio change must pass the frozen references and allocation audit;
+- `panic = "unwind"` is required by the audio thread's `catch_unwind`.

@@ -1,18 +1,18 @@
-# Sécurité
+# Security
 
-## Signaler une vulnérabilité
+## Reporting a vulnerability
 
-N'ouvrez **jamais** une issue publique pour un problème de sécurité.
+Never open a public issue for a security problem.
 
-Utilisez les avis de sécurité privés GitHub :
+Use GitHub private security advisories:
 
 https://github.com/Spinrad/nam-tui/security/advisories/new
 
-Décrivez la version, le noyau, le périphérique ALSA, la configuration et les
-étapes de reproduction. Vous recevrez une réponse dès que possible.
+Include the version, kernel, ALSA device, configuration and reproduction steps.
+You will get a response as soon as possible.
 
-## Périmètre
+## Scope
 
-Le projet traite de l'audio temps réel et ouvre des périphériques ALSA. Les
-problèmes de sûreté mémoire, de fuite de descripteurs, de dépassement de
-tampon et de déni de service local sont pris au sérieux.
+The project handles real-time audio and opens ALSA devices. Memory-safety,
+descriptor leaks, buffer overflows and local denial-of-service issues are taken
+seriously.

@@ -1,47 +1,49 @@
-# Reconnexion USB après ENODEV — proposition
+# USB reconnection after ENODEV — proposal
 
-## État actuel prouvé
+## Current behaviour
 
-`-ENODEV` est classé par `PcmError::is_disconnected`, transformé en
-`AppError::Audio("périphérique audio déconnecté")` dans
-`handle_stream_error`, puis fatal dans `run_engine`. L'UI reste ouverte et
-affiche l'erreur ; les descripteurs sont fermés par `Drop`. Il faut relancer
-l'application.
+`-ENODEV` is classified by `PcmError::is_disconnected` and turned into an
+`AppError::Audio` "audio device disconnected" error in `handle_stream_error`
+(`src/audio/duplex.rs`), which ends the session in `run_engine`. The UI stays
+open and shows the error; the descriptors are closed by `Drop`. The
+application has to be restarted.
 
-## Correctif proposé
+## Proposed change
 
-1. Dans `run_engine`, traiter la sortie `Err` de session comme
-   `SessionEnd::Disconnected` au lieu de `break` immédiat.
-2. Attendre le retour de la carte avec un backoff borné (par exemple 500 ms,
-   puis 1 s, 2 s, plafond 5 s, maximum 60 s) et vérifier périodiquement
-   `snd_card_next`/`/proc/asound/cards` ou une réouverture `hw:`.
-3. Relancer le chemin de démarrage existant (`Duplex::open`, `run_loop`) sans
-   recréer `EngineShared`, `ModelManager` ni `CabSlot` : les réglages, le
-   modèle et l'IR restent en mémoire.
-4. Publier un état UI `Reconnecting`, un compteur de tentatives et un bouton
-   « Réessayer » ; conserver `Quit`.
-5. Si la carte revient, réinitialiser les compteurs ALSA, refaire `--check`
-   logique et reprendre les streams. Si l'utilisateur quitte, arrêter.
+1. In `run_engine`, treat a session ending with this error as
+   `SessionEnd::Disconnected` instead of breaking out immediately.
+2. Wait for the card to come back with a bounded back-off (for example 500 ms,
+   then 1 s and 2 s, capped at 5 s, for at most 60 s), checking
+   `snd_card_next`/`/proc/asound/cards` or trying to reopen the `hw:` device.
+3. Rerun the existing startup path (`Duplex::open`, `run_loop`) without
+   recreating `EngineShared`, `ModelManager` or `CabSlot`: settings, model and
+   IR stay in memory.
+4. Show a `Reconnecting` state in the UI, with an attempt counter and a
+   "Retry" action; keep "Quit".
+5. When the card is back, reset the ALSA counters, rerun the startup checks and
+   resume the streams. If the user quits, stop.
 
-## Risques
+## Risks
 
-- Rebranchement avec un nom `hw:` différent ou une carte renumérotée.
-- Modèle/IR chargés pendant la déconnexion : le loader doit rester vivant et
-  les files ne doivent pas déborder.
-- Un `snd_pcm_open` en boucle peut bloquer ; utiliser des timeouts et ne
-  jamais faire attendre le thread SCHED_FIFO.
-- Risque de double ouverture/descripteurs fuités : RAII `Duplex` obligatoire.
-- Un xrun et un ENODEV peuvent arriver dans le même cycle ; prioriser ENODEV.
-- Tests sans matériel : utiliser `snd-aloop` ; sinon test unitaire du
-  classifieur uniquement.
+- The interface may come back under a different card number. Card names
+  (`hw:CARD=<name>,DEV=0`, shown by `--list-devices`) stay stable and should be
+  the recommended form.
+- A model or IR may be loaded while the device is gone: the loader must stay
+  alive and the queues must not overflow.
+- Calling `snd_pcm_open` in a loop can block: use timeouts and never make the
+  SCHED_FIFO thread wait.
+- Double opens and leaked descriptors: `Duplex` must stay the single RAII owner.
+- An xrun and `ENODEV` can happen in the same cycle; `ENODEV` takes priority.
+- Testing without hardware: use `snd-aloop`; otherwise only the classifier can
+  be unit-tested.
 
-## Effort estimé
+## Estimated effort
 
-- Classification/état/reconnexion : 1 à 2 jours.
-- UI + tests `snd-aloop` + robustesse : 1 jour.
-- Validation Behringer UMC202HD : 0,5 jour.
+- Classification, state and reconnection: 1 to 2 days.
+- UI, `snd-aloop` tests and robustness: 1 day.
+- Validation on a Behringer UMC202HD: half a day.
 
-## Statut
+## Status
 
-**Proposition, go humain requis.** Aucune modification du comportement dans cette
-version.
+**Proposal, pending approval.** It does not change the behaviour of the current
+release.

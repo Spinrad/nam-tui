@@ -12,7 +12,7 @@ jobs:
       - name: Require AVX2 and FMA
         run: |
           if ! grep -qw avx2 /proc/cpuinfo || ! grep -qw fma /proc/cpuinfo; then
-            echo "::error::Ce runner ne fournit pas AVX2/FMA ; le binaire x86-64-v3 ne peut pas être testé."
+            echo "::error::This runner does not provide AVX2/FMA; the x86-64-v3 binary cannot be tested."
             exit 1
           fi
       - uses: dtolnay/rust-toolchain@stable
@@ -23,6 +23,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev pkg-config
+      - name: Shellcheck
+        run: shellcheck scripts/*.sh
       - name: Format
         run: cargo fmt --check
       - name: Clippy

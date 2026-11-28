@@ -110,10 +110,10 @@ pub fn run(config: &Config) -> Result<()> {
     let (mut model, model_label, variant, rate) = load_model(config, &system)?;
     model
         .set_max_buffer_size(crate::audio::MAX_MODEL_BLOCK as usize)
-        .map_err(|error| AppError::Audio(format!("bench : buffer modèle : {error}")))?;
+        .map_err(|error| AppError::Audio(format!("bench: buffer model: {error}")))?;
     model
         .reset(rate, crate::audio::MAX_MODEL_BLOCK as usize)
-        .map_err(|error| AppError::Audio(format!("bench : reset modèle : {error}")))?;
+        .map_err(|error| AppError::Audio(format!("bench: reset model: {error}")))?;
 
     neural_amp_modeler_rs::common::tsc::calibrate_tsc();
     // SAFETY: only this benchmark thread's FP control register is changed.
@@ -162,20 +162,20 @@ fn load_model(
 ) -> Result<(Box<StaticModel>, String, &'static str, u32)> {
     if let Some(path) = config.model.as_deref() {
         let pair = load_and_build_model(path, system, false, LoadOptions::default())
-            .map_err(|error| AppError::Audio(format!("bench : chargement : {error:#}")))?;
+            .map_err(|error| AppError::Audio(format!("bench: loading: {error:#}")))?;
         let model = pair
             .model_l
-            .ok_or_else(|| AppError::Audio("bench : modèle mono absent".to_string()))?;
+            .ok_or_else(|| AppError::Audio("bench: no mono model".to_string()))?;
         let variant = crate::nam::model::dispatch_profile(&model);
         return Ok((model, path.display().to_string(), variant, pair.sample_rate));
     }
     let roots = config.resolved_models_dirs();
     if let Some(path) = models::first_available_model(&roots) {
         let pair = load_and_build_model(&path, system, false, LoadOptions::default())
-            .map_err(|error| AppError::Audio(format!("bench : chargement : {error:#}")))?;
+            .map_err(|error| AppError::Audio(format!("bench: loading: {error:#}")))?;
         let model = pair
             .model_l
-            .ok_or_else(|| AppError::Audio("bench : modèle mono absent".to_string()))?;
+            .ok_or_else(|| AppError::Audio("bench: no mono model".to_string()))?;
         let variant = crate::nam::model::dispatch_profile(&model);
         return Ok((model, path.display().to_string(), variant, pair.sample_rate));
     }
@@ -183,10 +183,10 @@ fn load_model(
         "config":{"receptive_field":1,"bias":false},"weights":[1.0],
         "sample_rate":48000}"#;
     let pair = load_and_build_model_from_bytes(json, system, false, LoadOptions::default())
-        .map_err(|error| AppError::Audio(format!("bench : modèle synthétique : {error:#}")))?;
+        .map_err(|error| AppError::Audio(format!("bench: synthetic model: {error:#}")))?;
     let model = pair
         .model_l
-        .ok_or_else(|| AppError::Audio("bench : modèle synthétique absent".to_string()))?;
+        .ok_or_else(|| AppError::Audio("bench: no synthetic model".to_string()))?;
     let variant = crate::nam::model::dispatch_profile(&model);
     Ok((
         model,
@@ -250,7 +250,7 @@ fn measure_process(model: &mut StaticModel, rate: u32, block: usize) -> Result<C
         budget_samples.push(ns_per_block / budget_ns * 100.0);
         block_ns_samples.push(ns_per_block);
         if !output.iter().all(|sample| sample.is_finite()) {
-            return Err(AppError::Audio("bench : sortie non finie".to_string()));
+            return Err(AppError::Audio("bench: non-finite output".to_string()));
         }
     }
     Ok(Case {
@@ -294,12 +294,12 @@ fn measure_silence(model: &mut StaticModel, rate: u32, ftz: bool) -> Result<Sile
     for _ in 0..PASSES {
         let mut gate = Gate::new();
         let conv = ConvEngine::new(&ir.samples, 64)
-            .map_err(|error| AppError::Audio(format!("bench : IR : {error:?}")))?;
+            .map_err(|error| AppError::Audio(format!("bench: IR: {error:?}")))?;
         let mut cab = CabSimAdapter::new(Box::new(conv))
-            .map_err(|error| AppError::Audio(format!("bench : cab : {error:?}")))?;
+            .map_err(|error| AppError::Audio(format!("bench: cab: {error:?}")))?;
         model
             .reset(rate, crate::audio::MAX_MODEL_BLOCK as usize)
-            .map_err(|error| AppError::Audio(format!("bench : reset silence : {error}")))?;
+            .map_err(|error| AppError::Audio(format!("bench: reset silence: {error}")))?;
         for block_index in 0..note_blocks {
             let offset = (block_index * block) % (signal.len() - block);
             input.copy_from_slice(&signal[offset..offset + block]);
@@ -357,7 +357,10 @@ fn measure_silence(model: &mut StaticModel, rate: u32, ftz: bool) -> Result<Sile
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "offline harness passes model, buffers and timer state separately; to be grouped with the engine.rs refactor tracked in the roadmap"
+)]
 fn run_chain(
     model: &mut StaticModel,
     input: &mut [f32],
@@ -400,10 +403,10 @@ fn measure_container(
     let (mut reference, _, _, _) = load_model(config, system)?;
     subject
         .set_max_buffer_size(crate::audio::MAX_MODEL_BLOCK as usize)
-        .map_err(|error| AppError::Audio(format!("bench : container subject : {error}")))?;
+        .map_err(|error| AppError::Audio(format!("bench: container subject: {error}")))?;
     reference
         .set_max_buffer_size(crate::audio::MAX_MODEL_BLOCK as usize)
-        .map_err(|error| AppError::Audio(format!("bench : container reference : {error}")))?;
+        .map_err(|error| AppError::Audio(format!("bench: container reference: {error}")))?;
     let rt_status = RtStatusFlags::new();
     let block = 128usize;
     let signal = make_signal(rate);
@@ -414,22 +417,22 @@ fn measure_container(
     for prewarm in [true, false] {
         for oversample in [0u8, 1, 2] {
             let mut subject_x2 = OversampleEngine::new(OversampleFactor::X2, block)
-                .map_err(|error| AppError::Audio(format!("bench : OS subject : {error}")))?;
+                .map_err(|error| AppError::Audio(format!("bench: OS subject: {error}")))?;
             let mut subject_x4 = OversampleEngine::new(OversampleFactor::X4, block)
-                .map_err(|error| AppError::Audio(format!("bench : OS subject : {error}")))?;
+                .map_err(|error| AppError::Audio(format!("bench: OS subject: {error}")))?;
             let mut reference_x2 = OversampleEngine::new(OversampleFactor::X2, block)
-                .map_err(|error| AppError::Audio(format!("bench : OS reference : {error}")))?;
+                .map_err(|error| AppError::Audio(format!("bench: OS reference: {error}")))?;
             let mut reference_x4 = OversampleEngine::new(OversampleFactor::X4, block)
-                .map_err(|error| AppError::Audio(format!("bench : OS reference : {error}")))?;
+                .map_err(|error| AppError::Audio(format!("bench: OS reference: {error}")))?;
             let mut scratch = OsScratch::new(block);
             subject.set_prewarm_on_reset(prewarm);
             subject
                 .reset(rate, crate::audio::MAX_MODEL_BLOCK as usize)
-                .map_err(|error| AppError::Audio(format!("bench : reset subject : {error}")))?;
+                .map_err(|error| AppError::Audio(format!("bench: reset subject: {error}")))?;
             reference.set_prewarm_on_reset(true);
             reference
                 .reset(rate, crate::audio::MAX_MODEL_BLOCK as usize)
-                .map_err(|error| AppError::Audio(format!("bench : reset reference : {error}")))?;
+                .map_err(|error| AppError::Audio(format!("bench: reset reference: {error}")))?;
             subject.set_slimmable_size(1.0, Some(&rt_status));
             reference.set_slimmable_size(CONTAINER_TARGET, Some(&rt_status));
             let mut subject_out = vec![0.0f32; block];
@@ -620,7 +623,7 @@ fn cpu_state(cpu: usize) -> (String, u64) {
 fn pin_bench_cpu(cpu: usize) -> Result<()> {
     let rt_status = RtStatusFlags::new();
     neural_amp_modeler_rs::rt_hardening::set_cpu_affinity(&[cpu], &rt_status)
-        .map_err(|error| AppError::Audio(format!("bench : affinité CPU {cpu} : {error}")))
+        .map_err(|error| AppError::Audio(format!("bench: CPU affinity {cpu}: {error}")))
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -643,7 +646,7 @@ fn set_ftz(_enabled: bool) {}
 
 fn write_report(report: &Report, config: &Config) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(report)
-        .map_err(|error| AppError::Audio(format!("bench : JSON : {error}")))?;
+        .map_err(|error| AppError::Audio(format!("bench: JSON: {error}")))?;
     if let Some(path) = config.bench_json.as_deref() {
         write_json(path, &bytes)
     } else {

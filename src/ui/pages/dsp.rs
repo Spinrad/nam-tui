@@ -1,4 +1,4 @@
-//! Page « DSP » : gate, activation, oversampling et modes adaptatifs.
+//! DSP page: gate, activation, oversampling and adaptive modes.
 
 use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
 use ratatui::style::{Color, Modifier, Style};
@@ -31,7 +31,7 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
             None,
         ),
         control_item(
-            "Hystérésis",
+            "Hysteresis",
             format!("{:.1} dB", controls.gate_hysteresis_db()),
             Style::new().add_modifier(Modifier::BOLD),
             None,
@@ -71,7 +71,7 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
             None,
         ),
         control_item(
-            "Adaptatif",
+            "Adaptive quality",
             adaptive_label(controls.adaptive_mode()).to_string(),
             Style::new()
                 .fg(if controls.adaptive_mode() == AdaptiveComputeMode::Off {
@@ -83,7 +83,7 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
             None,
         ),
         control_item(
-            "Slim override",
+            "Quality lock",
             slim_label(controls.slim_override()).to_string(),
             Style::new()
                 .fg(if controls.slim_override() == SlimOverride::Auto {
@@ -102,22 +102,33 @@ pub(crate) fn info(app: &App, data: &PageData) -> Vec<Line<'static>> {
     vec![
         Line::from(if data.model_rate != 0 && data.model_rate != 48_000 {
             format!(
-                "SRC {} Hz → 48000 Hz  •  oversampling ignoré  •  gate : {}",
+                "SRC {} Hz -> 48000 Hz  •  oversampling off  •  gate: {}",
                 data.model_rate,
                 if controls.gate_enabled() { "ON" } else { "OFF" }
             )
         } else {
             format!(
-                "Oversampling : {}  •  gate : {}",
+                "Oversampling: {}  •  gate: {}",
                 os_label(controls.oversample()),
                 if controls.gate_enabled() { "ON" } else { "OFF" }
             )
         }),
-        Line::from("Activation Standard = parité NAMCore ; Fast = CPU réduit."),
+        Line::from("Activation Standard = NAM Core parity; Fast = lower CPU."),
         Line::from(format!(
-            "Adaptatif : {}  •  slim : {}",
+            "Adaptive quality: {}  •  lock: {}",
             adaptive_label(controls.adaptive_mode()),
             slim_label(controls.slim_override())
+        )),
+        Line::from(format!(
+            "FTZ/DAZ restored: {}  •  retired leaks: {}",
+            app.engine
+                .telemetry
+                .ftz_restores
+                .load(std::sync::atomic::Ordering::Relaxed),
+            app.engine
+                .telemetry
+                .retired_leaks
+                .load(std::sync::atomic::Ordering::Relaxed)
         )),
     ]
 }

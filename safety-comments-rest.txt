@@ -1,0 +1,99 @@
+src/ipc.rs:25:// SAFETY: `Inner` is shared only through the unique Producer and Consumer
+src/ipc.rs:55:            // SAFETY: both endpoints are gone when Inner is dropped; every
+src/ipc.rs:123:        // SAFETY: this slot is not visible to the consumer until the release
+src/ipc.rs:165:        // SAFETY: the producer released this slot and only this consumer reads
+src/alloc_audit.rs:41:// SAFETY: every method forwards the caller's layout and pointer unchanged to
+src/alloc_audit.rs:48:        // SAFETY: the layout is forwarded unchanged to the System allocator,
+src/alloc_audit.rs:57:        // SAFETY: ptr/layout came from this allocator's matching allocation and
+src/alloc_audit.rs:66:        // SAFETY: ptr/layout came from this allocator; System::realloc receives
+src/alloc_audit.rs:75:        // SAFETY: layout is forwarded unchanged to System::alloc_zeroed.
+src/rt.rs:170:    // SAFETY: pid 0 means the calling thread; parameter is a valid local sched_param.
+src/rt.rs:177:    // SAFETY: pid 0 targets the calling thread and sched_getscheduler has no pointer output.
+src/rt.rs:179:    // SAFETY: sched_param is a plain C struct; zeroing gives a valid initial value.
+src/rt.rs:181:    // SAFETY: pid 0 targets the calling thread and parameter is a valid writable local struct.
+src/bench.rs:119:    // SAFETY: only this benchmark thread's FP control register is changed.
+src/bench.rs:210:    // SAFETY: LFENCE+RDTSC only reads the cycle counter; no memory side effects.
+src/bench.rs:629:    // SAFETY: MXCSR is per-thread and only the DAZ/FTZ control bits are changed.
+src/check.rs:194:        // SAFETY: `rlimit` is a plain C struct; zeroing it is a valid initial state before getrlimit fills it.
+src/check.rs:196:        // SAFETY: `resource` is one of the libc constants above and `limit` is a valid writable local struct.
+src/nam/loader.rs:46:            // SAFETY: the loader thread owns its MXCSR; only DAZ/FTZ bits are set.
+src/audio/engine.rs:346:    // SAFETY: the audio thread owns its MXCSR; only DAZ/FTZ bits are changed.
+src/audio/engine.rs:597:    // SAFETY: MXCSR is per-thread; only DAZ/FTZ control bits are touched and the value is written back.
+src/alsa/mod.rs:37:/// # Safety invariants
+src/alsa/mod.rs:48:    // SAFETY: the handler is installed before any ALSA-using thread is spawned
+src/alsa/mod.rs:61:    // SAFETY: the guard is dropped only after every ALSA-using thread has been
+src/alsa/mod.rs:68:// SAFETY: libasound calls this from any thread that uses ALSA, but the handler
+src/alsa/mod.rs:80:    // SAFETY: the pointer was published by `install_error_handler` and is kept alive by its guard for the whole installed interval.
+src/alsa/mod.rs:82:    // SAFETY: libasound supplies a NUL-terminated message; it is copied immediately and never retained.
+src/alsa/mod.rs:88:    // SAFETY: snd_strerror returns a static NUL-terminated string for a valid
+src/alsa/mod.rs:94:    // SAFETY: snd_strerror returned a static NUL-terminated string, checked non-null above.
+src/alsa/mod.rs:108:    // SAFETY: caller guarantees a valid NUL-terminated string.
+src/alsa/devices.rs:50:/// # Safety invariants
+src/alsa/devices.rs:59:        // SAFETY: the guard owns the non-null ALSA object and is being dropped exactly once; no later use is possible.
+src/alsa/devices.rs:70:        // SAFETY: the guard owns the non-null ALSA object and is being dropped exactly once; no later use is possible.
+src/alsa/devices.rs:81:        // SAFETY: the guard owns the non-null ALSA object and is being dropped exactly once; no later use is possible.
+src/alsa/devices.rs:93:        // SAFETY: `card` is a local initialized output for ALSA card iteration.
+src/alsa/devices.rs:108:    // SAFETY: `ctl_name` is a live CString, `raw_ctl` is a local output pointer, and it is wrapped in `Ctl` only after a non-negative return.
+src/alsa/devices.rs:125:    // SAFETY: the output pointer is a local null-initialized variable; the return value is checked and the pointer is owned by its RAII guard.
+src/alsa/devices.rs:136:    // SAFETY: `ctl.0` and `card_info.0` are live RAII-owned handles and the return is checked.
+src/alsa/devices.rs:147:    // SAFETY: the ALSA id is NUL-terminated and owned by the live CardInfoHandle; c_string copies it immediately.
+src/alsa/devices.rs:149:    // SAFETY: the ALSA name is NUL-terminated and owned by the live CardInfoHandle; c_string copies it immediately.
+src/alsa/devices.rs:165:    // SAFETY: `pointer` is a local output, checked non-null, copied immediately, and freed exactly once with `libc::free`.
+src/alsa/devices.rs:167:        // SAFETY: snd_card_get_name returned a NUL-terminated string, checked non-null.
+src/alsa/devices.rs:169:        // SAFETY: the pointer was returned by `snd_card_get_name`, checked non-null, and freed exactly once here.
+src/alsa/devices.rs:182:    // SAFETY: the output pointer is a local null-initialized variable; the return value is checked and the pointer is owned by its RAII guard.
+src/alsa/devices.rs:191:        // SAFETY: `ctl` is alive for the call and `device` is a local initialized output.
+src/alsa/devices.rs:199:            // SAFETY: the ALSA name is NUL-terminated and owned by the live PcmInfoHandle; c_string copies it immediately.
+src/alsa/devices.rs:206:            // SAFETY: the ALSA name is NUL-terminated and owned by the live PcmInfoHandle; c_string copies it immediately.
+src/alsa/devices.rs:242:    // SAFETY: `info` is the live `PcmInfoHandle` passed by the caller; the three setters only initialize that info object for the subsequent query, and no output pointer is retained.
+src/alsa/pcm.rs:165:        // SAFETY: the output pointer is a local null-initialized variable; the return value is checked and the pointer is owned by its RAII guard.
+src/alsa/pcm.rs:180:        // SAFETY: the guard owns the non-null ALSA object and is being dropped exactly once; no later use is possible.
+src/alsa/pcm.rs:192:        // SAFETY: the output pointer is a local null-initialized variable; the return value is checked and the pointer is owned by its RAII guard.
+src/alsa/pcm.rs:207:        // SAFETY: the guard owns the non-null ALSA object and is being dropped exactly once; no later use is possible.
+src/alsa/pcm.rs:214:/// # Safety invariants
+src/alsa/pcm.rs:231:        // SAFETY: `c_name` is a live CString for the call, `handle` is a local null pointer, and the returned handle is stored only on success; no handle exists before the call.
+src/alsa/pcm.rs:288:            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_any).
+src/alsa/pcm.rs:293:        // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_get_channels_max).
+src/alsa/pcm.rs:334:            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_any).
+src/alsa/pcm.rs:339:            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_set_access).
+src/alsa/pcm.rs:350:            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_set_format).
+src/alsa/pcm.rs:355:            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_set_channels).
+src/alsa/pcm.rs:363:            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_set_rate_near).
+src/alsa/pcm.rs:381:            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_set_period_size_near).
+src/alsa/pcm.rs:394:        // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_set_period_size_integer).
+src/alsa/pcm.rs:399:            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_set_buffer_size_near).
+src/alsa/pcm.rs:407:            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params).
+src/alsa/pcm.rs:421:            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_get_format).
+src/alsa/pcm.rs:426:            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_get_channels).
+src/alsa/pcm.rs:431:            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_get_rate).
+src/alsa/pcm.rs:436:            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_get_period_size).
+src/alsa/pcm.rs:443:            // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_get_buffer_size).
+src/alsa/pcm.rs:447:        // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_get_periods).
+src/alsa/pcm.rs:498:            // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_current).
+src/alsa/pcm.rs:508:            // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_set_start_threshold).
+src/alsa/pcm.rs:515:            // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_set_stop_threshold).
+src/alsa/pcm.rs:526:            // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_set_avail_min).
+src/alsa/pcm.rs:538:                // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_set_silence_threshold).
+src/alsa/pcm.rs:543:                // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_set_silence_size).
+src/alsa/pcm.rs:549:            // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params).
+src/alsa/pcm.rs:577:            // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_current).
+src/alsa/pcm.rs:582:            // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_set_avail_min).
+src/alsa/pcm.rs:593:            // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_set_start_threshold).
+src/alsa/pcm.rs:604:            // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params).
+src/alsa/pcm.rs:612:        // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_prepare`; the return value is checked.
+src/alsa/pcm.rs:617:        // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_start`; the return value is checked.
+src/alsa/pcm.rs:622:        // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_drop`; the return value is checked.
+src/alsa/pcm.rs:627:        // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_avail_update`; the return value is checked.
+src/alsa/pcm.rs:639:        // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_avail_delay`; the return value is checked.
+src/alsa/pcm.rs:654:        // SAFETY: the count is read for `self.handle` under the Pcm invariant and is checked against `MAX_POLL_FDS` before any array is used.
+src/alsa/pcm.rs:657:            // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_wait`; the return value is checked.
+src/alsa/pcm.rs:665:        // SAFETY: the pointer comes from the fixed `descriptors` array and `filled` was checked against its length.
+src/alsa/pcm.rs:667:        // SAFETY: `descriptors` has `MAX_POLL_FDS` elements, and the count was checked to fit in that array.
+src/alsa/pcm.rs:676:            // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_wait`; the return value is checked.
+src/alsa/pcm.rs:685:            // SAFETY: the pointer comes from the fixed `descriptors` array and `filled` was checked against its length.
+src/alsa/pcm.rs:699:        // SAFETY: `descriptors` holds `filled` initialized entries from `snd_pcm_poll_descriptors`, and `revents` is a local output.
+src/alsa/pcm.rs:719:        // SAFETY: `buffer` length is checked above against `frames * frame_bytes()`, and the handle follows the Pcm invariant.
+src/alsa/pcm.rs:739:        // SAFETY: `buffer` length is checked above against `frames * frame_bytes()`, and the handle follows the Pcm invariant.
+src/alsa/pcm.rs:756:            // SAFETY: both PCM handles follow the Pcm invariant and remain alive for the call.
+src/alsa/pcm.rs:763:        // SAFETY: `self.handle` follows the Pcm invariant and is alive for the call.
+src/alsa/pcm.rs:770:        // SAFETY: this is the unique `Drop` of the owning `Pcm`; `handle` is non-null and is not used after `snd_pcm_close`.

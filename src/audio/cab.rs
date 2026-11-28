@@ -27,6 +27,8 @@ pub struct CabSlot<'a> {
     tail_gain: f32,
     level: f32,
     scratch: Vec<f32>,
+    parking: [Option<Box<CabSimAdapter>>; 2],
+    leaks: u64,
     retired: &'a mut Producer<Box<CabSimAdapter>, 4>,
 }
 
@@ -40,12 +42,15 @@ impl<'a> CabSlot<'a> {
             tail_gain: 0.0,
             level: 0.0,
             scratch: vec![0.0; MAX_BLOCK as usize],
+            parking: std::array::from_fn(|_| None),
+            leaks: 0,
             retired,
         }
     }
 
     /// Applies pending UI commands without allocating in the audio path.
     pub fn poll(&mut self, requests: &mut Consumer<CabCommand, 2>) {
+        self.drain_parking();
         while let Some(command) = requests.pop() {
             match command {
                 CabCommand::Set(new) => {
@@ -77,11 +82,30 @@ impl<'a> CabSlot<'a> {
         }
     }
 
+    fn drain_parking(&mut self) {
+        for slot in &mut self.parking {
+            let Some(cab) = slot.take() else { continue };
+            if let Err(cab) = self.retired.push(cab) {
+                *slot = Some(cab);
+                break;
+            }
+        }
+    }
+
     fn retire(&mut self, cab: Box<CabSimAdapter>) {
         if let Err(cab) = self.retired.push(cab) {
-            // Never free an IR on the audio thread.
-            std::mem::forget(cab);
+            if let Some(slot) = self.parking.iter_mut().find(|slot| slot.is_none()) {
+                *slot = Some(cab);
+            } else {
+                // Last resort: never free an IR on the audio thread.
+                self.leaks = self.leaks.saturating_add(1);
+                std::mem::forget(cab);
+            }
         }
+    }
+
+    pub fn parking_leaks(&self) -> u64 {
+        self.leaks
     }
 
     pub fn process(
@@ -224,6 +248,7 @@ impl<'a> CabSlot<'a> {
 
 impl Drop for CabSlot<'_> {
     fn drop(&mut self) {
+        self.drain_parking();
         for cab in [self.current.take(), self.fading.take(), self.tail.take()]
             .into_iter()
             .flatten()

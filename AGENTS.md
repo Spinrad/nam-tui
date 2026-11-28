@@ -1,0 +1,42 @@
+# AGENTS.md
+
+Rules for coding agents (and humans) working on nam-tui. Read them before changing anything.
+
+## Real-time audio path
+
+- The audio thread never allocates, frees, locks, blocks, logs or performs I/O. Use the existing SPSC queues, atomics and preallocated buffers. Models and IRs are built and freed by the loader thread.
+- No busy waiting shared between the SCHED_FIFO thread and a SCHED_OTHER thread.
+- The allocation detector tests must stay green.
+
+## NeuralAmpModeler-rs
+
+- The engine is NeuralAmpModeler-rs, pinned to an exact version in `Cargo.toml`. Never patch, vendor or fork it. Upgrades are separate, deliberate commits.
+- Never call `set_effective_layers` and never skip LSTM layers.
+- Do not change the model resampler carry logic without a test that proves the change.
+
+## Tests and audio references
+
+- Never regenerate golden files and never loosen the 1e-6 tolerance without explicit approval. If a golden fails, stop and report.
+- A regression test must fail when the bug it guards is reintroduced. Show that failure in your report.
+- Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, the full test suite and the goldens before every commit.
+
+## Text and documentation
+
+- User-facing text and documentation are written in English.
+- Never translate or rewrite text with automated replacements (sed, regular expressions, scripts). Rewrite by hand and review every string.
+- Report what you actually did, including what you did not do. A check that can pass without the work being done proves nothing.
+
+## Performance
+
+- Only report measurements taken on an idle machine. Compare every change with a fixed baseline. The worst-case block time (maximum, p99.9, xruns) matters more than the average.
+
+## Repository and releases
+
+- One agent writes to the repository at a time.
+- Never push, publish a tag or create a release. Never commit secrets, personal paths or host names.
+- Keep commits atomic and commit messages factual.
+- Settings and preset files written by earlier versions must keep loading: never change a serialized key.
+
+## Scope
+
+- No new features in a fix release. When in doubt, stop and ask.

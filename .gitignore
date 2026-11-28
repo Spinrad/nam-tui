@@ -1,4 +1,6 @@
 /target
+/.cargo-home
+/.rustup-home
 /scratch
 typescript*
 *.log

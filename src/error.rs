@@ -55,19 +55,19 @@ impl AppError {
 impl fmt::Display for AppError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Usage(message) => write!(f, "Option invalide : {message}"),
-            Self::Config(message) => write!(f, "Configuration invalide : {message}"),
-            Self::Diagnostic(message) => write!(f, "Diagnostic : {message}"),
+            Self::Usage(message) => write!(f, "Invalid option: {message}"),
+            Self::Config(message) => write!(f, "Invalid configuration: {message}"),
+            Self::Diagnostic(message) => write!(f, "Diagnostic: {message}"),
             Self::Alsa {
                 operation,
                 code,
                 message,
             } => write!(
                 f,
-                "Erreur ALSA pendant « {operation} » : {message} (code {code})"
+                "ALSA error during \"{operation}\": {message} (code {code})"
             ),
-            Self::Audio(message) => write!(f, "Moteur audio : {message}"),
-            Self::Io { context, source } => write!(f, "Erreur d'E/S ({context}) : {source}"),
+            Self::Audio(message) => write!(f, "Audio engine: {message}"),
+            Self::Io { context, source } => write!(f, "I/O error ({context}): {source}"),
         }
     }
 }
@@ -90,22 +90,22 @@ mod tests {
 
     #[test]
     fn display_covers_every_variant() {
-        assert_eq!(AppError::usage("x").to_string(), "Option invalide : x");
+        assert_eq!(AppError::usage("x").to_string(), "Invalid option: x");
         assert_eq!(
             AppError::config("x").to_string(),
-            "Configuration invalide : x"
+            "Invalid configuration: x"
         );
-        assert_eq!(AppError::diagnostic("x").to_string(), "Diagnostic : x");
+        assert_eq!(AppError::diagnostic("x").to_string(), "Diagnostic: x");
         assert_eq!(
             AppError::Audio("x".to_string()).to_string(),
-            "Moteur audio : x"
+            "Audio engine: x"
         );
         assert_eq!(
-            AppError::alsa("ouvrir", -5, "refus").to_string(),
-            "Erreur ALSA pendant « ouvrir » : refus (code -5)"
+            AppError::alsa("open", -5, "refused").to_string(),
+            "ALSA error during \"open\": refused (code -5)"
         );
-        let io = AppError::io("lire", io::Error::other("boom"));
-        assert!(io.to_string().contains("lire"));
+        let io = AppError::io("read", io::Error::other("boom"));
+        assert!(io.to_string().contains("read"));
         assert!(io.source().is_some());
         assert!(AppError::usage("x").source().is_none());
     }

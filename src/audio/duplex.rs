@@ -41,14 +41,14 @@ impl Duplex {
         let playback_config = playback.config();
         if capture_config.channels <= input_channel {
             return Err(AppError::Audio(format!(
-                "le canal d'entrée {input_channel} n'existe pas (capture négociée en {} canaux)",
+                "input channel {input_channel} does not exist (capture negotiated with {} channels)",
                 capture_config.channels
             )));
         }
         let block = capture_config.period.min(playback_config.period);
         if !(8..=MAX_BLOCK).contains(&block) {
             return Err(AppError::Audio(format!(
-                "taille de bloc négociée invalide : {block}"
+                "invalid negotiated block size: {block}"
             )));
         }
 
@@ -274,7 +274,10 @@ impl Duplex {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "error recovery borrows duplex and buffers independently; grouping them would conflict with the caller's live borrows"
+)]
 pub fn handle_stream_error(
     engine: &EngineShared,
     duplex: &mut Duplex,
@@ -286,7 +289,7 @@ pub fn handle_stream_error(
     rt_status: &RtStatusFlags,
 ) -> Result<bool> {
     if error.is_disconnected() {
-        return Err(AppError::Audio("périphérique audio déconnecté".to_string()));
+        return Err(AppError::Audio("audio device disconnected".to_string()));
     }
     if error.is_xrun() {
         if capture {
@@ -335,7 +338,7 @@ fn read_exact_wait(
     while done < frames {
         let offset = done as usize * frame_bytes;
         match stream.readi(&mut buffer[offset..], frames - done) {
-            Ok(0) => return Err(PcmError::new("lecture PCM vide", -libc::EIO)),
+            Ok(0) => return Err(PcmError::new("empty PCM read", -libc::EIO)),
             Ok(read) => done += read.min(frames - done),
             Err(error) if error.is_again() => {
                 if Instant::now() >= deadline {
@@ -361,7 +364,7 @@ fn write_exact_wait(
     while done < frames {
         let offset = done as usize * frame_bytes;
         match stream.writei(&buffer[offset..], frames - done) {
-            Ok(0) => return Err(PcmError::new("écriture PCM vide", -libc::EIO)),
+            Ok(0) => return Err(PcmError::new("empty PCM write", -libc::EIO)),
             Ok(written) => done += written.min(frames - done),
             Err(error) if error.is_again() => {
                 if Instant::now() >= deadline {

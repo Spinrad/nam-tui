@@ -1,4 +1,4 @@
-//! Page « Audio » : périphérique, période, tampon, canal et temps réel.
+//! Audio page: device, period, buffer, channel and real-time settings.
 
 use std::sync::atomic::Ordering;
 
@@ -13,25 +13,25 @@ use super::PageData;
 pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
     vec![
         control_item(
-            "Périphérique",
+            "Device",
             shorten(&app.device, 24),
             Style::new().add_modifier(Modifier::BOLD),
             None,
         ),
         control_item(
-            "Période",
+            "Period",
             format!("{} frames", app.period),
             Style::new().add_modifier(Modifier::BOLD),
             None,
         ),
         control_item(
-            "Périodes",
+            "Periods",
             format!("{}", app.periods),
             Style::new().add_modifier(Modifier::BOLD),
             None,
         ),
         control_item(
-            "Tampon",
+            "Buffer",
             format!("{} frames", app.buffer),
             Style::new().add_modifier(Modifier::BOLD),
             None,
@@ -43,13 +43,13 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
             None,
         ),
         control_item(
-            "Priorité RT",
+            "RT priority",
             format!("{}", app.rt_priority),
             Style::new().add_modifier(Modifier::BOLD),
             None,
         ),
         control_item(
-            "Temps réel",
+            "Real-time",
             if app.no_rt { "OFF" } else { "ON" }.to_string(),
             Style::new()
                 .fg(if app.no_rt {
@@ -78,7 +78,7 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
 pub(crate) fn info(app: &App, data: &PageData) -> Vec<Line<'static>> {
     vec![
         Line::from(format!(
-            "Cible : {}  P{}  {} périodes  B{}{}",
+            "Target: {}  P{}  {} periods  B{}{}",
             shorten(&app.device, 18),
             app.period,
             app.periods,
@@ -86,16 +86,16 @@ pub(crate) fn info(app: &App, data: &PageData) -> Vec<Line<'static>> {
             data.audio_dirty
         )),
         Line::from(format!(
-            "Effectif : P{}  B{}  ({} p.)  canal {}",
+            "Effective: P{}  B{}  ({} p.)  channel {}",
             app.engine.telemetry.period_frames.load(Ordering::Relaxed),
             app.engine.telemetry.buffer_frames.load(Ordering::Relaxed),
             app.engine.telemetry.periods.load(Ordering::Relaxed),
             app.engine.telemetry.input_channel.load(Ordering::Relaxed)
         )),
         Line::from(format!(
-            "Hardening : {}  •  CPU {} / TID {}  •  err sched {} aff {}",
+            "Hardening: {}  •  CPU {} / TID {}  •  err sched {} aff {}",
             if app.rt_hardening {
-                "THP/PM QoS/affinité"
+                "THP/PM QoS/affinity"
             } else {
                 "off"
             },
@@ -105,15 +105,15 @@ pub(crate) fn info(app: &App, data: &PageData) -> Vec<Line<'static>> {
             data.rt_affinity_err
         )),
         Line::from(format!(
-            "Sélection RT : isolé {}  •  housekeeping {}  •  raison {}",
+            "RT selection: isolated {}  •  housekeeping {}  •  reason {}",
             if app.engine.telemetry.rt_isolated.load(Ordering::Relaxed) {
-                "oui"
+                "yes"
             } else {
-                "non"
+                "no"
             },
             app.engine.telemetry.rt_housekeeping.read(),
             shorten(&app.engine.telemetry.rt_reason.read(), 42)
         )),
-        Line::from("Périphérique : Entrée ouvre les PCM hw: duplex."),
+        Line::from("Device: Enter opens the duplex hw: PCMs."),
     ]
 }

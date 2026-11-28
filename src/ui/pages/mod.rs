@@ -65,7 +65,7 @@ impl PageData {
         };
         let cost_block = if cost > 0.0 {
             format!(
-                "{:.0} ns/éch. (~{:.0} µs/bloc à {}×)",
+                "{:.0} ns/sample (~{:.0} µs/block at {}x)",
                 cost,
                 cost * block_frames as f32 * os_factor as f32 * rate_factor / 1000.0,
                 os_factor
@@ -78,11 +78,7 @@ impl PageData {
             .telemetry
             .quality_supported
             .load(Ordering::Relaxed);
-        let audio_dirty = if app.audio_dirty {
-            "  [a appliquer]"
-        } else {
-            ""
-        };
+        let audio_dirty = if app.audio_dirty { "  [press a]" } else { "" };
         Self {
             cost_block,
             model_rate,

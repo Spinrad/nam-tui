@@ -50,7 +50,7 @@ run_one() {
             printf 'bench: %s\nperf:  %s\n' "$json" "$perf"
             return
         fi
-        printf 'perf indisponible ou refusé, bench sans perf pour %s\n' "$name" >&2
+        printf 'perf unavailable or refused; running benchmark without perf for %s\n' "$name" >&2
     fi
     ./target/release/nam-tui "${args[@]}"
     printf 'bench: %s\n' "$json"

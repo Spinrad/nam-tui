@@ -92,43 +92,39 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         if !self.device.starts_with("hw:") || self.device.len() <= 3 {
             return Err(AppError::config(
-                "le périphérique doit être un PCM matériel de la forme hw:CARTE,DEV \
-                 (les plugins default/plughw/dmix ne sont pas acceptés)",
+                "the device must be an ALSA hardware PCM of the form hw:CARD,DEV \
+                 (default/plughw/dmix plugins are not accepted)",
             ));
         }
         if self.period < 8 {
-            return Err(AppError::config(
-                "la période doit être au moins de 8 frames",
-            ));
+            return Err(AppError::config("the period must be at least 8 frames"));
         }
         if self.period > MAX_BLOCK_LENGTH {
             return Err(AppError::config(format!(
-                "la période dépasse la taille de bloc maximale ({MAX_BLOCK_LENGTH} frames)"
+                "the period exceeds the maximum block size ({MAX_BLOCK_LENGTH} frames)"
             )));
         }
         if self.buffer < self.period.saturating_mul(2) {
             return Err(AppError::config(
-                "le tampon doit contenir au moins deux périodes",
+                "the buffer must contain at least two periods",
             ));
         }
         if self.buffer > self.period.saturating_mul(8) {
-            return Err(AppError::config(
-                "le tampon ne peut pas dépasser huit périodes",
-            ));
+            return Err(AppError::config("the buffer must not exceed eight periods"));
         }
         if self.rate != DEFAULT_RATE {
             return Err(AppError::config(
-                "seul le taux 48000 Hz est pris en charge en v0 (aucun rééchantillonnage)",
+                "the host rate is fixed at 48000 Hz; models at other rates are resampled",
             ));
         }
         if self.input_channel > 31 {
             return Err(AppError::config(
-                "le canal d'entrée doit être compris entre 0 et 31",
+                "the input channel must be between 0 and 31",
             ));
         }
         if !(1..=99).contains(&self.rt_priority) {
             return Err(AppError::config(
-                "la priorité temps réel doit être comprise entre 1 et 99",
+                "the real-time priority must be between 1 and 99",
             ));
         }
         if let Some(path) = &self.model {
@@ -170,11 +166,9 @@ where
 
     while index < args.len() {
         let raw = &args[index];
-        let text = raw.to_str().ok_or_else(|| {
-            AppError::usage(
-                "les noms d'options doivent être en UTF-8 (les chemins peuvent être bruts)",
-            )
-        })?;
+        let text = raw
+            .to_str()
+            .ok_or_else(|| AppError::usage("option names must be UTF-8 (paths may be raw)"))?;
 
         if text == "-h" || text == "--help" {
             return Ok(ParseOutcome::Help);
@@ -191,14 +185,14 @@ where
         let mut take_value = |what: &str| -> Result<OsString> {
             if let Some(value) = inline_value.clone() {
                 if value.is_empty() {
-                    return Err(AppError::usage(format!("valeur vide pour {what}")));
+                    return Err(AppError::usage(format!("empty value for {what}")));
                 }
                 return Ok(value);
             }
             index += 1;
             args.get(index)
                 .cloned()
-                .ok_or_else(|| AppError::usage(format!("valeur manquante pour {what}")))
+                .ok_or_else(|| AppError::usage(format!("missing value for {what}")))
         };
 
         match name {
@@ -206,7 +200,7 @@ where
                 let value = take_value("--device")?;
                 config.device = value
                     .to_str()
-                    .ok_or_else(|| AppError::usage("le nom du périphérique doit être en UTF-8"))?
+                    .ok_or_else(|| AppError::usage("the device name must be UTF-8"))?
                     .to_string();
             }
             "--period" => {
@@ -236,7 +230,7 @@ where
                     .to_str()
                     .and_then(|v| v.parse::<i32>().ok())
                     .ok_or_else(|| {
-                        AppError::usage("--rt-priority attend un entier entre 1 et 99")
+                        AppError::usage("--rt-priority expects an integer between 1 and 99")
                     })?;
                 config.rt_priority = parsed;
             }
@@ -281,7 +275,7 @@ where
             "-h" | "--help" | "-V" | "--version" => unreachable!("handled above"),
             other => {
                 return Err(AppError::usage(format!(
-                    "option inconnue « {other} » (voir --help)"
+                    "unknown option \"{other}\" (see --help)"
                 )));
             }
         }
@@ -290,16 +284,12 @@ where
     }
 
     match (buffer_override, periods_override) {
-        (Some(_), Some(_)) => {
-            return Err(AppError::usage(
-                "utilisez --buffer ou --periods, pas les deux",
-            ))
-        }
+        (Some(_), Some(_)) => return Err(AppError::usage("use --buffer or --periods, not both")),
         (Some(buffer), None) => config.buffer = buffer,
         (None, Some(periods)) => {
             if !(2..=8).contains(&periods) {
                 return Err(AppError::config(
-                    "le nombre de périodes doit être compris entre 2 et 8",
+                    "the number of periods must be between 2 and 8",
                 ));
             }
             config.buffer = config.period.saturating_mul(periods);
@@ -320,45 +310,52 @@ fn parse_u32(value: &OsString, option: &str) -> Result<u32> {
     value
         .to_str()
         .and_then(|v| v.parse::<u32>().ok())
-        .ok_or_else(|| AppError::usage(format!("{option} attend un entier positif")))
+        .ok_or_else(|| AppError::usage(format!("{option} expects a positive integer")))
 }
 
 pub fn help_text() -> String {
     format!(
         "\
-nam-tui {version} — processeur guitare NAM minimal (ALSA + NeuralAmpModeler-rs)
+nam-tui {version} — minimal TUI for nam-rs, straight to ALSA
 
-UTILISATION :
-  nam-tui --device hw:1,0 [OPTIONS]
+USAGE: nam-tui [--device <PCM>] [OPTIONS]
 
-OPTIONS :
-  --device hw:CARTE,DEV  Périphérique ALSA matériel (défaut : {device})
-  --period N             Période en frames (défaut : {period}, max {max_block})
-  --buffer N             Tampon en frames (défaut : {buffer}, 2-8 périodes)
-  --periods N            Raccourci : tampon = période x N (2-8)
-  --rate N               Taux d'échantillonnage (v0 : 48000 uniquement)
-  --model CHEMIN         Modèle initial (défaut : premier modèle trouvé)
-  --models-dir DIR       Répertoire de modèles (option répétable)
-  --ir-dir DIR           Répertoire d'IR .wav (option répétable)
-  --input-channel N      Canal d'entrée capturé (défaut : 0)
-  --list-devices         Liste les cartes et PCM hw: disponibles
-  --check                Diagnostic de lancement (sans démarrer l'UI)
-  --no-rt                N'essaie pas SCHED_FIFO
-  --rt-hardening         Active THP/PM QoS/affinité via nam-rs
-  --rt-priority N        Priorité SCHED_FIFO (1-99, défaut : {priority})
-  --metrics              Active les timers par étage
-  --metrics-json CHEMIN  Active les timers et écrit un snapshot JSON
-  --bench                Benchmark hors ALSA (signal déterministe)
-  --bench-json CHEMIN    Écrit le résultat du bench en JSON
-  --bench-cpu N          Épingle le thread de bench sur le CPU N
-  -h, --help             Affiche cette aide
-  -V, --version          Affiche la version
+OPTIONS:
+  --device <PCM>      ALSA hardware PCM, e.g. hw:CARD=U192k,DEV=0 or
+                      hw:1,0 (default: hw:0,0; see --list-devices)
+  --period N          Period in frames (default: {period}, max {max_block})
+  --buffer N          Buffer in frames (default: {buffer}, 2-8 periods)
+  --periods N         Shortcut: buffer = period x N (2-8)
+  --rate N            Sample rate; only 48000 is supported
+                      (models at other rates are resampled)
+  --model PATH        Initial model (default: first model found)
+  --models-dir DIR    Model directory (repeatable)
+  --ir-dir DIR        Cabinet IR directory (repeatable)
+  --input-channel N   Captured input channel (default: 0)
+  --list-devices      List ALSA cards and hw: PCMs
+  --check             Startup check (does not start the UI)
+  --no-rt             Run without real-time scheduling (SCHED_FIFO)
+  --rt-hardening      Real-time hardening through nam-rs: audio core
+                      selection and pinning, PM QoS, transparent huge pages off
+  --rt-priority N     SCHED_FIFO priority (1-99, default: {priority})
+  --metrics           Enable per-stage timers
+  --metrics-json PATH Enable timers and write a JSON snapshot
+  --bench             Offline benchmark, no audio device needed
+  --bench-json PATH   Write the benchmark result as JSON
+  --bench-cpu N       Pin the benchmark thread to CPU N
+  -h, --help          Show this help
+  -V, --version       Show the version
 
-Le répertoire par défaut des modèles est ~/.local/share/nam/models.
-Aucun serveur de son (JACK, PipeWire, PulseAudio) n'est utilisé.
+Default models: ~/.local/share/nam/models
+Default IRs: ~/.local/share/nam/irs
+Settings: $XDG_CONFIG_HOME/nam-tui/settings.json
+          (or ~/.config/nam-tui/settings.json)
+Presets: $XDG_CONFIG_HOME/nam-tui/presets
+         (or ~/.config/nam-tui/presets)
+nam-tui talks to ALSA directly; no sound server
+(JACK, PipeWire, PulseAudio) is involved.
 ",
         version = crate::version::display(),
-        device = DEFAULT_DEVICE,
         period = DEFAULT_PERIOD,
         buffer = DEFAULT_BUFFER,
         max_block = MAX_BLOCK_LENGTH,
@@ -481,9 +478,9 @@ mod tests {
         let config = parse(&["--period", "256"]).expect("period");
         assert_eq!(config.buffer, 512);
         let error = parse(&["--buffer", "512", "--periods", "2"]).expect_err("conflict");
-        assert!(error.to_string().contains("pas les deux"));
+        assert!(error.to_string().contains("buffer"));
         let error = parse(&["--period", "256", "--buffer", "256"]).expect_err("too small");
-        assert!(error.to_string().contains("deux périodes"));
+        assert!(error.to_string().contains("two periods"));
     }
 
     #[test]

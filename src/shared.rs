@@ -1,7 +1,7 @@
 //! Process-wide shared state between the UI, audio thread and model loader.
 //!
 //! Everything the audio thread touches is lock-free.  Mutexes are confined to
-//! non-real-time paths (UI, startup, loader logging, fatal error reporting).
+//! not-real-time paths (UI, startup, loader logging, fatal error reporting).
 
 use std::collections::VecDeque;
 use std::path::PathBuf;

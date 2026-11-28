@@ -108,13 +108,13 @@ impl Settings {
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("lecture de {} : {error}", path.display())),
+            Err(error) => return Err(format!("reading {}: {error}", path.display())),
         };
         let settings: Self = serde_json::from_slice(&bytes)
-            .map_err(|error| format!("{} corrompu : {error}", path.display()))?;
+            .map_err(|error| format!("{} is corrupted: {error}", path.display()))?;
         if settings.version > SETTINGS_VERSION {
             return Err(format!(
-                "{} utilise la version {} (supportée : {})",
+                "{} uses version {} (supported: {})",
                 path.display(),
                 settings.version,
                 SETTINGS_VERSION
@@ -160,22 +160,21 @@ impl Settings {
     fn preset_path(name: &str) -> Result<PathBuf, String> {
         let name = name.trim();
         if name.is_empty() || name.len() > 64 {
-            return Err("nom de preset vide ou trop long (64 caractères max)".to_string());
+            return Err("preset name is empty or too long (64 characters max)".to_string());
         }
         if !name
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
         {
-            return Err("nom de preset : lettres, chiffres, espace, '-', '_' et '.'".to_string());
+            return Err("preset name: letters, digits, space, '-', '_' and '.'".to_string());
         }
-        let dir =
-            Self::presets_dir().ok_or_else(|| "répertoire de presets introuvable".to_string())?;
+        let dir = Self::presets_dir().ok_or_else(|| "preset directory not found".to_string())?;
         Ok(dir.join(format!("{name}.json")))
     }
 
     pub fn save(&self) -> Result<(), String> {
         let Some(path) = Self::path() else {
-            return Err("répertoire de configuration introuvable".to_string());
+            return Err("configuration directory not found".to_string());
         };
         self.save_to(&path)
     }
@@ -183,16 +182,16 @@ impl Settings {
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
         let parent = path
             .parent()
-            .ok_or_else(|| format!("chemin invalide : {}", path.display()))?;
+            .ok_or_else(|| format!("invalid path: {}", path.display()))?;
         std::fs::create_dir_all(parent)
-            .map_err(|error| format!("création de {} : {error}", parent.display()))?;
+            .map_err(|error| format!("creating {}: {error}", parent.display()))?;
         let bytes = serde_json::to_vec_pretty(self)
-            .map_err(|error| format!("sérialisation des réglages : {error}"))?;
+            .map_err(|error| format!("serializing settings: {error}"))?;
         let temp = path.with_extension("json.tmp");
         std::fs::write(&temp, bytes)
-            .map_err(|error| format!("écriture de {} : {error}", temp.display()))?;
+            .map_err(|error| format!("writing {}: {error}", temp.display()))?;
         std::fs::rename(&temp, path)
-            .map_err(|error| format!("renommage de {} : {error}", temp.display()))?;
+            .map_err(|error| format!("renaming {}: {error}", temp.display()))?;
         Ok(())
     }
 

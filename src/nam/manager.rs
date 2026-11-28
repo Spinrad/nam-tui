@@ -285,7 +285,7 @@ impl<'a> ModelManager<'a> {
                 engine
                     .telemetry
                     .model_message
-                    .write("échec : chemin de modèle trop long".as_bytes());
+                    .write("failed: model path too long".as_bytes());
             }
             None => {
                 engine.telemetry.set_model_state(ModelState::None);
@@ -305,7 +305,7 @@ impl<'a> ModelManager<'a> {
                 engine
                     .telemetry
                     .model_message
-                    .write("aucun modèle chargé (touche m)".as_bytes());
+                    .write("no model loaded (press m)".as_bytes());
             }
         }
         manager
@@ -387,7 +387,7 @@ impl<'a> ModelManager<'a> {
         engine
             .telemetry
             .notice
-            .write("thread de chargement arrêté : modèles indisponibles".as_bytes());
+            .write("loader thread stopped: models unavailable".as_bytes());
         if self.load_in_progress {
             self.load_in_progress = false;
             engine
@@ -400,7 +400,7 @@ impl<'a> ModelManager<'a> {
             engine
                 .telemetry
                 .model_message
-                .write("échec : thread de chargement arrêté".as_bytes());
+                .write("failed: loader thread stopped".as_bytes());
             engine
                 .telemetry
                 .model_failures
@@ -527,7 +527,7 @@ impl<'a> ModelManager<'a> {
                 engine
                     .telemetry
                     .model_message
-                    .write("qualité non disponible pour ce modèle".as_bytes());
+                    .write("quality is not adjustable for this model".as_bytes());
             }
             self.quality_change_at = None;
             return;
@@ -555,7 +555,7 @@ impl<'a> ModelManager<'a> {
             engine
                 .telemetry
                 .model_message
-                .write("qualité impossible : thread de chargement arrêté".as_bytes());
+                .write("quality change failed: loader thread stopped".as_bytes());
             return;
         }
         if !self.request(engine, path, effective, LoadKind::Quality) {
@@ -597,7 +597,7 @@ impl<'a> ModelManager<'a> {
             engine
                 .telemetry
                 .model_message
-                .write("échec : thread de chargement arrêté".as_bytes());
+                .write("failed: loader thread stopped".as_bytes());
             engine
                 .telemetry
                 .model_failures
@@ -608,7 +608,7 @@ impl<'a> ModelManager<'a> {
             engine
                 .telemetry
                 .model_message
-                .write("un chargement est déjà en cours".as_bytes());
+                .write("a load is already in progress".as_bytes());
             return false;
         }
         let request = LoadRequest {
@@ -620,7 +620,7 @@ impl<'a> ModelManager<'a> {
             engine
                 .telemetry
                 .model_message
-                .write("échec : file de chargement pleine".as_bytes());
+                .write("failed: load queue full".as_bytes());
             if self.slot.current.is_none() {
                 engine.telemetry.set_model_state(ModelState::Failed);
             }
@@ -636,8 +636,8 @@ impl<'a> ModelManager<'a> {
         engine.telemetry.model_path.write(path.as_bytes());
         engine.telemetry.set_model_state(ModelState::Loading);
         engine.telemetry.model_message.write(match kind {
-            LoadKind::User => "chargement en cours…".as_bytes(),
-            LoadKind::Quality => "application de la qualité…".as_bytes(),
+            LoadKind::User => "loading in progress…".as_bytes(),
+            LoadKind::Quality => "applying quality…".as_bytes(),
         });
         engine.telemetry.model_loads.fetch_add(1, Ordering::Relaxed);
         true
@@ -690,6 +690,8 @@ struct ModelSlot<'a, const N: usize> {
     current: Option<Box<LoadedNam>>,
     fading: Option<Box<LoadedNam>>,
     fade_remaining: usize,
+    parking: [Option<Box<LoadedNam>>; 2],
+    leaks: u64,
     retired: &'a mut Producer<Box<LoadedNam>, N>,
 }
 
@@ -699,11 +701,14 @@ impl<'a, const N: usize> ModelSlot<'a, N> {
             current: None,
             fading: None,
             fade_remaining: 0,
+            parking: std::array::from_fn(|_| None),
+            leaks: 0,
             retired,
         }
     }
 
     fn install(&mut self, new: Box<LoadedNam>) -> bool {
+        self.drain_parking();
         if let Some(old) = self.current.take() {
             if let Some(previous_fade) = self.fading.replace(old) {
                 self.retire(previous_fade);
@@ -724,6 +729,7 @@ impl<'a, const N: usize> ModelSlot<'a, N> {
     }
 
     fn advance_fade(&mut self, frames: usize) {
+        self.drain_parking();
         if self.fading.is_none() {
             return;
         }
@@ -737,16 +743,32 @@ impl<'a, const N: usize> ModelSlot<'a, N> {
         }
     }
 
+    fn drain_parking(&mut self) {
+        for slot in &mut self.parking {
+            let Some(model) = slot.take() else { continue };
+            if let Err(model) = self.retired.push(model) {
+                *slot = Some(model);
+                break;
+            }
+        }
+    }
+
     fn retire(&mut self, model: Box<LoadedNam>) {
         if let Err(model) = self.retired.push(model) {
-            // Never deallocate a model on the audio thread.
-            std::mem::forget(model);
+            if let Some(slot) = self.parking.iter_mut().find(|slot| slot.is_none()) {
+                *slot = Some(model);
+            } else {
+                // Last resort: never deallocate a model on the audio thread.
+                self.leaks = self.leaks.saturating_add(1);
+                std::mem::forget(model);
+            }
         }
     }
 }
 
 impl<const N: usize> Drop for ModelSlot<'_, N> {
     fn drop(&mut self) {
+        self.drain_parking();
         for model in [self.current.take(), self.fading.take()]
             .into_iter()
             .flatten()
@@ -756,6 +778,12 @@ impl<const N: usize> Drop for ModelSlot<'_, N> {
                 std::mem::forget(model);
             }
         }
+    }
+}
+
+impl ModelManager<'_> {
+    pub(crate) fn parking_leaks(&self) -> u64 {
+        self.slot.leaks
     }
 }
 
@@ -795,6 +823,20 @@ mod tests {
             cost_ns_per_sample: 0.0,
             details: String::new(),
         })
+    }
+
+    #[test]
+    fn saturating_retired_queue_parks_then_counts_leaks() {
+        let (mut retired_tx, retired_rx) = SpscQueue::<Box<LoadedNam>, 2>::new().split();
+        assert!(retired_tx.push(synthetic_model("/tmp/fill.nam")).is_ok());
+        let mut slot = ModelSlot::new(&mut retired_tx);
+        for index in 0..6 {
+            assert!(slot.install(synthetic_model(&format!("/tmp/m{index}.nam"))));
+        }
+        slot.advance_fade(MODEL_FADE_FRAMES);
+        slot.advance_fade(MODEL_FADE_FRAMES);
+        assert!(slot.leaks > 0, "full queue and parking must count a leak");
+        assert_eq!(retired_rx.len(), 1);
     }
 
     #[test]

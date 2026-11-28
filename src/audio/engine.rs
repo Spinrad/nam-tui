@@ -74,7 +74,7 @@ pub fn run_engine(
         Ok(loader) => loader,
         Err(error) => {
             engine.telemetry.set_engine_state(EngineState::Error);
-            engine.set_fatal(format!("création du thread de chargement : {error}"));
+            engine.set_fatal(format!("creating the loader thread: {error}"));
             return;
         }
     };
@@ -118,7 +118,7 @@ pub fn run_engine(
                 if should_rollback(failure.setup, fallback.is_some(), fallback_attempted) =>
             {
                 fallback_attempted = true;
-                let restore = fallback.take().expect("fallback checked");
+                let restore = fallback.take().expect("fallback was checked");
                 config = restore_after_refusal(&engine, restore, &failure.error);
             }
             Err(failure) => {
@@ -138,7 +138,7 @@ pub fn run_engine(
     engine
         .telemetry
         .notice
-        .write("moteur audio arrêté".as_bytes());
+        .write("audio engine stopped".as_bytes());
 }
 
 fn run_inner(
@@ -185,7 +185,7 @@ fn run_inner(
         .store(config.input_channel, Ordering::Relaxed);
 
     engine.log(format!(
-        "Capture {} : {} Hz, {} canaux, {}, période {}, tampon {} ({} périodes)",
+        "Capture {}: {} Hz, {} channels, {}, period {}, buffer {} ({} periods)",
         duplex.capture_name(),
         capture_config.rate,
         capture_config.channels,
@@ -195,7 +195,7 @@ fn run_inner(
         capture_config.periods,
     ));
     engine.log(format!(
-        "Lecture {} : {} Hz, {} canaux, {}, période {}, tampon {} ({} périodes)",
+        "Playback {}: {} Hz, {} channels, {}, period {}, buffer {} ({} periods)",
         duplex.playback_name(),
         playback_config.rate,
         playback_config.channels,
@@ -205,18 +205,18 @@ fn run_inner(
         playback_config.periods,
     ));
     engine.log(format!(
-        "Bloc de traitement effectif : {} frames",
+        "Effective processing block: {} frames",
         duplex.block()
     ));
     if capture_config.period != config.period || playback_config.period != config.period {
         engine.log(format!(
-            "Période demandée {} : la configuration matérielle a été ajustée.",
+            "Requested period {}: the hardware adjusted the configuration.",
             config.period
         ));
     }
     if capture_config.channels > 1 {
         engine.log(format!(
-            "Capture multicanal : canal {} sélectionné.",
+            "Multichannel capture: channel {} selected.",
             config.input_channel
         ));
     }
@@ -229,7 +229,7 @@ fn run_inner(
         .map_err(SessionFailure::setup)?;
     duplex.update_telemetry(&engine);
     if !duplex.is_linked() {
-        engine.log("Liaison capture/lecture non disponible : démarrage séparé.".to_string());
+        engine.log("Capture/playback link unavailable: streams start separately.".to_string());
     }
 
     let mut report = rt::configure(
@@ -291,7 +291,7 @@ fn run_inner(
         engine
             .telemetry
             .notice
-            .write("SCHED_FIFO indisponible — latence et robustesse réduites".as_bytes());
+            .write("SCHED_FIFO unavailable: higher risk of xruns".as_bytes());
     }
 
     let loop_result = run_loop(
@@ -319,9 +319,9 @@ fn restore_after_refusal(
     engine
         .telemetry
         .notice
-        .write("Configuration refusée : retour à la configuration audio précédente.".as_bytes());
+        .write("Configuration refused: back to the previous audio configuration.".as_bytes());
     engine.log(format!(
-        "Configuration refusée ({error}), retour à la session précédente."
+        "Configuration refused ({error}): back to the previous session."
     ));
     restore
 }
@@ -330,7 +330,10 @@ fn should_rollback(setup: bool, has_fallback: bool, attempted: bool) -> bool {
     setup && has_fallback && !attempted
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "session loop borrows duplex, buffers, models and cab separately; grouping them needs the engine.rs refactor tracked in the roadmap"
+)]
 fn run_loop(
     engine: &Arc<EngineShared>,
     config: &EngineConfig,
@@ -343,7 +346,7 @@ fn run_loop(
     cab_requests: &mut Consumer<CabCommand, 2>,
     rt_status: &RtStatusFlags,
 ) -> Result<SessionEnd> {
-    // SAFETY: only this thread's FP control register is changed.
+    // SAFETY: the audio thread owns its MXCSR; only DAZ/FTZ bits are changed.
     unsafe {
         neural_amp_modeler_rs::math::common::set_daz_ftz();
     }
@@ -359,9 +362,7 @@ fn run_loop(
         * playback_config.channels as usize
         * playback_config.format.bytes_per_sample();
     if capture_needed > buffers.capture_raw.len() || playback_needed > buffers.playback_raw.len() {
-        return Err(AppError::Audio(
-            "tampon de conversion insuffisant".to_string(),
-        ));
+        return Err(AppError::Audio("conversion buffer too small".to_string()));
     }
 
     let mut processor = BlockProcessor::new(engine, rate);
@@ -593,6 +594,26 @@ struct BlockProcessor {
     rate: u32,
 }
 
+#[cfg(target_arch = "x86_64")]
+#[allow(deprecated)]
+fn ensure_ftz_daz(engine: &EngineShared) {
+    // SAFETY: MXCSR is per-thread; only DAZ/FTZ control bits are touched and the value is written back.
+    unsafe {
+        let mut csr = core::arch::x86_64::_mm_getcsr();
+        if csr & 0x8040 != 0x8040 {
+            csr |= 0x8040;
+            core::arch::x86_64::_mm_setcsr(csr);
+            engine
+                .telemetry
+                .ftz_restores
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn ensure_ftz_daz(_engine: &EngineShared) {}
+
 impl BlockProcessor {
     fn new(engine: &EngineShared, rate: u32) -> Self {
         Self {
@@ -611,7 +632,10 @@ impl BlockProcessor {
     /// crossfade), the cabinet IR, bypass mixing, metering and playback
     /// conversion.  `input_start` carries the start of the input stage timer so
     /// the measured stage bounds are unchanged by the extraction.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "hot path: the buffers are borrowed separately; grouping them needs a refactor of engine.rs, tracked in the roadmap"
+    )]
     fn process(
         &mut self,
         engine: &EngineShared,
@@ -626,6 +650,11 @@ impl BlockProcessor {
         rt_status: &RtStatusFlags,
         input_start: Option<Instant>,
     ) {
+        ensure_ftz_daz(engine);
+        engine.telemetry.retired_leaks.store(
+            models.parking_leaks() + cab.parking_leaks(),
+            Ordering::Relaxed,
+        );
         let stage_metrics = input_start.is_some();
         let playback_needed = block as usize
             * playback_config.channels as usize
@@ -642,17 +671,14 @@ impl BlockProcessor {
             dry_delay.set_delay(0);
             dry_delay.reset();
         }
-        let input_db = self
-            .input_smoother
-            .process_block(engine.controls.input_db(), block);
-        let output_db = self
-            .output_smoother
-            .process_block(engine.controls.output_db(), block);
+        let input_target = engine.controls.input_db();
+        let output_target = engine.controls.output_db();
         let input_adjust = models.current().map_or(1.0, |model| model.input_mult_adj);
-        let input_user_gain = db_to_linear(input_db);
-        let input_gain = input_user_gain * input_adjust;
-        let output_gain = db_to_linear(output_db);
+        let input_user_gain = db_to_linear(input_target);
         let fade_state = models.fade_state();
+        let has_model = models.current().is_some() || fade_state.is_some();
+        let input_settled = self.input_smoother.is_settled(input_target);
+        let output_settled = self.output_smoother.is_settled(output_target);
         self.gate.process(
             &mut buffers.input[..block as usize],
             block,
@@ -668,17 +694,24 @@ impl BlockProcessor {
 
         let mut input_peak = 0.0f32;
         let mut input_clips = 0u32;
-        for (target, source) in buffers.model_input[..block as usize]
-            .iter_mut()
-            .zip(&buffers.input[..block as usize])
-        {
-            let value = *source * input_gain;
-            *target = value;
-            let magnitude = value.abs();
-            if magnitude.is_finite() {
-                input_peak = input_peak.max(magnitude);
-                if magnitude > 1.0 {
-                    input_clips += 1;
+        if has_model {
+            let input_gain = db_to_linear(input_target) * input_adjust;
+            for (target, source) in buffers.model_input[..block as usize]
+                .iter_mut()
+                .zip(&buffers.input[..block as usize])
+            {
+                let value = if input_settled {
+                    *source * input_gain
+                } else {
+                    *source * db_to_linear(self.input_smoother.next(input_target)) * input_adjust
+                };
+                *target = value;
+                let magnitude = value.abs();
+                if magnitude.is_finite() {
+                    input_peak = input_peak.max(magnitude);
+                    if magnitude > 1.0 {
+                        input_clips += 1;
+                    }
                 }
             }
         }
@@ -692,7 +725,6 @@ impl BlockProcessor {
             );
         }
 
-        let has_model = models.current().is_some() || fade_state.is_some();
         let oversample_latency = models.oversample_latency(self.oversample_factor);
         let uses_resampler = models.uses_resampler();
         let (published_factor, published_latency) =
@@ -782,13 +814,30 @@ impl BlockProcessor {
                 }
             }
 
+            let output_gain = db_to_linear(output_target);
             for sample in &mut buffers.model_output[..len] {
-                *sample *= output_gain;
+                *sample *= if output_settled {
+                    output_gain
+                } else {
+                    db_to_linear(self.output_smoother.next(output_target))
+                };
             }
             &mut buffers.model_output[..len]
         } else {
+            let input_gain = db_to_linear(input_target) * input_adjust;
+            let output_gain = db_to_linear(output_target);
             for (target, source) in buffers.output[..len].iter_mut().zip(&buffers.input[..len]) {
-                *target = *source * input_gain * output_gain;
+                let in_gain = if input_settled {
+                    input_gain
+                } else {
+                    db_to_linear(self.input_smoother.next(input_target)) * input_adjust
+                };
+                let out_gain = if output_settled {
+                    output_gain
+                } else {
+                    db_to_linear(self.output_smoother.next(output_target))
+                };
+                *target = *source * in_gain * out_gain;
             }
             &mut buffers.output[..len]
         };
@@ -841,7 +890,10 @@ impl BlockProcessor {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "resampler and oversampling scratch buffers are borrowed separately to avoid aliasing; grouping them needs an engine refactor"
+)]
 fn render_model(
     model: &mut LoadedNam,
     input: &[f32],
@@ -937,7 +989,7 @@ fn check_rt_status(engine: &EngineShared, rt_status: &RtStatusFlags) {
         engine
             .telemetry
             .notice
-            .write("Violation de contrat DSP détectée et contenue.".as_bytes());
+            .write("DSP contract violation detected and contained.".as_bytes());
     }
 }
 
@@ -1035,7 +1087,7 @@ mod tests {
         let returned = restore_after_refusal(
             &engine,
             restore,
-            &AppError::Audio("refus de test".to_string()),
+            &AppError::Audio("refus of test".to_string()),
         );
         assert!(engine.rollback.load(Ordering::Acquire));
         assert_eq!(returned.initial_model.as_deref(), Some(path.as_path()));

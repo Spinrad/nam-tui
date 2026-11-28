@@ -22,8 +22,12 @@ struct Inner<T, const N: usize> {
     tail: Padded<AtomicUsize>,
 }
 
-// SAFETY: access to a live slot is serialized by the unique producer and
-// consumer endpoints.  `head`/`tail` use acquire/release ordering.
+// SAFETY: `Inner` is shared only through the unique Producer and Consumer
+// endpoints. `T: Send` is required because a value written on the producer
+// thread is moved to and read on the consumer thread. The producer writes a slot before its Release store to `tail`;
+// the consumer reads `tail` with Acquire before reading that slot. `head` is
+// advanced with Release only after `assume_init_read`. The ring index arithmetic
+// keeps at most N-1 live slots, so the two sides never access the same slot.
 unsafe impl<T: Send, const N: usize> Sync for Inner<T, N> {}
 
 impl<T, const N: usize> Inner<T, N> {
@@ -49,8 +53,9 @@ impl<T, const N: usize> Drop for Inner<T, N> {
         while self.head.0.load(Ordering::Relaxed) != self.tail.0.load(Ordering::Relaxed) {
             let head = self.head.0.load(Ordering::Relaxed);
             let index = head & (N - 1);
-            // SAFETY: the producer is gone or this Inner is being dropped, so
-            // no other endpoint can reach the slot.
+            // SAFETY: both endpoints are gone when Inner is dropped; every
+            // remaining slot in [head, tail) is initialized, and each is
+            // dropped exactly once while head advances.
             unsafe {
                 (*self.slots[index].get()).assume_init_drop();
             }

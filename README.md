@@ -1,217 +1,295 @@
-# nam-tui 0.2.0 « El Finlandés »
+# nam-tui
 
-> ⚠️ **Experimental, amateur tinkering.**
-> nam-tui is a personal playground: vibe-coded like a pig, then audited, tested and
-> re-tested until it stopped crackling. Much of the code was written with AI assistants;
-> every change was then reviewed, covered by tests and tried on real hardware
-> (Behringer UMC202HD). Works on our machines. On yours, maybe. No warranty (see `LICENSE`).
->
-> Independent project, not affiliated with Neural Amp Modeler or TONE3000.
-> Built on [NeuralAmpModeler-rs](https://crates.io/crates/NeuralAmpModeler-rs).
+**Minimal TUI for nam-rs, straight to ALSA. Chasing latency.**
 
-> ⚠️ **Projet expérimental, bricolage d'amateur.**
-> nam-tui est un terrain de jeu personnel : vibecodé comme un porc, puis audité,
-> testé et re-testé jusqu'à ce que ça arrête de crachoter. Une grosse partie du code
-> a été écrite avec des assistants IA ; chaque changement a ensuite été relu, couvert
-> par des tests et essayé sur une vraie carte son (Behringer UMC202HD).
-> Ça marche chez nous. Chez vous, peut-être. Aucune garantie (voir `LICENSE`).
->
-> Projet indépendant, non affilié à Neural Amp Modeler ni à TONE3000.
-> Il s'appuie sur [NeuralAmpModeler-rs](https://crates.io/crates/NeuralAmpModeler-rs).
+[![CI](https://github.com/Spinrad/nam-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/Spinrad/nam-tui/actions/workflows/ci.yml)
+[![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/Spinrad/nam-tui)](https://github.com/Spinrad/nam-tui/releases)
 
-Processeur de guitare NAM minimal, en terminal, avec une faible latence visée.
-Il parle directement à ALSA (`hw:`), sans JACK, PipeWire ni PulseAudio.
-Le moteur NeuralAmpModeler-rs tourne dans le processus, sur un thread temps réel.
+nam-tui plays [Neural Amp Modeler](https://github.com/sdatkinson/neural-amp-modeler)
+models in a Linux terminal. It runs the
+[NeuralAmpModeler-rs](https://github.com/fabiohl/NeuralAmpModeler-rs) engine on a
+real-time thread and talks to the sound card directly through ALSA (`hw:`), with
+no JACK, PipeWire or PulseAudio in between. The goal is a small, measurable
+guitar processor that exposes the engine's options and the Linux real-time
+settings around it.
 
-## Exécuter le binaire
+> **Status: experimental personal project.** Much of the code was written with
+> AI assistants; every change was reviewed, covered by tests and tried on real
+> hardware (Behringer UMC202HD). It works on our machines and may not work on
+> yours. No warranty (see `LICENSE`). Independent project, not affiliated with
+> Neural Amp Modeler or TONE3000.
 
-- Linux x86_64 avec noyau **≥ 6.3** ;
-- CPU **x86-64-v3** (AVX2 + FMA) ;
-- **glibc ≥ 2.39** ;
-- **libasound2** (paquet `libasound2t64` sur Ubuntu 24.04) ;
-- carte ALSA matérielle, par exemple `hw:1,0` ;
-- utilisateur dans le groupe `audio`, avec `rtprio` et `memlock` :
+## Features
+
+- Loads `.nam` and `.namb` models (WaveNet, LSTM, slimmable containers…).
+  Models at other sample rates (8 kHz to 176.4 kHz) are resampled to the 48 kHz
+  host rate.
+- Optional 2× or 4× oversampling, and Standard or Fast activations.
+- Cabinet IRs (`.wav`), with optional normalization and click-free replacement.
+- Noise gate, smoothed input and output gains, 10 ms bypass crossfade.
+- Adaptive quality for slimmable models, under a user ceiling, with a quality
+  lock.
+- Presets, and settings that persist between sessions.
+- Real-time setup: SCHED_FIFO, locked memory, and optional hardening through
+  nam-rs (audio core selection and pinning, PM QoS, transparent huge pages
+  off).
+- No allocation, lock or I/O on the audio path, checked by tests.
+- Diagnostics and measurement: `--check`, `--list-devices`, per-stage timers
+  with a JSON snapshot, and an offline benchmark that needs no sound card.
+
+## Limitations
+
+- Linux on x86_64 only, with an x86-64-v3 CPU (AVX2 and FMA).
+- Linux kernel 6.3 or later.
+- The host runs at 48 kHz, with a mono input.
+- No automatic reconnection after unplugging a USB interface: restart nam-tui.
+- No input/output calibration, musical noise gate or silence detection yet
+  (see the [roadmap](docs/ROADMAP.md)).
+- Tested on one interface so far (Behringer UMC202HD).
+
+## Requirements
+
+To run the release binary:
+
+- Linux x86_64, kernel ≥ 6.3;
+- an x86-64-v3 CPU (AVX2 and FMA);
+- glibc 2.39 (tested; Ubuntu 24.04+, Debian 13+ and Fedora 40+ are expected to
+  work);
+- libasound (`libasound2t64` on Ubuntu 24.04 and Debian 13, `alsa-lib` on
+  Fedora);
+- a hardware ALSA device, and a user allowed to use real-time scheduling and to
+  lock memory (see below).
+
+Quick check:
 
 ```sh
-ulimit -r 95
-ulimit -l unlimited
-```
-
-Testé sur **Linux Mint 22.2** (base Ubuntu 24.04), noyau 6.8, glibc 2.39.
-Attendu compatible : **Ubuntu 24.04+**, **Debian 13+**, **Fedora 40+**.
-Vérifiez les dépendances avant de lancer :
-
-```sh
-ldd --version | head -1          # doit indiquer 2.39 ou plus
+uname -r                          # 6.3 or later
+grep -o -m1 -w avx2 /proc/cpuinfo # prints avx2
+ldd --version | head -1           # glibc version
 ldconfig -p | grep libasound.so.2
-uname -r                         # doit être >= 6.3
-grep -m1 avx2 /proc/cpuinfo
 ```
 
-Si `libasound.so.2` manque : `sudo apt install libasound2t64` (Ubuntu/Debian)
-ou `sudo dnf install alsa-lib` (Fedora).
+### Real-time permissions
 
-## Compiler depuis les sources
+Add your user to the `audio` group, then allow real-time priority and memory
+locking for that group, for example in `/etc/security/limits.d/audio.conf`:
 
-Il faut en plus **Rust 1.99.1** et les en-têtes ALSA (`libasound2-dev` +
-`pkg-config` sur Debian/Ubuntu, `alsa-lib-devel` sur Fedora). Le reste des
-prérequis d'exécution s'applique.
+```text
+@audio - rtprio 95
+@audio - memlock unlimited
+```
 
-## Démarrage rapide
+Log out and back in, then check with `ulimit -r` and `ulimit -l`. Without these
+permissions nam-tui still runs with `--no-rt`, with a higher risk of xruns.
+
+## Install from a release
+
+Download the archive and its `.sha256` file from the
+[releases page](https://github.com/Spinrad/nam-tui/releases), then:
 
 ```sh
-# lister les cartes et périphériques
-nam-tui --list-devices
-
-# diagnostic sans lancer l'interface
-nam-tui --check --device hw:1,0
-
-# lancer avec le matériel et les réglages persistants
-nam-tui --device hw:1,0 --rt-hardening
+sha256sum -c nam-tui-X.Y.Z-linux-x86_64.tar.gz.sha256
+tar -xzf nam-tui-X.Y.Z-linux-x86_64.tar.gz
+cd nam-tui-X.Y.Z-linux-x86_64
+./nam-tui --list-devices
+./nam-tui --check --device hw:CARD=U192k,DEV=0
+./run.sh --device hw:CARD=U192k,DEV=0
 ```
 
-Les modèles se placent dans `~/.local/share/nam/models` ; les IR dans
-`~/.local/share/nam/ir`. `--models-dir` et `--ir-dir` permettent d'ajouter des
-répertoires.
+`run.sh` checks that the CPU supports AVX2 and FMA, runs `--check`, then starts
+nam-tui with `--rt-hardening`. The archive also contains `SHA256SUMS` for every
+file and a CycloneDX SBOM (`sbom.cdx.json`).
+
+## Build from source
+
+You also need Rust 1.99.1 (pinned in `rust-toolchain.toml`) and the ALSA
+headers: `libasound2-dev` and `pkg-config` on Debian and Ubuntu, `alsa-lib-devel`
+on Fedora.
+
+```sh
+scripts/env-check.sh     # checks the build environment
+cargo build --release
+./target/release/nam-tui --check
+```
+
+The x86-64-v3 target is set in `.cargo/config.toml`, as NeuralAmpModeler-rs
+requires.
+
+## Usage
+
+1. Find your interface. Card names are stable across reboots and replugging,
+   unlike card numbers:
+
+   ```sh
+   nam-tui --list-devices
+   ```
+
+   For a Behringer UMC202HD, use `hw:CARD=U192k,DEV=0`. The default device,
+   `hw:0,0`, is often the built-in sound card.
+
+2. Put your models in `~/.local/share/nam/models` and your IRs in
+   `~/.local/share/nam/irs`, or add directories with `--models-dir` and
+   `--ir-dir`.
+
+3. Start nam-tui:
+
+   ```sh
+   nam-tui --device hw:CARD=U192k,DEV=0 --rt-hardening
+   ```
+
+Settings are saved in `~/.config/nam-tui/settings.json` and presets in
+`~/.config/nam-tui/presets/` (or under `$XDG_CONFIG_HOME`).
 
 ## Interface
 
-La capture suivante est produite par un test `TestBackend` de Ratatui
-([docs/screenshot.txt](docs/screenshot.txt)). **Capture générée par un test,
-valeurs d'exemple.**
+Rendered by a test with example values.
 
 ```text
-┌───────────────────── NAM-TUI 0.2.0 « El Finlandés »  •  processeur guitare ──────────────────────┐
-│ Ampli  wavenet_small  [actif]   NAM WaveNet / A1 small   Qualité 1.00 n/a                        │
-│ ALSA   hw:0,0  48000 Hz  2ch ? -> 2ch ?  P128  B256 (2 p.)  canal 0  séparé                      │
-│ DSP 52.5%  p99 52.5%  max 1400 µs  •  OS 4x  •  CAB on  •  lat 0.0 ms  •  xr 0/0  •  ign 0  •  r │
-│ Chargeur actif  •  modèles 3/0  •  alloc/dealloc 0/0  •  blocs 1  •  RT SCHED_OTHER  •  mlock no │
+┌───────────────────── nam-tui 0.2.1 "El Finlandés"  •  NAM guitar processor ──────────────────────┐
+│ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
+│ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
+│ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  lat 12.0 ms  •  xr 0/0                  │
+│ Loader active  •  models 4/0  •  alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                     │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
- Ampli | DSP | Cabinet | Audio | Modèle | Presets                                                   
-┌────────────── Signal ──────────────┐┌───────────────────── Réglages — Ampli ─────────────────────┐
-│ ████████Entrée    -7.5 dB ████     ││ > Entrée       -6.0 dB                                     │
-│ ████████Sortie    -8.6 dB ███      ││   Sortie       +3.0 dB                                     │
-│ E/S clip 0/0  •  OS 4x  •  CAB on  ││   Qualité      1.00 n/a  ########                          │
-│ Lat 0.0 ms  •  P128 B256 (2 p.)    ││   Bypass       OFF                                         │
-│ ┌ Charge DSP — 52.5% moy ────────┐ ││                                                            │
-│ │################################│ ││                                                            │
-│ │################################│ ││                                                            │
-│ │################################│ ││                                                            │
-│ │################################│ ││                                                            │
-│ │################################│ ││                                                            │
-│ │################################│ ││ Coût modèle : 120 ns/éch. (~61 µs/bloc à 4×)               │
-│ │################################│ ││ Qualité : non réglable                                     │
-│ │################################│ ││ Bypass : fondu sec/traité de 10 ms.                        │
+ Amp | DSP | Cabinet | Audio | Model | Presets                                                      
+┌────────────── Signal ──────────────┐┌────────────────────── Settings — Amp ──────────────────────┐
+│ █████████Input    -7.5 dB ████     ││ > Input        -6.0 dB                                     │
+│ ████████Output    -8.6 dB ███      ││   Output       +3.0 dB                                     │
+│ Clip 0/0  •  OS 4x  •  CAB on      ││   Quality      fixed                                       │
+│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Bypass       OFF                                         │
+│ ┌ DSP load — 9.1% avg ───────────┐ ││                                                            │
+│ │                                │ ││                                                            │
+│ │                                │ ││                                                            │
+│ │                                │ ││                                                            │
+│ │                                │ ││                                                            │
+│ │                                │ ││                                                            │
+│ │                                │ ││                                                            │
+│ │                                │ ││                                                            │
+│ │                                │ ││ Model cost: 120 ns/sample (~61 µs/block at 4x)             │
+│ │                                │ ││ Quality: not adjustable                                    │
+│ │================================│ ││ Bypass: 10 ms dry/wet crossfade.                           │
 │ └────────────────────────────────┘ ││                                                            │
 └────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
-┌ État ────────────────────────────────────────────────────────────────────────────────────────────┐
-│ > 4 modèles .nam trouvés.                                                                        │
-│ Modèle : model loaded                                                                            │
-│ Tab page  ↑↓/←→  a appliquer  b bypass  m modèles  ? aide  q quitter                             │
+┌ Status ──────────────────────────────────────────────────────────────────────────────────────────┐
+│ > 4 models found.                                                                                │
+│ Model: wavenet_small loaded                                                                      │
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit                                     │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Pages : **Ampli**, **DSP**, **Cabinet**, **Audio**, **Modèle**, **Presets**.
-Raccourcis : `Tab`/`Maj-Tab` pages, `↑↓←→` sélection et réglage, `a` appliquer
-l'audio, `b` ou `Espace` bypass, `m` modèles, `r` rescanner, `?` aide,
-`q` quitter. Dans les sélecteurs, `r` rescanne, `Échap` ferme. La taille
-minimale est 60×18.
+Pages: **Amp**, **DSP**, **Cabinet**, **Audio**, **Model**, **Presets**.
 
-## Options CLI
+| Key | Action |
+|---|---|
+| `Tab` / `Shift-Tab` | Next / previous page |
+| `↑` `↓` | Select a control |
+| `←` `→` | Adjust (with `Shift`: jump to the end of the range) |
+| `Enter` | Open, load or apply in the current page or selector |
+| `a` | Apply audio settings (ALSA restarts; model and IR stay loaded) |
+| `b` or `Space` | Toggle bypass |
+| `m` | Choose a model |
+| `r` or `F5` | Rescan the directories |
+| `?` | Help |
+| `Esc` | Close a selector or the help |
+| `q` or `Ctrl-C` | Quit |
+
+The minimum terminal size is 60 × 18. Every state is also shown as text, so the
+interface works on a plain TTY.
+
+## Command-line options
+
+The main options:
 
 ```text
---device hw:CARTE,DEV  Périphérique ALSA matériel (défaut : hw:0,0)
---period N             Période en frames (défaut : 128, max 1024)
---buffer N             Tampon en frames (défaut : 256, 2-8 périodes)
---periods N            Raccourci : tampon = période x N (2-8)
---rate N               Taux d'échantillonnage (v0 : 48000 uniquement)
---model CHEMIN         Modèle initial (défaut : premier modèle trouvé)
---models-dir DIR       Répertoire de modèles (option répétable)
---ir-dir DIR           Répertoire d'IR .wav (option répétable)
---input-channel N      Canal d'entrée capturé (défaut : 0)
---list-devices         Liste les cartes et PCM hw: disponibles
---check                Diagnostic de lancement (sans démarrer l'UI)
---no-rt                N'essaie pas SCHED_FIFO
---rt-hardening         Active THP/PM QoS/affinité via nam-rs
---rt-priority N        Priorité SCHED_FIFO (1-99, défaut : 70)
---metrics              Active les timers par étage
---metrics-json CHEMIN  Active les timers et écrit un snapshot JSON
---bench                Benchmark hors ALSA (signal déterministe)
---bench-json CHEMIN    Écrit le résultat du bench en JSON
---bench-cpu N          Épingle le thread de bench sur le CPU N
--h, --help             Affiche cette aide
--V, --version          Affiche la version
+--device <PCM>       ALSA hardware PCM (see --list-devices)
+--period N           Period in frames (default: 128, max 1024)
+--buffer N           Buffer in frames (default: 256, 2-8 periods)
+--model PATH         Initial model
+--no-rt              Run without real-time scheduling
+--rt-hardening       Real-time hardening through nam-rs
+--check              Startup check, without starting the UI
+--list-devices       List ALSA cards and hardware PCMs
+--metrics-json PATH  Write per-stage timings as JSON
+--bench              Offline benchmark, no audio device needed
 ```
 
-`--help` reste la référence pour les options et leur comportement.
+`nam-tui --help` lists every option.
 
-Les tests de référence audio utilisent une tolérance documentée de **1e-6**
-(max et RMS) pour absorber les différences CPU/FMA sans masquer un changement
-DSP ; elle sera vérifiée au premier passage de la CI publique.
+## Benchmark and metrics
 
-## Bench et métriques
-
-Le bench est hors ALSA, donc utilisable sans carte :
+The benchmark runs without ALSA, so it works on any machine:
 
 ```sh
-nam-tui --bench --model modele.nam
-nam-tui --bench --bench-json resultat.json
-scripts/bench.sh modele.nam [autre.nam ...]
+nam-tui --bench --model model.nam
+nam-tui --bench --bench-json result.json
+scripts/bench.sh model.nam [other.nam ...]
 ```
 
-`scripts/bench.sh` construit la release, lance `perf stat` s'il est autorisé et
-écrit des JSON horodatés. Les timers par étage sont optionnels :
+It measures blocks of 16 to 512 frames over several passes and reports the
+median, minimum and p95 cost per sample and the share of the block budget.
+`scripts/bench.sh` builds a release binary, runs `perf stat` when it is allowed
+and writes timestamped JSON files.
+
+During a live session, per-stage timers are optional:
 
 ```sh
-nam-tui --metrics-json metriques.json
+nam-tui --device hw:CARD=U192k,DEV=0 --metrics-json metrics.json
 ```
 
-Le JSON contient les temps input/inférence/cab/output, l'ALSA, le scheduler,
-l'affinité, mlock, THP, le gouverneur, les IRQ, le profil de dispatch et la
-sélection RT. Aucune écriture n'a lieu dans la boucle audio.
+The snapshot includes input, inference, cabinet and output times, ALSA and
+scheduling state, CPU affinity, memory locking, CPU governor, and the counters
+of the audio thread. It is written after the engine stops; nothing is written
+from the audio loop.
 
-## Matériel testé
+## Troubleshooting
 
-- Behringer **UMC202HD**, 48 kHz, périodes 128/256, tampon 2–4 périodes.
-- Le reste de la validation est hors ligne (`--check`, tests d'intégration,
-  bench sans ALSA). Voir [docs/hardware-testing.md](docs/hardware-testing.md).
+**`Device or resource busy`**: PipeWire or PulseAudio may hold the card. Stop
+the sound server or use a dedicated interface; nam-tui only opens hardware
+PCMs.
 
-## Dépannage
+**Real-time priority or memory locking refused**: set up the permissions above,
+then check with `nam-tui --check`. `--no-rt` works in the meantime.
 
-**Périphérique occupé** : message ALSA attendu
-`Device or resource busy` / `Périphérique occupé`. PipeWire/PulseAudio peut
-garder `hw:1,0`. Arrêtez le serveur ou utilisez une carte dédiée ; `nam-tui`
-refuse volontairement les PCM logiciels.
+**Kernel older than 6.3**: NeuralAmpModeler-rs needs `memfd_create` with
+`MFD_NOEXEC_SEAL`. Update the kernel.
 
-**rtprio/memlock refusés** : messages attendus
-`SCHED_FIFO refusé` / `mlock: Operation not permitted`. Ajoutez l'utilisateur au
-groupe `audio`, puis reconnectez la session ; vérifiez `ulimit -r` et
-`ulimit -l`. En attendant, `--no-rt` fonctionne mais augmente le risque de
-xrun.
+**CPU without AVX2 or FMA**: `run.sh` stops with a message. Started directly,
+the binary may fail with `Illegal instruction`. There is no generic build.
 
-**Noyau < 6.3** : message attendu autour de
-`MFD_NOEXEC_SEAL`/`memfd_create`. La mémoire scellée des buffers n'est pas
-disponible ; mettez à jour le noyau.
+**`GLIBC_2.xx not found`**: the system's glibc is too old for the release
+binary. Only glibc 2.39 is tested; build from source on older systems.
 
-**CPU sans AVX2/FMA** : le binaire peut échouer avec `Illegal instruction`
-(SIGILL) ou être refusé à la compilation (`target-cpu=x86-64-v3`). Utilisez une
-machine compatible ; aucune variante générique n'est fournie.
+**`libasound.so.2: cannot open shared object file`**: install `libasound2t64`
+(Ubuntu, Debian) or `alsa-lib` (Fedora).
 
-**glibc trop ancienne** : message attendu
-une erreur `GLIBC_2.xx not found`. Seule la glibc 2.39 est testée ;
-utilisez Ubuntu 24.04+, Debian 13+ ou Fedora 40+.
+**Xruns**: increase `--buffer` or `--periods`, and check the system load, the
+IRQs and CPU isolation. The xrun counters are shown in the interface and in
+the `--metrics-json` snapshot.
 
-**libasound manquante** : message attendu
-`libasound.so.2: cannot open shared object file`. Installez `libasound2t64`
-(Ubuntu/Debian) ou `alsa-lib` (Fedora), puis `ldconfig`.
+## Documentation
 
-**Xruns** : augmentez `--buffer`/`--periods`, vérifiez les IRQ, l'isolation et
-la charge système. Le compteur `xr` de l'UI et `--check` donnent le diagnostic.
+- [Architecture](docs/architecture.md)
+- [Hardware test protocol](docs/hardware-testing.md)
+- [Technical references](docs/references.md)
+- [Licensing](docs/licensing.md)
+- [Roadmap](docs/ROADMAP.md)
 
-## Licence et crédits
+## Contributing
 
-Le host `nam-tui` est distribué sous **BSD 3-Clause** (voir `LICENSE`).
-Le moteur [NeuralAmpModeler-rs](https://github.com/mikeoliphant/NeuralAmpModeler-rs)
-4.0.0 est une dépendance Apache-2.0 ; les fixtures de test viennent de
-NeuralAmpModelerCore (MIT). Les autres dépendances et libasound (LGPL-2.1)
-sont listées dans `THIRD_PARTY_NOTICES.md`.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Rules for coding agents, and the
+real-time constraints every change must respect, are in [AGENTS.md](AGENTS.md).
+To report a security issue, follow [SECURITY.md](SECURITY.md).
+
+## License and credits
+
+nam-tui is distributed under the **BSD 3-Clause** license (see `LICENSE`).
+
+- [NeuralAmpModeler-rs](https://github.com/fabiohl/NeuralAmpModeler-rs), by
+  Fábio Henrique de Lima Silva, is the engine (Apache-2.0).
+- [Neural Amp Modeler](https://github.com/sdatkinson/neural-amp-modeler) is by
+  Steven Atkinson; the test fixtures come from NeuralAmpModelerCore (MIT).
+- libasound is linked dynamically (LGPL-2.1-or-later).
+
+Every dependency is listed in `THIRD_PARTY_NOTICES.md` and in the SBOM of the
+release archive.

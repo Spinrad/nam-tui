@@ -39,12 +39,12 @@ pub fn configure(
     let mut messages = Vec::new();
     let mlock = match mlockall_current() {
         Ok(()) => {
-            messages.push("Mémoire verrouillée (mlockall, nam-rs).".to_string());
+            messages.push("Memory locked (mlockall, nam-rs).".to_string());
             true
         }
         Err(error) => {
             messages.push(format!(
-                "Verrouillage mémoire indisponible ({error}); vérifiez RLIMIT_MEMLOCK."
+                "Memory locking unavailable ({error}); check RLIMIT_MEMLOCK."
             ));
             false
         }
@@ -52,19 +52,19 @@ pub fn configure(
 
     if hardening {
         match disable_thp() {
-            Ok(()) => messages.push("THP désactivés (nam-rs).".to_string()),
-            Err(error) => messages.push(format!("THP non modifiés ({error}).")),
+            Ok(()) => messages.push("THP disabled (nam-rs).".to_string()),
+            Err(error) => messages.push(format!("THP unchanged ({error}).")),
         }
     }
 
     let pm_qos = if hardening {
         match request_cpu_dma_latency(0) {
             Ok(guard) => {
-                messages.push("PM QoS CPU DMA actif (nam-rs).".to_string());
+                messages.push("PM QoS CPU DMA active (nam-rs).".to_string());
                 Some(guard)
             }
             Err(error) => {
-                messages.push(format!("PM QoS indisponible ({error})."));
+                messages.push(format!("PM QoS unavailable ({error})."));
                 None
             }
         }
@@ -83,30 +83,27 @@ pub fn configure(
                 selection_reason = format!("{:?}", receipt.reason);
                 housekeeping_cpus = receipt.housekeeping_cpus;
                 match set_cpu_affinity(&[cpu], rt_status) {
-                    Ok(()) => {
-                        messages.push(format!("Thread audio épinglé sur CPU {cpu} (nam-rs)."))
-                    }
+                    Ok(()) => messages.push(format!("Audio thread pinned to CPU {cpu} (nam-rs).")),
                     Err(error) => {
-                        messages.push(format!("Affinité CPU {cpu} indisponible (erreur {error})."))
+                        messages.push(format!("CPU affinity {cpu} unavailable (error {error})."))
                     }
                 }
                 if !housekeeping_cpus.is_empty() {
-                    messages.push(format!("CPU housekeeping : {:?}.", housekeeping_cpus));
+                    messages.push(format!("CPU housekeeping: {:?}.", housekeeping_cpus));
                 }
             }
-            None => messages.push("Aucun CPU admissible pour l'affinité.".to_string()),
+            None => messages.push("no eligible CPU for affinity".to_string()),
         }
     }
 
     if no_rt {
-        messages.push("Temps réel désactivé (--no-rt).".to_string());
+        messages.push("Real-time disabled (--no-rt).".to_string());
     } else {
         match promote_sched_fifo(requested_priority, rt_status) {
-            Ok(()) => {
-                messages.push("SCHED_FIFO demandé via nam-rs (priorité configurable).".to_string())
-            }
+            Ok(()) => messages
+                .push("SCHED_FIFO requested through nam-rs (configurable priority).".to_string()),
             Err(error) => messages.push(format!(
-                "SCHED_FIFO indisponible (erreur {error}); ordonnancement normal."
+                "SCHED_FIFO unavailable (error {error}); using normal scheduling."
             )),
         }
     }
@@ -131,7 +128,7 @@ pub fn configure(
     }
 }
 
-/// Pins the calling non-RT thread to the housekeeping CPUs selected by the
+/// Pins the calling not-RT thread to the housekeeping CPUs selected by the
 /// audio setup. Returns false when hardening did not select any CPU.
 pub fn pin_housekeeping(engine: &EngineShared) -> bool {
     let cpus = lock(&engine.housekeeping_cpus).clone();
@@ -170,14 +167,18 @@ impl Drop for RealtimeSuspend<'_> {
 
 pub fn set_normal_scheduling() {
     let parameter = libc::sched_param { sched_priority: 0 };
+    // SAFETY: pid 0 means the calling thread; parameter is a valid local sched_param.
     unsafe {
         libc::sched_setscheduler(0, libc::SCHED_OTHER, &parameter);
     }
 }
 
 pub fn current_scheduling() -> (i32, i32) {
+    // SAFETY: pid 0 targets the calling thread and sched_getscheduler has no pointer output.
     let policy = unsafe { libc::sched_getscheduler(0) };
+    // SAFETY: sched_param is a plain C struct; zeroing gives a valid initial value.
     let mut parameter: libc::sched_param = unsafe { std::mem::zeroed() };
+    // SAFETY: pid 0 targets the calling thread and parameter is a valid writable local struct.
     let result = unsafe { libc::sched_getparam(0, &mut parameter) };
     let priority = if result == 0 {
         parameter.sched_priority

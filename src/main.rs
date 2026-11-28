@@ -1,5 +1,8 @@
 //! nam-tui entry point: CLI, terminal lifecycle, thread startup.
 
+#![deny(clippy::undocumented_unsafe_blocks)]
+#![deny(unsafe_op_in_unsafe_fn)]
+
 use std::io::{self, Write};
 use std::panic;
 use std::process::ExitCode;
@@ -40,7 +43,7 @@ fn run() -> Result<()> {
         Ok(Some(settings)) => settings,
         Ok(None) => Settings::default(),
         Err(error) => {
-            eprintln!("Réglages ignorés : {error}");
+            eprintln!("Settings ignored: {error}");
             Settings::default()
         }
     };
@@ -61,9 +64,7 @@ fn run() -> Result<()> {
 
     if config.check {
         if !nam_tui::check::run(&config) {
-            return Err(AppError::diagnostic(
-                "des points bloquants empêchent un lancement fiable",
-            ));
+            std::process::exit(1);
         }
         return Ok(());
     }
@@ -96,6 +97,9 @@ fn run() -> Result<()> {
         .store(config.metrics, Ordering::Relaxed);
     settings.apply_to_controls(&engine.controls);
     *lock(&engine.desired_model) = initial_model.clone();
+    // The guard must be installed before any thread that calls ALSA and dropped
+    // only after all of them are joined; this ordering is required by the
+    // callback's safety invariant.
     let _alsa_guard = nam_tui::alsa::install_error_handler(&engine);
     let engine_config = EngineConfig {
         device: config.device.clone(),
@@ -126,10 +130,10 @@ fn run() -> Result<()> {
             if result.is_err() {
                 panic_engine.loader_running.store(false, Ordering::Release);
                 panic_engine.telemetry.set_engine_state(EngineState::Error);
-                panic_engine.set_fatal("le thread audio s'est arrêté sur une panique");
+                panic_engine.set_fatal("the audio thread stopped on a panic");
             }
         })
-        .map_err(|error| AppError::Audio(format!("création du thread audio : {error}")))?;
+        .map_err(|error| AppError::Audio(format!("creating the audio thread: {error}")))?;
 
     install_panic_hook();
     let mut terminal = init_terminal().map_err(|error| AppError::io("terminal", error))?;
@@ -147,17 +151,17 @@ fn run() -> Result<()> {
 
     if let Some(path) = metrics_config.metrics_json.as_deref() {
         if let Err(error) = nam_tui::metrics::write_snapshot(&engine, &metrics_config, path) {
-            eprintln!("Métriques non écrites : {error}");
+            eprintln!("Metrics not written: {error}");
         }
     }
     if let Some(fatal) = engine.fatal() {
-        eprintln!("Erreur du moteur audio : {fatal}");
+        eprintln!("Audio engine error: {fatal}");
     }
     if audio_result.is_err() {
-        eprintln!("Le thread audio s'est terminé anormalement.");
+        eprintln!("The audio thread ended abnormally.");
     }
     if let Err(error) = ui_result {
-        return Err(AppError::io("interface terminal", error));
+        return Err(AppError::io("terminal interface", error));
     }
     Ok(())
 }

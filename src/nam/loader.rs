@@ -43,6 +43,7 @@ pub fn spawn_loader(
             // inherit real-time scheduling in the loader.
             crate::rt::set_normal_scheduling();
             // Model prewarm and cost measurement also execute DSP code.
+            // SAFETY: the loader thread owns its MXCSR; only DAZ/FTZ bits are set.
             unsafe {
                 neural_amp_modeler_rs::math::common::set_daz_ftz();
             }
@@ -74,7 +75,7 @@ pub fn spawn_loader(
                         load_one(&system, &thread_engine, request, rate, max_block)
                     }))
                     .unwrap_or_else(|_| {
-                        LoadOutcome::failed(request.kind, "panic pendant le chargement du modèle")
+                        LoadOutcome::failed(request.kind, "panic while loading the model")
                     });
                     deliver(&thread_engine, &mut queues.model_outcomes, outcome);
                 }
@@ -85,7 +86,7 @@ pub fn spawn_loader(
                 );
             }));
             if result.is_err() {
-                thread_engine.log("le thread de chargement s'est arrêté sur une panique");
+                thread_engine.log("the loader thread stopped after a panic");
             }
             thread_engine.loader_alive.store(false, Ordering::Release);
         });
@@ -99,9 +100,7 @@ pub fn spawn_loader(
 pub fn stop_loader(engine: &EngineShared, handle: JoinHandle<()>) {
     engine.loader_running.store(false, Ordering::Release);
     if let Err(error) = handle.join() {
-        engine.log(format!(
-            "Thread de chargement terminé anormalement : {error:?}"
-        ));
+        engine.log(format!("Loader thread ended abnormally: {error:?}"));
     }
 }
 
@@ -154,16 +153,16 @@ fn metadata_text(
 ) -> String {
     let mut parts = vec![format!("{rate} Hz")];
     if let Some(bytes) = memory_bytes {
-        parts.push(format!("{:.1} Mio", bytes as f32 / 1_000_000.0));
+        parts.push(format!("{:.1} MiB", bytes as f32 / 1_000_000.0));
     }
     if let Some(value) = loudness {
         parts.push(format!("loudness {value:.1}"));
     }
     if let Some(value) = input_level_dbu {
-        parts.push(format!("entrée {value:.1} dBu"));
+        parts.push(format!("input {value:.1} dBu"));
     }
     if let Some(value) = output_level_dbu {
-        parts.push(format!("sortie {value:.1} dBu"));
+        parts.push(format!("output {value:.1} dBu"));
     }
     if !weights_layout.is_empty() {
         parts.push(weights_layout.to_string());
@@ -181,7 +180,7 @@ fn split_prewarm(
     model.set_prewarm_on_reset(false);
     let reset = model.reset(rate, max_block);
     model.set_prewarm_on_reset(previous);
-    reset.map_err(|error| format!("initialisation du modèle : {error:#}"))?;
+    reset.map_err(|error| format!("model initialization: {error:#}"))?;
 
     model.prewarm_reset();
     let total = model.prewarm_samples().max(1);
@@ -189,7 +188,7 @@ fn split_prewarm(
     let mut last_pending = usize::MAX;
     while pending != 0 {
         if !engine.loader_running.load(Ordering::Acquire) {
-            return Err("chargement annulé".to_string());
+            return Err("loading cancelled".to_string());
         }
         pending = model.prewarm_step(1024);
         let percent = if pending == 0 {
@@ -204,14 +203,14 @@ fn split_prewarm(
         engine
             .telemetry
             .loader_message
-            .write(format!("préchauffage du modèle : {percent} %").as_bytes());
+            .write(format!("Prewarming model: {percent}%").as_bytes());
         if pending >= last_pending {
-            return Err("préchauffage bloqué sans progression".to_string());
+            return Err("prewarm blocked without progress".to_string());
         }
         last_pending = pending;
     }
     if !model.prewarm_complete() {
-        return Err("préchauffage incomplet".to_string());
+        return Err("incomplete prewarm".to_string());
     }
     engine
         .telemetry
@@ -241,19 +240,19 @@ fn load_one(
     ) {
         Ok(pair) => pair,
         Err(error) => {
-            return LoadOutcome::failed(request.kind, &format!("échec du chargement : {error:#}"))
+            return LoadOutcome::failed(request.kind, &format!("loading failed: {error:#}"))
         }
     };
 
     if !pair.input_mult_adj.is_finite() || !pair.output_mult_adj.is_finite() {
-        return LoadOutcome::failed(request.kind, "multiplicateurs de calibration non finis");
+        return LoadOutcome::failed(request.kind, "non-finite calibration multipliers");
     }
 
     if !(8_000..=176_400).contains(&pair.sample_rate) {
         return LoadOutcome::failed(
             request.kind,
             &format!(
-                "taux modèle {} Hz hors plage supportée (8000..176400)",
+                "model rate {} Hz is outside the supported range (8000-176400 Hz)",
                 pair.sample_rate
             ),
         );
@@ -261,17 +260,17 @@ fn load_one(
     if pair.model_r.is_some() {
         return LoadOutcome::failed(
             request.kind,
-            "modèle stéréo/multicanal non supporté : nam-tui traite un signal mono",
+            "stereo/multichannel models are not supported: nam-tui processes a mono signal",
         );
     }
     let Some(mut model) = pair.model_l.take() else {
-        return LoadOutcome::failed(request.kind, "le modèle ne contient aucun canal");
+        return LoadOutcome::failed(request.kind, "the model has no channels");
     };
     if model.num_input_channels() != 1 || model.num_output_channels() != 1 {
         return LoadOutcome::failed(
             request.kind,
             &format!(
-                "modèle {}/{} canaux non supporté : nam-tui traite un signal mono",
+                "{}-in/{}-out models are not supported: nam-tui processes a mono signal",
                 model.num_input_channels(),
                 model.num_output_channels()
             ),
@@ -287,7 +286,7 @@ fn load_one(
     if let Err(error) = model.set_max_buffer_size(max_block) {
         return LoadOutcome::failed(
             request.kind,
-            &format!("allocation du buffer du modèle : {error:#}"),
+            &format!("allocating the model buffer: {error:#}"),
         );
     }
     let resampled_capacity =
@@ -296,7 +295,7 @@ fn load_one(
         return LoadOutcome::failed(
             request.kind,
             &format!(
-                "capacité de resampling insuffisante : {} > {} échantillons",
+                "resampling capacity too small: {} > {} samples",
                 resampled_capacity, max_block
             ),
         );
@@ -310,7 +309,7 @@ fn load_one(
                 return LoadOutcome::failed(
                     request.kind,
                     &format!(
-                        "rééchantillonnage {} -> {} Hz impossible : {error}",
+                        "resampling {} -> {} Hz failed: {error}",
                         pair.sample_rate, rate
                     ),
                 )
@@ -339,7 +338,7 @@ fn load_one(
                 &mut |old| drop(old),
                 &mut || {},
             );
-            model = slot.expect("model remains present");
+            model = slot.expect("model should still be present");
         }
     }
 
@@ -365,14 +364,14 @@ fn load_one(
     {
         Ok(engine) => Box::new(engine),
         Err(error) => {
-            return LoadOutcome::failed(request.kind, &format!("oversampling 2x : {error}"))
+            return LoadOutcome::failed(request.kind, &format!("oversampling 2x: {error}"))
         }
     };
     let os_x4 = match OversampleEngine::new(OversampleFactor::X4, crate::audio::MAX_BLOCK as usize)
     {
         Ok(engine) => Box::new(engine),
         Err(error) => {
-            return LoadOutcome::failed(request.kind, &format!("oversampling 4x : {error}"))
+            return LoadOutcome::failed(request.kind, &format!("oversampling 4x: {error}"))
         }
     };
     let dispatch_profile = crate::nam::model::dispatch_profile(&model);

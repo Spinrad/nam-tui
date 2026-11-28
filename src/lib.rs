@@ -1,5 +1,8 @@
 //! nam-tui: a small, specialized ALSA host using NeuralAmpModeler-rs.
 
+#![deny(clippy::undocumented_unsafe_blocks)]
+#![deny(unsafe_op_in_unsafe_fn)]
+
 #[global_allocator]
 static GLOBAL_ALLOCATOR: alloc_audit::TrackingAllocator = alloc_audit::TrackingAllocator;
 

@@ -53,23 +53,23 @@ pub fn is_nam_file(path: &Path) -> bool {
 
 pub fn validate_model_path(path: &Path) -> Result<()> {
     if path.as_os_str().is_empty() {
-        return Err(AppError::config("le chemin du modèle est vide"));
+        return Err(AppError::config("the model path is empty"));
     }
     if path.as_os_str().as_bytes().len() > MAX_MODEL_PATH_BYTES {
         return Err(AppError::config(format!(
-            "le chemin du modèle dépasse {MAX_MODEL_PATH_BYTES} octets"
+            "the model path exceeds {MAX_MODEL_PATH_BYTES} bytes"
         )));
     }
     if !is_nam_file(path) {
         return Err(AppError::config(
-            "le modèle doit avoir l'extension .nam ou .namb",
+            "the model must have a .nam or .namb extension",
         ));
     }
     let metadata = fs::metadata(path)
-        .map_err(|error| AppError::io(format!("accès au modèle {}", path.display()), error))?;
+        .map_err(|error| AppError::io(format!("cannot access model {}", path.display()), error))?;
     if !metadata.is_file() {
         return Err(AppError::config(format!(
-            "{} n'est pas un fichier de modèle",
+            "{} is not a model file",
             path.display()
         )));
     }
@@ -80,10 +80,10 @@ pub fn validate_model_path(path: &Path) -> Result<()> {
 pub fn absolute_model_path(path: &Path) -> Result<PathBuf> {
     validate_model_path(path)?;
     let absolute = fs::canonicalize(path)
-        .map_err(|error| AppError::io(format!("résolution du modèle {}", path.display()), error))?;
+        .map_err(|error| AppError::io(format!("resolving the model {}", path.display()), error))?;
     if absolute.as_os_str().as_bytes().len() > MAX_MODEL_PATH_BYTES {
         return Err(AppError::config(format!(
-            "le chemin absolu du modèle dépasse {MAX_MODEL_PATH_BYTES} octets"
+            "the absolute model path exceeds {MAX_MODEL_PATH_BYTES} bytes"
         )));
     }
     Ok(absolute)

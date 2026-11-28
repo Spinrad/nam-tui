@@ -1,417 +1,466 @@
 # Architecture
 
-## Vue d'ensemble
+## Overview
 
-Trois threads seulement :
+nam-tui runs three threads:
 
-1. **UI** (thread principal) : Ratatui/Crossterm, lecture des télémesures,
-   écriture des contrôles atomiques et des commandes de chargement.
-2. **Audio** : possède les PCM ALSA et le modèle NAM actif, exécute
-   `StaticModel::process()`, applique gains/calibration/bypass, publie les
-   compteurs.
-3. **Chargeur** : capture le `SystemSnapshot`, lit les fichiers `.nam`/`.namb`,
-   construit et préchauffe les modèles, puis les transfère au thread audio.
+1. **UI** (main thread): Ratatui/Crossterm. Reads telemetry, writes atomic
+   controls and sends commands to the audio thread.
+2. **Audio** (`nam-audio`): owns the ALSA PCMs and the active NAM model, runs
+   `StaticModel::process()`, applies gains, calibration, bypass and the cabinet
+   IR, and publishes counters.
+3. **Loader** (`nam-loader`): captures the `SystemSnapshot`, reads `.nam` and
+   `.namb` files, builds and prewarms models, then hands them to the audio
+   thread.
 
 ```
-UI ── commandes SPSC ──► Audio ── demandes SPSC ──► Chargeur
-UI ◄── télémesures ───── Audio ◄── modèles prêts ── Chargeur
-                              └── modèles retirés ─► Chargeur (drop)
+UI ── commands (SPSC) ──► Audio ── load requests (SPSC) ──► Loader
+UI ◄── telemetry ──────── Audio ◄── ready models ────────── Loader
+                              └──── retired models/IRs ───► Loader (drop)
 ```
 
-Le thread audio ne bloque jamais sur un chargement. Il ne détruit jamais un
-modèle : les modèles remplacés partent dans une file de retrait, vidée par le
-chargeur hors temps réel. Les files sont créées par `SpscQueue::split()` en un
-`Producer` et un `Consumer` non clonables ; leurs méthodes prennent `&mut self`,
-donc le contrat un-producteur/un-consommateur est vérifié par le compilateur.
+The audio thread never waits on a load and never frees a model or an IR:
+replaced objects go to a retirement queue that the loader drains outside real
+time. Queues are created by `SpscQueue::split()`, which returns a `Producer`
+and a `Consumer` that cannot be cloned; their methods take `&mut self`, so the
+single-producer/single-consumer contract is enforced by the compiler.
 
-## Chargement des modèles
+## Model loading
 
-- `LoadRequest { path, quality, kind }` : message `Copy` de l'audio vers le
-  chargeur, via un endpoint `Producer`/`Consumer` unique.
-- Le chargeur appelle `load_and_build_model()` avec un `SystemSnapshot`
-  capturé une fois, `dual_mono = false` et préchauffage initial différé.
-- Il rééchantillonne un modèle de 8 000 à 176 400 Hz avec `NamResampler` ;
-  il refuse un modèle sans
-  canal mono, ou des multiplicateurs de calibration non finis.
-- Il appelle `set_max_buffer_size(4096)` puis `reset(48000, 4096)` pour couvrir
-  l'oversampling 4× d'un bloc natif de 1024 frames.
-- Pour un `Container` slimmable, il applique la qualité avec
-  `set_slimmable_size(quality, None)` **hors temps réel**, puis envoie le
-  modèle prêt.
-- `LoadOutcome::Loaded` transporte le modèle et ses métadonnées ;
-  `LoadOutcome::Failed` transporte un chemin et un message de taille fixe, sans
-  allocation à traiter côté audio.
-- Le thread audio installe le modèle au début d'un cycle, publie ses
-  métadonnées, et pousse l'ancien modèle dans `model_retired`.
-- Le chargeur vide `model_retired` et exécute les `drop()` hors temps réel.
-- Les métadonnées du pair (`model_memory_bytes`, `loudness`,
-  `input_level_dbu`, `output_level_dbu`, `weights_layout`) sont préformatées
-  hors RT et publiées dans la télémétrie pour la page Modèle.
-- En cas d'échec, le modèle courant est conservé s'il existe ; sinon l'état
-  passe à « échec ».
+- `LoadRequest { path, quality, kind }` is a `Copy` message sent from the audio
+  thread to the loader through a single `Producer`/`Consumer` pair.
+- The loader calls `load_and_build_model()` with a `SystemSnapshot` captured
+  once, `dual_mono = false` and the initial prewarm deferred
+  (`LoadOptions::with_prewarm(Some(false))`).
+- Models with a native rate between 8 000 and 176 400 Hz are accepted and
+  resampled with `NamResampler`. Models that are not mono, or whose calibration
+  multipliers are not finite, are rejected.
+- The loader calls `set_max_buffer_size(4096)` and resets the model for a
+  4096-frame block, which covers 4× oversampling of the largest native block
+  (1024 frames).
+- Prewarm runs in steps of 1024 samples, with progress published to the UI. The
+  model cost is then measured with `measure_cost_ns_per_sample`.
+- For slimmable models, the requested quality is applied with
+  `set_slimmable_size(quality, None)` **outside real time**; `WavenetDyn`
+  models are then rebuilt with `try_slimmable_rebuild_from_pending` before
+  delivery.
+- `LoadOutcome::Loaded` carries the model and its metadata.
+  `LoadOutcome::Failed` carries a path and a fixed-size message, so the audio
+  thread has nothing to allocate.
+- Metadata (`model_memory_bytes`, `loudness`, `input_level_dbu`,
+  `output_level_dbu`, `weights_layout`, dispatch profile) is formatted outside
+  real time and published in the telemetry for the Model page.
+- If a load fails, the current model, if any, keeps playing; otherwise the
+  model state becomes "failed".
 
-### Propriété mémoire du modèle
+### Model and IR ownership
 
-Le thread audio possède un `ModelManager` (voir `src/nam/manager.rs`) et son
-`ModelSlot` :
+The audio thread owns a `ModelManager` (`src/nam/manager.rs`) and its
+`ModelSlot`:
 
-- `current` : modèle actif.
-- `pending` : modèle reçu mais non installable faute de place dans la file de
-  retrait.
-- `retired` : référence vers la file de retrait.
+- `current`: the active model;
+- `fading`: the previous model during the 10 ms model crossfade (480 frames at
+  48 kHz);
+- `parking`: two fixed slots for retired models when the retirement queue is
+  full;
+- `retired`: the producer end of the retirement queue.
 
-`ModelSlot::drop` pousse les modèles restants vers le chargeur. Si la file est
-pleine au shutdown, le modèle est volontairement oublié plutôt que désalloué
-sur le thread audio. C'est une fuite bornée de fin de processus, jamais un
-`drop()` temps réel.
+A retired model is pushed to the queue. If the queue is full, it is parked, and
+parked models are pushed again at the start of the next blocks. If both the
+queue and the parking slots are full, the model is deliberately leaked with
+`mem::forget` rather than freed on the audio thread, and the `retired_leaks`
+counter is incremented. The counter is shown on the DSP page and exported by
+`--metrics-json`; in normal operation it stays at zero.
 
-## Chemin audio normal
+`CabSlot` (`src/audio/cab.rs`) follows the same rules for cabinet IRs.
 
-Pour chaque cycle :
+When the slot is dropped at shutdown, the remaining models are pushed to the
+loader; if the queue is full at that point, they are leaked rather than freed
+on the audio thread. This is a bounded end-of-process leak, never a real-time
+`drop()`.
 
-1. Attendre la disponibilité d'un bloc de capture via les descripteurs `poll`
-   d'ALSA, puis vérifier `snd_pcm_avail_update()`.
-2. Si des frames se sont accumulées, jeter les plus anciennes et garder le bloc
-   le plus récent (compteur `discarded_frames`).
-3. Lire exactement un bloc (`snd_pcm_readi`, transferts partiels gérés).
-4. Convertir la capture en mono `f32`, canal d'entrée sélectionné.
-5. Calculer le gain d'entrée effectif :
-   `10^(gain_utilisateur_dB/20) × input_mult_adj`.
-6. Remplir `model_input = input × gain_entrée`.
-7. Appeler `StaticModel::process(model_input, model_output)`.
-8. Appliquer `model_output × 10^(gain_sortie_dB/20) × output_mult_adj`.
-9. Mélanger sec/traité (bypass 10 ms) vers `output`.
-10. Convertir vers le format/canaux de lecture.
-11. Attendre la capacité de lecture, écrire un bloc.
-12. Mettre à jour les télémesures (atomiques + histogramme 10 µs).
+## Audio path
 
-Aucun parsing, allocation, mutex, écriture disque ou log dans ce chemin. Le
-détecteur d'allocation global couvre les allocations Rust, y compris celles du
-moteur lié ; il ne couvre pas d'éventuels appels natifs externes.
+`BlockProcessor` (`src/audio/engine.rs`) owns the per-block state: gate, gain
+smoothers, bypass crossfade, oversampling factor and sample rate. Each cycle:
 
-## Tampon et reconfiguration
+1. Wait for a capture block through the ALSA `poll` descriptors, then check
+   `snd_pcm_avail_update()`.
+2. If frames have accumulated, drop the oldest ones and keep the most recent
+   block (`discarded_frames` counter).
+3. Read exactly one block (`snd_pcm_readi`, partial transfers handled).
+4. Convert the selected capture channel to mono `f32`.
+5. Check that FTZ/DAZ are still set (`stmxcsr`); restore them only if they are
+   missing, and count each restore in `ftz_restores`.
+6. Apply the gate to the dry input.
+7. Apply the input gain: `input × 10^(input_dB / 20) × input_mult_adj`.
+8. Run `StaticModel::process()`, with oversampling or resampling when active.
+9. Apply `output_mult_adj` and the output gain `10^(output_dB / 20)`.
+10. Apply the cabinet IR.
+11. Mix dry and processed signals (10 ms bypass crossfade).
+12. Convert to the playback format and channels, wait for playback space and
+    write one block.
+13. Update the telemetry (atomics and a 2048 × 10 µs histogram).
 
-Le tampon est une grandeur explicite envoyée à `snd_pcm_hw_params_set_buffer_size_near`.
-La période est négociée séparément ; ALSA peut ajuster les deux valeurs et
-impose un tampon multiple de la période. Le host valide la cible
-`2 × période ≤ tampon ≤ 8 × période`, puis affiche les valeurs effectives
-(période, tampon, nombre de périodes recalculé) dans l'en-tête.
+There is no parsing, allocation, mutex, disk write or logging on this path. The
+global allocation detector covers Rust allocations, including those of the
+linked engine; it does not cover native calls made by external libraries such
+as libasound.
 
-L'UI conserve une cible de période et de tampon. Modifier la période ajuste le
-tampon pour rester dans les bornes ; modifier le tampon avance par pas d'une
-période. Rien n'est appliqué avant `a`/`Entrée`.
+### Gain smoothing
 
-## Gate et activation
+Input and output gains have atomic targets and a 10 ms exponential smoother in
+the dB domain. When the smoothed value is within 1e-3 dB of its target, it
+snaps to the target and the gain is computed once per block, with the same
+arithmetic as a fixed gain (`source × (db_to_linear(target) × input_mult_adj)`).
+During a transition, the gain is recomputed for every sample with the same
+association, so a gain change produces no audible steps even with 1024-frame
+periods. Each smoother advances exactly once per sample, whichever path the
+block takes (model, no model, bypass, crossfade).
 
-Le gate est appliqué sur l'entrée mono, avant le gain utilisateur. L'énergie
-quadratique moyenne du bloc est comparée à des seuils linéaires (seuil
-d'ouverture, seuil de fermeture réglable par hystérésis), puis
-`DynamicHysteresis` applique un gain lissé avec hold/release. Le gate est
-désactivé par défaut.
+## Buffer and reconfiguration
 
-La précision d'activation (`Standard`/`Fast`) est poussée sur le thread audio
-via `set_activation_tls` avant chaque bloc. Le coût du modèle est mesuré hors
-temps réel après chargement avec `measure_cost_ns_per_sample`, puis publié dans
-la télémétrie et affiché dans les pages Ampli/Modèle.
+The buffer size is passed explicitly to
+`snd_pcm_hw_params_set_buffer_size_near`. The period is negotiated separately;
+ALSA may adjust both values and requires the buffer to be a multiple of the
+period. nam-tui requires `2 × period ≤ buffer ≤ 8 × period` and shows the
+negotiated values (period, buffer, resulting number of periods) in the header.
 
-## Rééchantillonnage
+The UI keeps a target period and buffer. Changing the period adjusts the buffer
+to stay within bounds; changing the buffer moves in steps of one period.
+Nothing is applied until `a` or `Enter` is pressed.
 
-Le host reste à 48 kHz. Un modèle dont le taux natif diffère est chargé à son
-taux natif (`reset(native_rate, 4096)`), puis un `NamResampler` host→modèle et
-modèle→host est construit hors RT. Le chemin audio appelle
-`process_input_mono`, traite le modèle, puis `process_output_mono` avec un
-carry préalloué pour les échantillons non consommés. La latence du resampler
-est ajoutée à la compensation du bypass, et l'oversampling est ignoré pendant
-le SRC. Les taux supportés vont de 8 000 à 176 400 Hz.
+## Gate and activation precision
+
+The gate runs on the dry mono input, before the user gain. The mean squared
+energy of each block is compared with an open threshold and a close threshold
+(open threshold minus the hysteresis), and nam-rs `DynamicHysteresis` applies a
+smoothed gain with hold and release. The gate is off by default.
+
+The activation precision (`Standard` or `Fast`) is set on the audio thread with
+`set_activation_tls` before each block, and on the loader thread before the
+cost measurement. The measured model cost is published in the telemetry and
+shown on the Amp and Model pages.
+
+## Resampling
+
+The host runs at 48 kHz. A model with a different native rate is reset at its
+native rate, and host→model and model→host `NamResampler`s are built outside
+real time. The audio path calls `process_input_mono`, runs the model, then
+`process_output_mono`, with a preallocated carry buffer for the samples that
+were not consumed. The resampler latency is added to the bypass delay
+compensation. Oversampling is disabled while a resampled model is active.
 
 ## Cabinet IR
 
-Les IR `.wav` sont chargés par l'UI hors temps réel avec `CabSimIr::load`,
-rééchantillonnés à 48 kHz et normalisés si demandé. Un `ConvEngine` UPOLS est
-construit avec des partitions de 64 samples et enveloppé dans `CabSimAdapter`.
-Le `CabSlot` audio reçoit l'adaptateur par file SPSC, applique la convolution
-en place après le modèle et le gain de sortie, puis retire l'ancien adaptateur
-vers le chargeur. La latence de partition est ajoutée au retard du chemin sec
-pour garder le bypass aligné. Le remplacement d'un IR est crossfadé sur 10 ms ;
-le retrait crossfade vers le signal sec. La queue de convolution de l'ancien IR
-est ensuite drainée par `drain_tail`, avec un fondu d'entrée de 10 ms, jusqu'à
-épuisement du budget. Aucun IR n'est chargé ou libéré sur le thread audio. Un test vérifie que le slot filtre bien l'impulsion quand il est actif
-et laisse le signal intact quand il est désactivé.
+`.wav` IRs are loaded by the UI thread, outside real time, with
+`CabSimIr::load`, resampled to 48 kHz and normalized when requested. A
+`ConvEngine` (uniformly partitioned overlap-save, 64-sample partitions) is
+built and wrapped in a `CabSimAdapter`. The audio `CabSlot` receives the adapter
+through an SPSC queue and applies the convolution in place after the model and
+the output gain, then retires the previous adapter to the loader.
 
-Les drapeaux `RtStatusFlags` sont partagés avec l'oversampling et la cabine ;
-les violations de contrat, l'entrée non finie et les erreurs de sous-bloc sont
-consommées une fois par bloc et signalées dans la télémétrie, sans I/O sur le
-thread audio.
+The partition latency is added to the dry-path delay to keep the bypass
+aligned. Replacing an IR crossfades over 10 ms; removing it crossfades to the
+dry signal. The previous IR's convolution tail is then drained with
+`drain_tail`, with a 10 ms fade-in, until its budget is spent. No IR is loaded
+or freed on the audio thread.
 
-Les modèles stéréo/multicanaux sont refusés au chargement : le host traite un
-signal mono et ne doit pas ignorer silencieusement le canal droit.
+`RtStatusFlags` are shared with oversampling and the cabinet. Contract
+violations, non-finite input and sub-block errors are read once per block and
+reported in the telemetry, without I/O on the audio thread.
 
-## Mesure
+Stereo and multichannel models are rejected at load time: nam-tui processes a
+mono signal and must not silently drop the right channel.
 
-Les références audio figées comparent les échantillons avec une tolérance
-**max ≤ 1e-6 et RMS ≤ 1e-6**. Cette tolérance couvre les différences de
-compilation (FMA, ordre de réduction) sans masquer un changement de DSP ; les
-goldens doivent être rejoués au premier passage de la CI publique sur un autre
-CPU. Les timers par étage sont désactivés par défaut. Quand `--metrics` est actif,
-la boucle audio ajoute des `Instant::now()` et des stores atomiques pour
-input, inférence, cabine et sortie ; aucune allocation ni I/O. Le snapshot
-JSON est écrit par l'UI après l'arrêt du moteur. `--bench` charge un modèle
-hors ALSA, utilise un signal déterministe, chauffe puis mesure des blocs
-16/32/64/128/256/512 en ns/échantillon, ticks TSC/échantillon et pourcentage
-du budget (5 passes, ≥1 s d'audio), et compare le changement de sous-modèle
-Container à une référence préchauffée, avec fenêtres de 10 ms. Un cas « note puis silence » couvre gate, IR et
-état du modèle. Le profil de dispatch (`specialized`/`dyn`) est publié dans
-le JSON et la page Modèle. Avec `--rt-hardening`, la TUI et le chargeur sont
-épinglés sur les `housekeeping_cpus` quand la liste est non vide.
+## Measurement
 
-## Messages partagés
+Frozen audio references compare samples with a tolerance of **max ≤ 1e-6 and
+RMS ≤ 1e-6** (see `CONTRIBUTING.md`). Critical paths are also locked with
+bit-exact tests (`to_bits`) against an independent reference.
 
-`SharedText` utilise un tableau d’`AtomicU8`, un compteur de séquence et un
-verrou d’écriture en `try_lock`. Le lecteur UI ne bloque jamais et retente en
-cas d’écriture concurrente ; un écrivain audio qui perd le verrou abandonne sa
-mise à jour. Les canaux sont séparés : `model_message` (audio), `loader_message`
-(chargeur), `notice` (audio), `alsa_message` (callback ALSA). Aucun accès
-non atomique ne subsiste.
+Per-stage timers are off by default. With `--metrics`, the audio loop adds
+`Instant::now()` calls and atomic stores around input, inference, cabinet and
+output; there is no allocation or I/O. The JSON snapshot is written by the UI
+after the engine stops.
 
-## Setup temps réel
+`--bench` loads a model without ALSA and uses a deterministic signal that is
+continuous across blocks. It warms up, then measures blocks of 16 to 512
+frames in ns/sample, TSC ticks/sample and percentage of the block budget, over
+5 passes of at least 1 s of audio (median, minimum, p95). It also compares a
+Container sub-model switch with a prewarmed reference, over 10 ms windows. A
+"note then silence" case covers the gate, the IR and the model state, with
+FTZ/DAZ disabled as a positive control. The dispatch profile (`specialized` or
+`dyn`) is published in the JSON and on the Model page.
 
-`src/rt.rs` délègue au module `rt_hardening` du crate : `mlockall_current`,
+With `--rt-hardening`, the UI and loader threads are pinned to the
+`housekeeping_cpus` returned by nam-rs when that list is not empty.
+
+## Shared messages
+
+`SharedText` is an array of `AtomicU8` with a sequence counter (seqlock) and a
+`try_lock` write guard. The UI reader never blocks: it copies the bytes, issues
+a `fence(Acquire)`, then re-reads the sequence and retries if a write happened
+in between, so it cannot return a torn value. An audio-thread writer that fails
+to take the guard drops its update. Channels are separate: `model_message`
+(audio), `loader_message` (loader), `notice` (audio) and `alsa_message` (ALSA
+error callback). There is no non-atomic shared access.
+
+## Real-time setup
+
+`src/rt.rs` delegates to the nam-rs `rt_hardening` module: `mlockall_current`,
 `promote_sched_fifo`, `disable_thp`, `request_cpu_dma_latency`,
-`select_optimal_cpu_with_receipt` et `set_cpu_affinity`. Le THP, le PM QoS et
-l'affinité sont activés par `--rt-hardening` ou le réglage persistant ; le
-scheduler et le mlock restent appliqués selon `--no-rt`/priorité.
+`select_optimal_cpu_with_receipt`, `set_cpu_affinity` and
+`apply_housekeeping_affinity`. THP, PM QoS and CPU affinity are enabled by
+`--rt-hardening` or the persistent setting; scheduling and memory locking follow
+`--no-rt` and `--rt-priority`.
 
-Les buffers audio, la delay line et le duplex ALSA sont préparés par session.
-Chaque modèle possède ses propres moteurs d'oversampling X2/X4, alloués par le
-chargeur avec le modèle ; le cabinet et les modèles survivent aux
-redémarrages de session. L'armement ALSA et le thread de chargement sont
-également préparés avant le passage en `SCHED_FIFO`. Le thread
-repasse en `SCHED_OTHER` au début de chaque session et autour de
-`duplex.recover_rt()` ; la configuration ALSA n'est donc pas exécutée en FIFO.
-Le hardening THP/PM QoS/affinité est opt-in et documenté comme global au
-processus/système.
+Audio buffers, the dry delay line and the ALSA duplex are prepared per session.
+Each model owns its own 2× and 4× oversampling engines, allocated by the loader
+together with the model; the cabinet and the models survive session restarts.
+ALSA arming and the loader thread are set up before switching to `SCHED_FIFO`.
+The audio thread drops back to `SCHED_OTHER` at the start of each session and
+around `Duplex::recover_rt()`, so ALSA configuration never runs under FIFO.
+THP, PM QoS and affinity settings are opt-in and documented as process-wide or
+system-wide.
 
 ## Oversampling
 
-Le chemin DSP peut suréchantillonner le modèle en 2× ou 4× avec
-`OversampleEngine`. Les buffers d'entrée/sortie suréchantillonnés sont
-préalloués (4 × 1024 frames), les moteurs 2× et 4× sont créés hors boucle
-temps réel, et le modèle est configuré pour un bloc maximal de 4096 frames.
-Le changement de facteur réinitialise le filtre concerné sans allocation.
-La latence du filtre (12 samples en 2×, 18 en 4×) est ajoutée à l'estimation
-logicielle et affichée dans l'en-tête et le panneau Signal.
+The DSP path can oversample the model by 2× or 4× with `OversampleEngine`.
+Oversampled input and output buffers are preallocated (4 × 1024 frames), the
+2× and 4× engines are created outside the real-time loop, and the model is
+configured for a maximum block of 4096 frames. Changing the factor resets the
+relevant filter without allocating. The filter latency reported by the engine
+(`latency_samples`) is added to the software latency estimate shown in the
+header and in the Signal panel.
 
-## Niveaux et écrêtage
+Oversampling changes the sound of the model (it is not more faithful to the
+original capture), so it is presented as an optional high-quality mode.
 
-Le thread audio calcule, sans allocation, la crête absolue du signal d'entrée
-après gain et du signal de sortie final (après bypass et gain de sortie). Le
-nombre d'échantillons dont la magnitude dépasse 1.0 est cumulé par session.
-Les valeurs sont publiées en atomiques (`input_peak`, `output_peak`,
-`input_clips`, `output_clips`) et affichées en dB avec une barre bornée à
--60 dB. Le calcul ajoute une passe linéaire sur le bloc, sans branche lourde.
+## Levels and clipping
 
-## Interface et compatibilité TTY
+Without allocating, the audio thread computes the absolute peak of the input
+after gain and of the final output (after bypass and output gain). Samples whose
+magnitude exceeds 1.0 are counted per session. The values are published as
+atomics (`input_peak`, `output_peak`, `input_clips`, `output_clips`) and shown
+in dB with a bar floored at −60 dB. The computation is one linear pass over the
+block.
 
-La mise en page est calculée à chaque frame à partir de la taille du terminal.
-Au-dessus de 100 colonnes et 28 lignes, un panneau Signal affiche des jauges
-Ratatui entrée/sortie, la latence et un sparkline de charge DSP (8 s) ; la
-partie droite est une page de réglages. Une barre `Tabs` sélectionne les pages
-**Ampli / DSP / Cabinet / Audio / Modèle / Presets**. La page Audio liste les PCM `hw:`
-duplex via libasound et permet de changer période, périodes, tampon, canal,
-priorité RT et mode temps réel. Le sélecteur de modèles utilise une table avec
-scrollbar. En dessous de 100 colonnes ou 28 lignes, l'en-tête est replié et la
-page occupe toute la largeur. En dessous de 60x18, un écran « terminal trop
-petit » est affiché. Les barres sont en ASCII, les couleurs sont ANSI standard
-et les états sont aussi portés par du texte (`[actif]`, `ON`/`OFF`, `clip E/S`).
+## Interface and terminal compatibility
+
+The layout is recomputed on every frame from the terminal size. From 100
+columns and 28 rows, a Signal panel shows input and output gauges, the latency
+and an 8 s DSP load sparkline; the right-hand side shows the settings of the
+current page. A `Tabs` bar selects the **Amp / DSP / Cabinet / Audio / Model /
+Presets** pages. The Audio page lists duplex `hw:` PCMs through libasound and
+changes period, periods, buffer, channel, RT priority and real-time mode. The
+model selector is a table with a scrollbar. Below 100 columns or 28 rows, the
+header collapses and the page uses the full width. Below 60 × 18, a "terminal
+too small" screen is shown. Bars are ASCII, colours are standard ANSI, and
+every state is also given as text (`ON`/`OFF`, clip counters), so the interface
+works on a plain TTY.
 
 ## Presets
 
-Les presets sont des fichiers JSON dans `$XDG_CONFIG_HOME/nam-tui/presets/`.
-Ils réutilisent exactement le schéma `Settings` : modèle et hash portable,
-IR, gains, gate, qualité, modes adaptatifs, période/tampon, périphérique,
-priorité RT et hardening. La page Presets permet de charger un preset ou de
-sauvegarder l'état courant sous un nom validé (64 caractères max, pas de
-séparateur de chemin).
+Presets are JSON files in `$XDG_CONFIG_HOME/nam-tui/presets/` (default
+`~/.config/nam-tui/presets/`). They use the same schema as `Settings`: model and
+portable hash, IR, gains, gate, quality, adaptive modes, period and buffer,
+device, RT priority and hardening. The Presets page loads a preset or saves the
+current state under a validated name (at most 64 characters, no path
+separator).
 
-## Persistance et rollback
+## Persistence and rollback
 
-Au démarrage, `settings.json` fournit une configuration de base ; les arguments
-CLI sont appliqués par-dessus. Le fichier contient uniquement des valeurs
-sérialisables (pas de buffers). Il est écrit de manière atomique à la sortie de
-l'UI. Le thread audio publie le périphérique réellement ouvert afin qu'un
-redémarrage raté ne sauvegarde pas une cible invalide.
+At startup, `settings.json` (`$XDG_CONFIG_HOME/nam-tui/`) provides the base
+configuration and command-line options are applied on top. The file only
+contains serializable values. It is written atomically (temporary file, then
+rename) when the UI exits. The audio thread publishes the device it actually
+opened, so a failed restart does not save an invalid target. Settings files
+written by 0.2.0 load unchanged.
 
-Le wrapper de session conserve la dernière configuration valide. Si
-l'ouverture d'une nouvelle configuration échoue pendant la phase de setup,
-il rouvre l'ancienne, publie un message et ne transforme pas l'erreur en fatal.
-Un échec d'exécution après démarrage reste fatal ; un second échec de setup
-après rollback l'est aussi.
+The session wrapper keeps the last valid configuration. If opening a new
+configuration fails during setup, it reopens the previous one and publishes a
+message instead of failing. A runtime error after startup is fatal, and so is a
+second setup failure after a rollback.
 
-## Diagnostic de lancement et ordonnancement
+## Startup check
 
-Le thread de chargement est créé avant le passage en `SCHED_FIFO` et force
-malgré tout `SCHED_OTHER` à son démarrage, pour rester sûr si son cycle de vie
-change. Il vit désormais pendant toute la durée du moteur audio, à travers les
-reconfigurations de session.
+`nam-tui --check` runs a static check without starting the audio engine:
+kernel version (≥ 6.3 required), architecture and instruction set
+(x86-64-v3), `/dev/snd`, cards and duplex PCMs, `RLIMIT_RTPRIO` against the
+requested priority, `RLIMIT_MEMLOCK`, and the model and IR directories. Each
+item is reported as `OK`, `WARN`, `FAIL` or `INFO`; the exit status is non-zero
+when at least one item fails. It does not replace a full real-time audit.
 
-## Diagnostic de lancement
+The loader thread is created before the audio thread switches to `SCHED_FIFO`
+and forces `SCHED_OTHER` when it starts, so it stays safe if its lifecycle
+changes. It lives as long as the audio engine, across session
+reconfigurations.
 
-`nam-tui --check` exécute un diagnostic statique : architecture, jeu
-d'instructions, noyau, `/dev/snd`, cartes et PCM duplex, limites RTPRIO et
-MEMLOCK, mémoire verrouillée, ordonnancement courant, modèles et IR. Il ne
-démarre pas le moteur audio et ne remplace pas l'audit RT complet.
+## ALSA reconfiguration from the UI
 
-## Reconfiguration ALSA depuis l'UI
+Latency parameters cannot be changed on an open PCM stream. The UI therefore
+keeps a draft (`period`, `buffer`, `input_channel`, device, RT priority), and
+`a` applies it:
 
-Les paramètres de latence ne sont pas modifiables sur un flux PCM déjà ouvert.
-L'UI maintient donc un brouillon (`period`, `buffer`, `input_channel`,
-périphérique, priorité RT) et `a` applique l'ensemble :
+1. The UI builds an `EngineConfig` without a model, with period, buffer, device
+   and RT parameters, and stores it in `EngineShared::pending_config`.
+2. It sends `AudioCommand::Reconfigure`.
+3. The audio thread ends the current session, closes the PCMs and drops back to
+   `SCHED_OTHER`. The loader keeps running.
+4. The session loop (`run_engine`) reads `pending_config`, prepares the new
+   session outside real time, then switches to `SCHED_FIFO`.
+5. The persistent `ModelManager` and `CabSlot` keep the model, the IR, the
+   oversampling engines, gains, bypass and quality target. No model or IR file
+   is read again for a period or buffer change.
 
-1. L'UI construit un `EngineConfig` sans modèle, avec période, tampon,
-   périphérique et paramètres RT, et le dépose dans
-   `EngineShared::pending_config`.
-2. Elle envoie `AudioCommand::Reconfigure`.
-3. Le thread audio termine la session courante, ferme les PCM et repasse en
-   `SCHED_OTHER`. Le chargeur persiste.
-4. La boucle de session (`run_engine`) relit `pending_config` et prépare la
-   nouvelle session hors RT, puis active `SCHED_FIFO`.
-5. Le `ModelManager` et le `CabSlot` persistants conservent modèle, IR,
-   moteurs d'oversampling, gains, bypass et cible de qualité. Aucun fichier de
-   modèle ou d'IR n'est relu pour un changement de période/tampon.
+An open error during setup restores the last valid session; a runtime error
+after startup is fatal. Parameters stay drafts until `a` or `Enter` is pressed.
 
-Une erreur d'ouverture pendant le setup restaure la dernière session valide.
-Une erreur d'exécution après démarrage reste fatale. Les paramètres restent des
-brouillons tant que `a`/`Entrée` n'a pas été utilisé.
+## Initial model
 
-## Modèle initial
+If `--model` is not given, `models::first_available_model` scans the
+configured directories, sorts the models and picks the first valid one. The
+path is stored in `desired_model`, which only the loader writes, once a load has
+been accepted.
 
-Au démarrage, si `--model` n'est pas fourni, `models::first_available_model`
-parcourt les répertoires configurés, trie les modèles et choisit le premier
-modèle valide. Le chemin est mémorisé dans `desired_model` ; la session
-persistante n'a pas besoin de le recharger après une reconfiguration ALSA.
+## Quality
 
-## Qualité
+The quality target is an atomic value between 0 and 1 set by the UI.
 
-La cible de qualité est une valeur atomique 0..1 réglée par l'UI.
+- Slimmable models (`Container`, `WavenetDyn`): after the target has been
+  stable for 1 s, the host sends a `LoadRequest` of kind `Quality` with the same
+  path. The loader reloads the model and applies the quality outside real time
+  (see Model loading). The current model keeps playing until the new one is
+  installed, then the two are crossfaded over 10 ms and the old one is retired.
+- Models without slimmable support show "not adjustable", and no reload is
+  started.
+- The nam-rs `AdaptiveCompute` state machine runs in the manager:
+  - `Off`: no adaptation;
+  - `Conservative`: `Full → Reduced` above 70 % load, `Reduced → Minimal`
+    above 85 %, recovery below 35 % and 42.5 %;
+  - `Aggressive`: `Full → Reduced` above 55 %, `Reduced → Minimal` above 70 %,
+    recovery below 27.5 % and 35 %.
 
-- Modèle `Container` slimmable : le host attend 400 ms de stabilité de la
-  cible, envoie une `LoadRequest` de type `Quality` avec le même chemin, et le
-  chargeur applique la qualité hors temps réel. Le modèle courant continue de
-  jouer jusqu'à l'installation du nouveau. L'échange est crossfadé sur 10 ms
-  avec l'ancien modèle, puis celui-ci est retiré vers le chargeur.
-- Modèle `WavenetDyn` : la requête est staged via `set_slimmable_size`, puis
-  `try_slimmable_rebuild_from_pending` effectue le rebuild de canaux hors RT
-  avant la livraison.
-- Modèle sans conteneur slimmable : la qualité est affichée « non réglable » et
-  aucun rechargement n'est lancé.
-- Le FSM `AdaptiveCompute` du crate est utilisé dans le manager :
-  - `Off` : aucune adaptation ;
-  - `Conservative` : `Full→Reduced` au-dessus de 70 %, `Reduced→Minimal`
-    au-dessus de 85 %, récupération sous 35 %/42,5 % ;
-  - `Aggressive` : `Full→Reduced` au-dessus de 55 %, `Reduced→Minimal`
-    au-dessus de 70 %, récupération sous 27,5 %/35 %.
-  Trois blocs consécutifs confirment une dégradation, cinq une récupération.
-- La cible effective est `min(curseur utilisateur, slimmable_size())` :
-  l'automate ne peut que descendre sous le plafond utilisateur.
-- Une remontée attend 10 s après le dernier changement de qualité ; une
-  descente est immédiate. Le chargement garde son debounce de 1 s.
-- Après une descente depuis un niveau L, les remontées vers L sont bloquées
-  30 s, puis 60 s, 120 s… jusqu'à 10 min. Un maintien réussi remet le compteur
-  à zéro ; changement de modèle, de curseur ou de mode efface l'historique.
-  Le délai restant est publié dans la télémétrie.
-- L'automate est remis à `Full` après l'installation d'un modèle chargé pour la
-  qualité.
-- `SlimOverride` : `Auto`, `ForceFull` (1.0), `ForceLite` (0.25).
-- La télémétrie expose l'état FSM, le plafond utilisateur et la qualité
-  effective.
-- Un échec de rechargement de qualité désactive les rechargements de qualité
-  jusqu'au prochain chargement utilisateur.
-- Aucune transition de qualité n'est exécutée sur le thread audio.
+  Three consecutive blocks confirm a degradation, five a recovery. nam-tui
+  never skips layers: `set_effective_layers` is not used, and LSTM layers are
+  never skipped.
+- The effective target is `min(user setting, slimmable_size())`: adaptation can
+  only go below the user's ceiling.
+- Going down is immediate; going up waits 10 s after the last quality change.
+- After a drop from level L, rises back to L are blocked for 30 s, then 60 s,
+  120 s and so on, up to 10 minutes. A successful hold resets the back-off; a
+  model, slider or mode change clears the history. The remaining delay is
+  published in the telemetry.
+- The state machine is reset to `Full` after a quality reload is installed.
+- **Quality lock** (`SlimOverride`): `Auto`, `ForceFull` (1.0), `ForceLite`
+  (0.25). It applies even when adaptation is `Off`.
+- The telemetry exposes the state machine, the user ceiling and the effective
+  quality.
+- A failed quality reload disables quality reloads until the next model chosen
+  by the user.
+- No quality transition runs on the audio thread.
 
-## Négociation ALSA
+## ALSA negotiation
 
-- Capture et lecture sont négociées séparément.
-- Formats essayés dans l'ordre : `FLOAT_LE`, `S32_LE`, `S16_LE`.
-- Capture : canaux de `input_channel + 1` jusqu'au maximum du PCM.
-- Lecture : deux canaux d'abord, puis un, puis les canaux supérieurs.
-- Host 48 000 Hz ; modèle natif rééchantillonné si nécessaire (`NamResampler`).
-- Période entière, tampon multiple de la période, au moins deux périodes.
-- Si les périodes réelles diffèrent entre capture et lecture, le plus petit
-  bloc est utilisé et `avail_min` est ajusté sur les deux flux.
-- Si la période/le tampon réels diffèrent de la demande, l'écart est affiché
-  et journalisé ; aucune configuration supérieure à 1024 frames n'est acceptée.
+- Capture and playback are negotiated separately.
+- Formats are tried in order: `FLOAT_LE`, `S32_LE`, `S16_LE`.
+- Capture: from `input_channel + 1` channels up to the PCM maximum.
+- Playback: two channels first, then one, then more.
+- The host runs at 48 000 Hz; models at other rates are resampled
+  (`NamResampler`).
+- Integer period, buffer a multiple of the period, at least two periods.
+- If capture and playback end up with different periods, the smaller block is
+  used and `avail_min` is set on both streams.
+- If the actual period or buffer differs from the request, the difference is
+  shown and logged; no configuration above 1024 frames is accepted.
 
-## Démarrage et synchronisation
+## Startup and synchronization
 
-1. Paramètres matériels et logiciels.
-2. `prepare()` sur les deux flux.
-3. Tentative de `snd_pcm_link(playback, capture)`.
-4. Amorçage de la lecture avec deux blocs de silence : le premier bloc de
-   capture arrive après une période, et le second donne la marge nécessaire au
-   premier passage NAM sans sous-run de démarrage.
-5. `start()` de la lecture (le capture suit si lié), sinon `start()` des deux.
-6. `start_threshold` est réglé au-dessus de la taille du tampon pour empêcher
-   tout auto-démarrage, y compris lors de l'amorçage de deux blocs.
+1. Hardware and software parameters.
+2. `prepare()` on both streams.
+3. Attempt `snd_pcm_link(playback, capture)`.
+4. Prime playback with two blocks of silence: the first capture block arrives
+   after one period, and the second block gives the first NAM pass enough
+   margin to avoid a startup underrun.
+5. `start()` playback (capture follows when linked), otherwise `start()` both.
+6. `start_threshold` is set above the buffer size, so no stream starts on its
+   own, including while priming the two blocks.
 
-La liaison est optionnelle. En cas d'échec, les flux démarrent séparément et la
-télémesure l'indique.
+Linking is optional. If it fails, the streams start separately and the
+telemetry shows it.
 
-## Récupération
+## Recovery
 
-- `EPIPE` : distingue surrun capture et sous-run lecture, incrémente le bon
-  compteur, dissocie si nécessaire, jette l'état, prépare, ré-amorce, relie si
-  possible, redémarre.
-- `ESTRPIPE` : reconstruction complète via `recover_rt()`, sans tentative de
-  reprise immédiatement annulée.
-- `EAGAIN` : attente et reprise, jamais de busy-spin.
-- Transferts partiels : boucles avec budget de temps.
-- `ENODEV` : erreur fatale affichée.
-- Retard de lecture : le bloc est abandonné, `playback_timeouts` est
-  incrémenté et la récupération passe par `recover_rt()`.
-- Toutes les récupérations ALSA passent par `Duplex::recover_rt()`, qui suspend
-  `SCHED_FIFO` avant `snd_pcm_drop/arm` et le restaure ensuite.
-- Backlog de capture : au-delà d'une demi-période d'avance, les frames les plus
-  anciennes sont lues et jetées pour privilégier l'entrée fraîche.
+- `EPIPE`: distinguishes capture overrun from playback underrun, increments the
+  matching counter, unlinks if needed, drops the state, prepares, primes,
+  relinks if possible and restarts.
+- `ESTRPIPE`: full rebuild through `recover_rt()`, without an immediate resume
+  attempt that would be cancelled.
+- `EAGAIN`: wait and retry, never busy-spin.
+- Partial transfers: loops with a time budget.
+- `ENODEV` (device unplugged): the engine stops cleanly and the error is shown;
+  restart nam-tui after reconnecting the device. Automatic reconnection is
+  planned ([proposal](proposals/enodev-reconnect.md)).
+- Late playback: the block is dropped, `playback_timeouts` is incremented and
+  recovery goes through `recover_rt()`.
+- Every ALSA recovery goes through `Duplex::recover_rt()`, which suspends
+  `SCHED_FIFO` before `snd_pcm_drop`/re-arming and restores it afterwards.
+- Capture backlog: beyond half a period of lead, the oldest frames are read and
+  discarded so that fresh input takes priority.
 
-## Gains, bypass
+## Gains and bypass
 
-- Gains entrée/sortie : cibles atomiques, lissage exponentiel 10 ms.
-- Calibration du modèle : multiplicateurs fixes appliqués autour du modèle.
-- Bypass : le modèle continue de tourner ; fondu linéaire sec/traité sur 480
-  échantillons à 48 kHz (10 ms). Le signal sec est l'entrée brute (unit gain).
+- Input and output gains: atomic targets, 10 ms smoothing (see Gain smoothing).
+- Model calibration: fixed multipliers applied around the model.
+- Bypass: the model keeps running; linear dry/processed crossfade over 480
+  samples at 48 kHz (10 ms). The dry signal is the raw input at unity gain.
 
-## Télémesures
+## Telemetry
 
-- Temps de traitement : conversions + gains + `process()`.
-- Temps de cycle : lecture + traitement + attente/écriture.
-- Histogramme 2048 × 10 µs pour p50/p95/p99/p99.9 ; maximum séparé.
-- Charge DSP moyenne = temps de traitement / budget de période.
-- Délais ALSA capture/lecture et estimation logicielle :
-  `(délai capture + délai lecture + bloc) / taux`, hors ADC/DAC.
-- Xruns, frames jetées, cycles en retard, allocations Rust audio, état du
-  chargeur.
+- Processing time: conversions, gains and `process()`.
+- Cycle time: read, processing, wait and write.
+- 2048 × 10 µs histogram for p50, p95, p99 and p99.9, plus a separate maximum.
+- Average DSP load: processing time divided by the period budget.
+- ALSA capture and playback delays, and a software latency estimate:
+  `(capture delay + playback delay + block) / rate`, excluding ADC/DAC.
+- Xruns, discarded frames, late cycles, Rust allocations on the audio thread,
+  loader state, `retired_leaks` and `ftz_restores`.
 
-## Prérequis durs
+## Hard requirements
 
-- `x86-64-v3` sur x86_64, ou NEON sur aarch64.
-- Linux ≥ 6.3 pour les delay-lines `memfd`.
-- Rust ≥ 1.99.
+- `x86-64-v3` on x86_64 (AVX2, FMA, BMI1/2, F16C, LZCNT, MOVBE), or NEON on
+  aarch64.
+- Linux ≥ 6.3, for the `memfd` delay lines of nam-rs (`MFD_NOEXEC_SEAL`).
+- Rust ≥ 1.99 to build.
 
 ## Modules
 
-- `src/audio/duplex.rs` : PCM, démarrage, attentes et récupération.
-- `src/audio/engine.rs` : boucle de traitement et télémétrie.
-- `src/nam/loader.rs` : chargement hors RT.
-- `src/nam/manager.rs` : possession des modèles, files de retrait, qualité.
-- `src/ipc.rs` : files SPSC découpées en endpoints uniques
-  `Producer`/`Consumer` ; commandes UI/audio.
+- `src/main.rs`: startup, thread creation, shutdown.
+- `src/cli.rs`: command-line parsing and validation.
+- `src/check.rs`: `--check`.
+- `src/rt.rs`: real-time setup through nam-rs.
+- `src/audio/engine.rs`: session loop and `BlockProcessor`.
+- `src/audio/duplex.rs`: PCM startup, waits and recovery.
+- `src/audio/{gate,dsp,cab,convert,buffers}.rs`: gate, gain smoothing and
+  bypass, cabinet slot, sample conversion, preallocated buffers.
+- `src/alsa/`: libasound bindings, device listing, PCM negotiation.
+- `src/nam/loader.rs`: loading outside real time.
+- `src/nam/manager.rs`: model ownership, retirement queues, quality.
+- `src/ipc.rs`: SPSC queues split into single `Producer`/`Consumer` ends;
+  UI/audio commands.
+- `src/telemetry.rs`: atomic counters, histogram, `SharedText`.
+- `src/settings.rs`: settings and presets.
+- `src/ui/`: interface and pages.
+- `src/bench.rs`, `src/metrics.rs`: `--bench` and `--metrics-json`.
+- `src/alloc_audit.rs`: allocation detector for the audio thread.
 
-## Choix volontairement non faits
+## Deliberate non-goals (for now)
 
-- Pas de MMAP en v0 (à comparer plus tard).
-- Pas de FIFO logiciel supplémentaire.
-- Pas de backend multiple.
-- Pas de MIDI/pédalier.
-- Pas de PM QoS, affinité CPU, IRQ, governor ou PREEMPT_RT appliqués
-  automatiquement.
-- Pas de LV2, Lilv ou plugin externe.
+- No ALSA MMAP access yet (to be measured against read/write access).
+- No extra software FIFO between capture and playback.
+- No other audio backend.
+- No MIDI or footswitch control yet.
+- No IRQ priority, CPU governor or PREEMPT_RT change, ever, from nam-tui
+  itself. PM QoS, THP and CPU affinity are only applied with `--rt-hardening`.
+- No LV2, Lilv or external plugin host.
