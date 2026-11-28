@@ -4,41 +4,54 @@ All dates are UTC. Format: Keep a Changelog.
 
 ## [0.2.1] - 2026-11-28 "El Finlandés"
 
-### Added
+### Fixed
 
-- End-to-end tests for constant-gain reference equality and path smoothing.
-- Test saturation coverage for model/IR retirement parking.
-- `retired_leaks` and `ftz_restores` telemetry counters.
-- English user interface, CLI, diagnostics and documentation.
-- Shellcheck CI stage and startup CPU checks.
+- `SharedText` (status messages shared between threads) could return a torn
+  value on weakly ordered CPUs: the writer now issues a release fence before
+  writing the bytes, and the reader an acquire fence before re-reading the
+  sequence. Found by Miri; no effect on x86 in practice.
+- Gain changes are now smoothed per sample during a transition, so turning a
+  gain no longer produces audible steps with 512- and 1024-frame periods. At
+  rest the gain is applied exactly as in 0.2.0 (bit-identical output).
+- Retired models and IRs are no longer leaked when the return queue to the
+  loader is full: they are parked and handed back on later blocks. A
+  `retired_leaks` counter reports the last-resort case.
+- FTZ/DAZ are checked on every block and restored if something cleared them
+  (`ftz_restores` counter).
+- The DSP load graph used an automatic scale, so any constant load filled the
+  whole graph; it now uses a fixed 0–100 % scale.
+- Level meter labels in the header, and the quality display for models whose
+  quality cannot be adjusted.
+- `--check` now verifies the kernel version (6.3 or later) instead of only
+  printing it, compares `RLIMIT_RTPRIO` with the requested priority, and exits
+  with a non-zero status when a check fails.
+- An internal helper that dereferenced a raw pointer is now an `unsafe fn`, and
+  the libasound error callback pointer is atomic on the C side.
+- README: wrong NeuralAmpModeler-rs link, stale notes, the IR directory
+  (`~/.local/share/nam/irs`), the `--rate` description (models at other rates
+  are resampled) and the expected glibc error message.
 
 ### Changed
 
-- Per-sample gain smoothing during transitions, with an exact fixed-gain path at rest.
-- Startup check validates kernel, rtprio and memlock with actionable messages.
-- Device examples use stable `hw:CARD=<id>,DEV=<n>` names.
-- Public roadmap and release procedure.
+- The interface, command-line help, messages, scripts and documentation are in
+  English.
+- `--list-devices` shows stable card names (`hw:CARD=<id>,DEV=<n>`), and the
+  examples use them.
+- `--help` fits in 80 columns and lists the default model, IR, settings and
+  preset locations.
+- `run.sh` checks for AVX2 and FMA before starting the binary.
+- The README and the documentation were rewritten and checked against the
+  code.
 
-### Fixed
+### Added
 
-- `desired_model` no longer published before a successful load.
-- Concurrent `SharedText` writers and reader ordering.
-- UI rollback flag arming.
-- Model-switch click with oversampling.
-- Outgoing model uses its own input calibration during a fade.
-- DSP load is computed from counter deltas, not a lifetime average.
-- Model and IR no longer reload from disk on every buffer change.
-- Adaptive quality oscillation; SlimOverride in `Off` mode.
-- `poll` errno sign and ALSA error-handler pointer lifetime.
-- Loader wakeups reduced to 100 Hz.
-- Oversampling telemetry after a resampled model.
-
-### Known limits
-
-- No hot USB reconnect after `ENODEV`; restart the application.
-- Linux kernel >= 6.3, glibc 2.39 tested, x86-64-v3 only.
-- No dBu calibration, MusicalNoiseGate or silence detector.
-- Partial hardware ALSA coverage; `snd-aloop` local only.
+- `AGENTS.md`: rules for coding agents, including the real-time constraints.
+- A `SAFETY` justification for every `unsafe` block; undocumented `unsafe`
+  blocks and unsafe operations in `unsafe fn` are now compile errors.
+- Tests: bit-exact constant-gain reference, identical smoothing time on every
+  path, no gain steps on a 12 dB change, retirement queue saturation, fixed
+  scale of the DSP load graph.
+- CI: shellcheck on the scripts.
 
 ## [0.2.0] - 2026-11-26 "El Finlandés"
 

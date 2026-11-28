@@ -6,7 +6,6 @@ rust-version = "1.99"
 description = "Minimal TUI for nam-rs, straight to ALSA. Chasing latency."
 authors = ["Vincent Bonnevialle"]
 repository = "https://github.com/Spinrad/nam-tui"
-homepage = "https://github.com/Spinrad/nam-tui"
 license = "BSD-3-Clause"
 readme = "README.md"
 keywords = ["audio", "alsa", "guitar", "nam", "terminal"]

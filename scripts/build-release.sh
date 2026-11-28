@@ -85,11 +85,13 @@ fi
     printf 'target=%s\n' "$(rustc -vV | awk '/^host:/{print $2}')"
     printf 'rustc=%s\n' "$(rustc --version)"
 } > "$stage/BUILD-INFO.txt"
+manifest=$(mktemp)
 (
     cd "$stage"
     find . -type f ! -name SHA256SUMS -printf '%P\0' \
-        | sort -z | xargs -0 sha256sum > SHA256SUMS
+        | sort -z | xargs -0 sha256sum > "$manifest"
 )
+mv "$manifest" "$stage/SHA256SUMS"
 
 out="$root/dist"
 mkdir -p "$out"

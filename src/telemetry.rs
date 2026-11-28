@@ -91,6 +91,11 @@ impl FormatCode {
 /// byte-buffer seqlock, every buffer access is atomic, so concurrent read/write
 /// is not a data race.  Writers never block: a writer that loses the lock drops
 /// its update, which is appropriate for diagnostic text on the audio thread.
+/// Seqlock shared by the audio/UI threads. The writer marks the sequence odd
+/// before touching bytes and publishes with a release fence; the reader copies
+/// with relaxed loads, then uses an acquire fence and re-reads the sequence.
+/// Atomic byte loads/stores are used because safe Rust cannot read a `[u8]`
+/// concurrently without a data race.
 pub struct SharedText {
     seq: AtomicU32,
     len: AtomicU32,
@@ -129,7 +134,8 @@ impl SharedText {
             return;
         };
         let length = value.len().min(TEXT_CAPACITY);
-        self.seq.fetch_add(1, Ordering::AcqRel);
+        self.seq.fetch_add(1, Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
         for (slot, byte) in self.buffer.iter().zip(value.iter()).take(length) {
             slot.store(*byte, Ordering::Relaxed);
         }

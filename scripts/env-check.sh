@@ -16,8 +16,8 @@ warnings=0
 
 section() { printf '\n== %s ==\n' "$1"; }
 ok()      { printf '  %sOK%s   %s\n' "$C_OK" "$C_OFF" "$1"; }
-warn()    { printf '  %sATTENTION%s %s\n' "$C_WARN" "$C_OFF" "$1"; warnings=$((warnings + 1)); }
-err()     { printf '  %sERREUR%s %s\n' "$C_ERR" "$C_OFF" "$1"; errors=$((errors + 1)); }
+warn()    { printf '  %sWARNING%s %s\n' "$C_WARN" "$C_OFF" "$1"; warnings=$((warnings + 1)); }
+err()     { printf '  %sERROR%s %s\n' "$C_ERR" "$C_OFF" "$1"; errors=$((errors + 1)); }
 have()    { command -v "$1" >/dev/null 2>&1; }
 
 section "System"
@@ -26,13 +26,13 @@ if [ -r /etc/os-release ]; then
     . /etc/os-release
     ok "Distribution : ${PRETTY_NAME:-unknown}"
 else
-    warn "Fichier /etc/os-release unreadable"
+    warn "Cannot read /etc/os-release"
 fi
 ok "Kernel : $(uname -srm)"
 arch=$(uname -m)
 printf '  Info  Architecture : %s\n' "$arch"
 if [ "$arch" != "x86_64" ] && [ "$arch" != "aarch64" ]; then
-    err "Unsupported architecture : $arch (x86_64 ou aarch64 expected)"
+    err "Unsupported architecture: $arch (x86_64 or aarch64 expected)"
 fi
 
 kernel_release=$(uname -r | cut -d- -f1)
@@ -40,9 +40,9 @@ kernel_major=$(printf '%s' "$kernel_release" | cut -d. -f1)
 kernel_minor=$(printf '%s' "$kernel_release" | cut -d. -f2)
 if [ -n "$kernel_major" ] && [ -n "$kernel_minor" ] \
    && { [ "$kernel_major" -gt 6 ] || { [ "$kernel_major" -eq 6 ] && [ "$kernel_minor" -ge 3 ]; }; }; then
-    ok "Kernel ≥ 6.3 (memfd MFD_NOEXEC_SEAL)"
+    ok "Kernel >= 6.3 (memfd MFD_NOEXEC_SEAL)"
 else
-    err "The NAM engine requires Linux ≥ 6.3 (detected kernel : $kernel_release)"
+    err "The NAM engine requires Linux >= 6.3 (detected kernel: $kernel_release)"
 fi
 
 section "CPU"
@@ -62,17 +62,17 @@ if [ "$arch" = "x86_64" ]; then
     if [ -z "$missing" ]; then
         ok "All required x86-64-v3 instructions are present"
     else
-        err "Instructions missing :$missing"
+        err "Missing instructions:$missing"
     fi
 elif [ "$arch" = "aarch64" ]; then
     if grep -qw asimd /proc/cpuinfo || grep -qw neon /proc/cpuinfo; then
-        ok "NEON/ASIMD present (baseline aarch64)"
+        ok "NEON/ASIMD present (aarch64 baseline)"
     else
         err "NEON/ASIMD absent"
     fi
 fi
 
-section "Chaine Rust (≥ 1.99)"
+section "Rust toolchain (>= 1.99)"
 rustc_ok=0
 if have rustc; then
     rustc_version=$(rustc --version)
@@ -83,7 +83,7 @@ if have rustc; then
     if [ -n "$major" ] && [ -n "$minor" ] \
        && { [ "$major" -gt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -ge 99 ]; }; }; then
         rustc_ok=1
-        ok "rustc PATH ≥ 1.99"
+        ok "rustc in PATH >= 1.99"
     fi
 fi
 if [ -x "$HOME/.cargo/bin/rustc" ]; then
@@ -95,7 +95,7 @@ if [ -x "$HOME/.cargo/bin/rustc" ]; then
     if [ -n "$major" ] && [ -n "$minor" ] \
        && { [ "$major" -gt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -ge 99 ]; }; }; then
         rustc_ok=1
-        ok "rustc rustup ≥ 1.99"
+        ok "rustup rustc >= 1.99"
     fi
 fi
 if [ "$rustc_ok" -eq 0 ]; then
@@ -111,7 +111,7 @@ if [ -x "$HOME/.cargo/bin/cargo" ]; then
     cargo_ok=1
 fi
 if [ "$cargo_ok" -eq 0 ]; then
-    err "cargo introuvable"
+    err "cargo not found"
 fi
 if have cargo; then
     path_cargo_version=$(cargo --version | awk '{print $2}')
@@ -120,7 +120,7 @@ if have cargo; then
     if [ -n "$path_major" ] && [ -n "$path_minor" ] \
        && { [ "$path_major" -lt 1 ] || { [ "$path_major" -eq 1 ] && [ "$path_minor" -lt 99 ]; }; } \
        && [ -x "$HOME/.cargo/bin/cargo" ]; then
-        warn "cargo du PATH is $path_cargo_version ; utilisez $HOME/.cargo/bin/cargo (≥ 1.99)"
+        warn "cargo in PATH is $path_cargo_version; use $HOME/.cargo/bin/cargo (>= 1.99)"
     fi
 fi
 rustup_bin=""
@@ -130,47 +130,47 @@ elif [ -x "$HOME/.cargo/bin/rustup" ]; then
     rustup_bin="$HOME/.cargo/bin/rustup"
 fi
 if [ -n "$rustup_bin" ]; then
-    printf '  Info  Toolchains rustup :\n'
+    printf '  Info  rustup toolchains:\n'
     "$rustup_bin" toolchain list 2>/dev/null | sed 's/^/        /'
 else
     warn "rustup missing: check that rustc/cargo >= 1.99 are installed"
 fi
 if [ -f Cargo.lock ]; then
-    ok "Cargo.lock present (dependances verrouillees)"
+    ok "Cargo.lock present (locked dependencies)"
 else
-    err "Cargo.lock absent a la racine du projet"
+    err "Cargo.lock missing from the project root"
 fi
 if [ -f .cargo/config.toml ]; then
     if [ "$arch" = "x86_64" ] && ! grep -q 'x86-64-v3' .cargo/config.toml; then
-        err ".cargo/config.toml without cible x86-64-v3"
+        err ".cargo/config.toml does not set the x86-64-v3 target"
     elif [ "$arch" = "x86_64" ]; then
-        ok "Cible x86-64-v3 configuree for x86_64"
+        ok "x86-64-v3 target configured for x86_64"
     else
         ok "No x86 flags forced for architecture $arch"
     fi
 else
-    err ".cargo/config.toml absent"
+    err ".cargo/config.toml missing"
 fi
 
-section "Moteur NeuralAmpModeler-rs"
+section "NeuralAmpModeler-rs engine"
 if [ -f Cargo.toml ] && grep -q 'NeuralAmpModeler-rs' Cargo.toml; then
-    ok "Dependance NeuralAmpModeler-rs declaree"
+    ok "NeuralAmpModeler-rs dependency declared"
 else
-    err "Dependance NeuralAmpModeler-rs absente de Cargo.toml"
+    err "NeuralAmpModeler-rs dependency missing from Cargo.toml"
 fi
 if [ -f Cargo.lock ] && grep -q 'name = "NeuralAmpModeler-rs"' Cargo.lock; then
     version=$(awk '/name = "NeuralAmpModeler-rs"/{getline; print $3}' Cargo.lock | tr -d '"')
-    ok "NeuralAmpModeler-rs verrouille (${version:-version unknown})"
+    ok "NeuralAmpModeler-rs locked (${version:-unknown version})"
 else
-    err "NeuralAmpModeler-rs absent de Cargo.lock"
+    err "NeuralAmpModeler-rs missing from Cargo.lock"
 fi
 
-section "Outils de compilation"
+section "Build tools"
 for tool in cc pkg-config git; do
     if have "$tool"; then
         ok "$tool : $(command -v "$tool")"
     else
-        err "$tool introuvable"
+        err "$tool not found"
     fi
 done
 
@@ -179,7 +179,7 @@ if have pkg-config; then
     if alsa_version=$(pkg-config --modversion alsa 2>/dev/null); then
         ok "ALSA (pkg-config) : $alsa_version"
     else
-        err "alsa.pc introuvable ; installez libasound2-dev"
+        err "alsa.pc not found; install libasound2-dev"
     fi
     if pkg-config --cflags --libs alsa >/dev/null 2>&1; then
         ok "Flags ALSA : $(pkg-config --cflags --libs alsa)"
@@ -190,9 +190,9 @@ else
     warn "pkg-config missing: ALSA cannot be checked"
 fi
 if [ -f /usr/include/alsa/asoundlib.h ]; then
-    ok "En-tetes ALSA : /usr/include/alsa/asoundlib.h"
+    ok "ALSA headers: /usr/include/alsa/asoundlib.h"
 else
-    err "En-tetes ALSA absents (/usr/include/alsa/asoundlib.h)"
+    err "ALSA headers missing (/usr/include/alsa/asoundlib.h)"
 fi
 if [ -e /dev/snd ]; then
     ok "/dev/snd accessible"
@@ -200,43 +200,43 @@ if [ -e /dev/snd ]; then
     if have aplay; then
         aplay -l 2>&1 | sed 's/^/        /' | head -20
     else
-        printf '        aplay absent (not requis par nam-tui)\n'
+        printf '        aplay missing (not required by nam-tui)\n'
     fi
 else
     err "/dev/snd missing: hardware PCMs are not accessible"
 fi
 if modinfo snd-aloop >/dev/null 2>&1; then
-    ok "Module snd-aloop disponible (chargement not tente)"
+    ok "snd-aloop module available (load not attempted)"
 else
-    warn "Module snd-aloop introuvable (tests de boucle logicielle indisponibles)"
+    warn "snd-aloop module not found (software loopback tests unavailable)"
 fi
 
-section "Temps reel et memoire"
+section "Real-time and memory"
 printf '  Info  RLIMIT_RTPRIO (soft) : %s\n' "$(ulimit -r 2>/dev/null || echo '?')"
 printf '  Info  RLIMIT_MEMLOCK (soft) : %s\n' "$(ulimit -l 2>/dev/null || echo '?')"
 if [ "$(ulimit -r 2>/dev/null || echo 0)" = "0" ]; then
-    warn "SCHED_FIFO sera probablement refuse (RLIMIT_RTPRIO=0) ; --no-rt reste possible"
+    warn "SCHED_FIFO will probably be refused (RLIMIT_RTPRIO=0); --no-rt remains available"
 else
     ok "A real-time priority is allowed by the soft limit"
 fi
 
-section "Modeles"
+section "Models"
 default_models="$HOME/.local/share/nam/models"
 if [ -d "$default_models" ]; then
     count=$(find "$default_models" -type f \( -name '*.nam' -o -name '*.namb' \) 2>/dev/null | wc -l)
-    ok "Repertoire par defaut : $default_models ($count modeles)"
+    ok "Default directory: $default_models ($count models)"
 else
-    warn "Repertoire par defaut absent : $default_models"
+    warn "Default directory missing: $default_models"
 fi
-printf '  Info  Utilisez --models-dir for un autre repertoire.\n'
+printf '  Info  Use --models-dir for another directory.\n'
 
-section "Resume"
-printf '  Erreurs : %d\n  Avertissements : %d\n' "$errors" "$warnings"
+section "Summary"
+printf '  Errors: %d\n  Warnings: %d\n' "$errors" "$warnings"
 if [ "$errors" -gt 0 ]; then
     printf '  Some prerequisites are missing. The project may still build, but\n'
-    printf '  l’execution audio necessite the elements signales ci-dessus.\n'
+    printf '  audio execution requires the items listed above.\n'
     exit 1
 fi
-printf '  Environnement pret for la compilation et, si /dev/snd is accessible,\n'
-printf '  for un premier test audio.\n'
+printf '  Build environment ready; if /dev/snd is accessible,\n'
+printf '  you can run a first audio test.\n'
 exit 0
