@@ -14,8 +14,12 @@ no JACK, PipeWire or PulseAudio in between. The goal is a small, measurable
 guitar processor that exposes the engine's options and the Linux real-time
 settings around it.
 
-Vibe-coded, with love: written mostly by AI agents, supervised by a human who
-reads their reports, skims their diffs and trusts the tests more than anyone.
+nam-tui is a learning project: a way to understand real-time audio, Linux
+scheduling, Neural Amp Modeler and Rust by building a guitar processor
+that aims to be robust, clean and professional. A hobby taken
+*beaucoup trop au sérieux*: curiosity, a guitar, and far more process than
+any hobby needs. It is vibe-coded, but done properly: the agents do the
+typing; the human does the shibari and bondage.
 
 > **Status: experimental personal project.** It runs on real hardware (a
 > Behringer UMC202HD). It works on our machines and may not work on

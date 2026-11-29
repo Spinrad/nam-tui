@@ -2,9 +2,9 @@
 
 All dates are UTC. Format: Keep a Changelog.
 
-## [Unreleased]
+## [0.3.0-dev] - 2026-11-29 "Finländaren" (pre-release)
 
-Development version of 0.3 "Finländaren". Not a release: build it from source if you want to try it.
+Pre-release of 0.3 "Finländaren": it works on our machine, it is not finished. Measurements and tuning are still to come; 0.2.1 remains the stable version.
 
 ### Added
 
