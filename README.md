@@ -26,6 +26,15 @@ typing; the human does the shibari and bondage.
 > yours. No warranty (see `LICENSE`). Independent project, not affiliated with
 > Neural Amp Modeler or TONE3000.
 
+## Download
+
+| Version | Status | Files |
+|---|---|---|
+| **0.3.0-dev** "Finländaren" | Pre-release: System page, `--check --json`, `--rt-cpu`. Works on our machine, not finished. | [notes](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0-dev) · [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev/nam-tui-0.3.0-dev-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev/nam-tui-0.3.0-dev-linux-x86_64.tar.gz.sha256) |
+| **0.2.1** "El Finlandés" | Stable. | [notes](https://github.com/Spinrad/nam-tui/releases/tag/v0.2.1) · [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.2.1/nam-tui-0.2.1-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.2.1/nam-tui-0.2.1-linux-x86_64.tar.gz.sha256) |
+
+This README describes 0.3.0-dev. The 0.2.1 README is [here](https://github.com/Spinrad/nam-tui/blob/v0.2.1/README.md).
+
 ## Screenshots
 
 ![nam-tui 0.3.0-dev, main screen](docs/screenshots/nam-tui_0.3.0-dev_01.png)
@@ -111,9 +120,11 @@ Download the archive and its `.sha256` file from the
 [releases page](https://github.com/Spinrad/nam-tui/releases), then:
 
 ```sh
-sha256sum -c nam-tui-X.Y.Z-linux-x86_64.tar.gz.sha256
-tar -xzf nam-tui-X.Y.Z-linux-x86_64.tar.gz
-cd nam-tui-X.Y.Z-linux-x86_64
+curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev/nam-tui-0.3.0-dev-linux-x86_64.tar.gz
+curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev/nam-tui-0.3.0-dev-linux-x86_64.tar.gz.sha256
+sha256sum -c nam-tui-0.3.0-dev-linux-x86_64.tar.gz.sha256
+tar -xzf nam-tui-0.3.0-dev-linux-x86_64.tar.gz
+cd nam-tui-0.3.0-dev-linux-x86_64
 ./nam-tui --list-devices
 ./nam-tui --check --device hw:CARD=U192k,DEV=0
 ./run.sh --device hw:CARD=U192k,DEV=0
@@ -167,38 +178,7 @@ Settings are saved in `~/.config/nam-tui/settings.json` and presets in
 
 Rendered by a test with example values.
 
-```text
-┌───────────────────── nam-tui 0.2.1 "El Finlandés"  •  NAM guitar processor ──────────────────────┐
-│ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
-│ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
-│ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  lat 12.0 ms  •  xr 0/0                  │
-│ Loader active  •  models 4/0  •  alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                     │
-└──────────────────────────────────────────────────────────────────────────────────────────────────┘
- Amp | DSP | Cabinet | Audio | Model | Presets                                                      
-┌────────────── Signal ──────────────┐┌────────────────────── Settings — Amp ──────────────────────┐
-│ █████████Input    -7.5 dB ████     ││ > Input        -6.0 dB                                     │
-│ ████████Output    -8.6 dB ███      ││   Output       +3.0 dB                                     │
-│ Clip 0/0  •  OS 4x  •  CAB on      ││   Quality      fixed                                       │
-│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Bypass       OFF                                         │
-│ ┌ DSP load — 9.1% avg ───────────┐ ││                                                            │
-│ │                                │ ││                                                            │
-│ │                                │ ││                                                            │
-│ │                                │ ││                                                            │
-│ │                                │ ││                                                            │
-│ │                                │ ││                                                            │
-│ │                                │ ││                                                            │
-│ │                                │ ││                                                            │
-│ │                                │ ││ Model cost: 120 ns/sample (~61 µs/block at 4x)             │
-│ │                                │ ││ Quality: not adjustable                                    │
-│ │================================│ ││ Bypass: 10 ms dry/wet crossfade.                           │
-│ └────────────────────────────────┘ ││                                                            │
-└────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
-┌ Status ──────────────────────────────────────────────────────────────────────────────────────────┐
-│ > 4 models found.                                                                                │
-│ Model: wavenet_small loaded                                                                      │
-│ Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit                                     │
-└──────────────────────────────────────────────────────────────────────────────────────────────────┘
-```
+See the [screenshots](#screenshots).
 
 Pages: **Amp**, **DSP**, **Cabinet**, **Audio**, **Model**, **Presets**.
 
