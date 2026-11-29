@@ -11,6 +11,7 @@ pub enum AppError {
     Usage(String),
     Config(String),
     Diagnostic(String),
+    Cli(String),
     Alsa {
         operation: String,
         code: i32,
@@ -50,6 +51,10 @@ impl AppError {
     pub fn diagnostic(message: impl Into<String>) -> Self {
         Self::Diagnostic(message.into())
     }
+
+    pub fn cli(message: impl Into<String>) -> Self {
+        Self::Cli(message.into())
+    }
 }
 
 impl fmt::Display for AppError {
@@ -58,6 +63,7 @@ impl fmt::Display for AppError {
             Self::Usage(message) => write!(f, "Invalid option: {message}"),
             Self::Config(message) => write!(f, "Invalid configuration: {message}"),
             Self::Diagnostic(message) => write!(f, "Diagnostic: {message}"),
+            Self::Cli(message) => write!(f, "{message}"),
             Self::Alsa {
                 operation,
                 code,
@@ -96,6 +102,7 @@ mod tests {
             "Invalid configuration: x"
         );
         assert_eq!(AppError::diagnostic("x").to_string(), "Diagnostic: x");
+        assert_eq!(AppError::cli("x").to_string(), "x");
         assert_eq!(
             AppError::Audio("x".to_string()).to_string(),
             "Audio engine: x"

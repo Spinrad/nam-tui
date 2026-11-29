@@ -37,7 +37,7 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
             None,
         ),
         control_item(
-            "Canal",
+            "Channel",
             format!("{}", app.input_channel),
             Style::new().add_modifier(Modifier::BOLD),
             None,

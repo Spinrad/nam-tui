@@ -33,7 +33,7 @@ impl DeviceInfo {
             (true, true) => "playback + capture",
             (true, false) => "playback only",
             (false, true) => "capture only",
-            (false, false) => "inutilisable",
+            (false, false) => "unusable",
         }
     }
 }

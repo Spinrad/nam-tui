@@ -1,0 +1,1 @@
+quiet isolcpus=2-3 nohz_full=2-3 threadirqs

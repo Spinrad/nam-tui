@@ -30,6 +30,7 @@ use crate::ipc::{AudioCommand, Consumer};
 use crate::nam::{spawn_loader, stop_loader, LoadedNam, ModelManager};
 use crate::rt;
 use crate::shared::{lock, AudioQueues, EngineConfig, EngineShared, LoaderQueues};
+use crate::system::parse::format_cpu_list;
 use crate::telemetry::EngineState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +58,17 @@ impl SessionFailure {
             setup: false,
         }
     }
+}
+
+fn publish_rt_text(engine: &EngineShared, report: &rt::RtReport) {
+    engine
+        .telemetry
+        .rt_reason
+        .write(report.selection_reason.as_bytes());
+    engine
+        .telemetry
+        .rt_housekeeping
+        .write(format_cpu_list(&report.housekeeping_cpus).as_bytes());
 }
 
 pub fn run_engine(
@@ -236,6 +248,7 @@ fn run_inner(
         config.no_rt,
         config.rt_priority,
         config.rt_hardening,
+        config.rt_cpu,
         rt_status,
     );
     let _pm_qos = report.pm_qos.take();
@@ -273,12 +286,17 @@ fn run_inner(
         .store(report.is_isolated, Ordering::Relaxed);
     engine
         .telemetry
-        .rt_reason
-        .write(report.selection_reason.as_bytes());
+        .rt_hardening
+        .store(report.hardening, Ordering::Relaxed);
     engine
         .telemetry
-        .rt_housekeeping
-        .write(format!("{:?}", report.housekeeping_cpus).as_bytes());
+        .rt_nohz_full
+        .store(report.nohz_full, Ordering::Relaxed);
+    engine.telemetry.rt_core_reason.store(
+        report.core_reason.map_or(0, |reason| reason.as_u8()),
+        Ordering::Relaxed,
+    );
+    publish_rt_text(&engine, &report);
     *lock(&engine.housekeeping_cpus) = report.housekeeping_cpus.clone();
     engine
         .telemetry
@@ -1082,6 +1100,7 @@ mod tests {
             rt_priority: 70,
             no_rt: false,
             rt_hardening: false,
+            rt_cpu: None,
             initial_model: None,
         };
         let returned = restore_after_refusal(
@@ -1100,6 +1119,28 @@ mod tests {
         assert!(!should_rollback(true, false, false));
         assert!(!should_rollback(true, true, true));
         assert!(!should_rollback(false, true, false));
+    }
+
+    #[test]
+    fn rt_telemetry_stores_readable_selection_text() {
+        let engine = EngineShared::new();
+        let report = rt::RtReport {
+            rt_enabled: true,
+            policy: 0,
+            priority: 75,
+            mlock: false,
+            hardening: true,
+            housekeeping_cpus: vec![0, 1, 4, 5, 6, 7],
+            is_isolated: true,
+            nohz_full: false,
+            core_reason: Some(crate::system::rules::CoreReason::ConservativeHeuristic),
+            selection_reason: "chosen by heuristic".to_string(),
+            messages: Vec::new(),
+            pm_qos: None,
+        };
+        publish_rt_text(&engine, &report);
+        assert_eq!(engine.telemetry.rt_reason.read(), "chosen by heuristic");
+        assert_eq!(engine.telemetry.rt_housekeeping.read(), "0-1,4-7");
     }
 }
 

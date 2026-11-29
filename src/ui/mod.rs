@@ -30,6 +30,7 @@ use crate::models::{self, ModelEntry};
 use crate::rt;
 use crate::settings::Settings;
 use crate::shared::{lock, EngineConfig, EngineShared, UiQueues};
+use crate::system::SystemReport;
 use crate::telemetry::{EngineState, FormatCode, LoadMeter, ModelState};
 use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
 use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
@@ -39,9 +40,17 @@ use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
 mod pages;
 
 const REFRESH: Duration = Duration::from_millis(66);
-const PAGE_COUNT: usize = 6;
-const PAGE_LABELS: [&str; PAGE_COUNT] = ["Amp", "DSP", "Cabinet", "Audio", "Model", "Presets"];
+const PAGE_COUNT: usize = 7;
+const PAGE_LABELS: [&str; PAGE_COUNT] = [
+    "Amp", "DSP", "Cabinet", "Audio", "Model", "Presets", "System",
+];
+const SYSTEM_PAGE: usize = 6;
 const CAB_PARTITION: usize = 64;
+
+/// Period sizes reachable with the arrow keys, in frames.
+const PERIOD_LADDER: [u32; 14] = [
+    8, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024,
+];
 
 const ASCII_BARS: ratatui::symbols::bar::Set = ratatui::symbols::bar::Set {
     full: "#",
@@ -104,6 +113,10 @@ struct App {
     selector_open: bool,
     selected_model: usize,
     selected_control: usize,
+    selected_system: usize,
+    system_report: Option<SystemReport>,
+    #[cfg(test)]
+    system_collector: Option<Box<dyn FnMut() -> SystemReport>>,
     page: usize,
     device_open: bool,
     devices: Vec<DeviceInfo>,
@@ -169,6 +182,10 @@ impl App {
             selector_open: false,
             selected_model: 0,
             selected_control: 0,
+            selected_system: 0,
+            system_report: None,
+            #[cfg(test)]
+            system_collector: None,
             page: 0,
             device_open: false,
             devices: Vec::new(),
@@ -364,6 +381,9 @@ impl App {
             KeyCode::Char('m') => self.open_selector(),
             KeyCode::Char('a') => self.apply_audio_settings(),
             KeyCode::Char('s') if self.page == 5 => self.open_preset_save(),
+            KeyCode::Char('r') | KeyCode::Char('R') if self.page == SYSTEM_PAGE => {
+                self.collect_system()
+            }
             KeyCode::Char('r') | KeyCode::F(5) => self.reload_models(true),
             KeyCode::Char('?') => self.help_open = true,
             KeyCode::Char('b') | KeyCode::Char(' ') => {
@@ -374,12 +394,28 @@ impl App {
             KeyCode::Tab => self.switch_page(true),
             KeyCode::BackTab => self.switch_page(false),
             KeyCode::Up => {
-                let count = self.page_len();
-                self.selected_control = (self.selected_control + count - 1) % count;
+                if self.page == SYSTEM_PAGE {
+                    self.selected_system = pages::system::move_selection(
+                        self.system_report.as_ref(),
+                        self.selected_system,
+                        -1,
+                    );
+                } else {
+                    let count = self.page_len();
+                    self.selected_control = (self.selected_control + count - 1) % count;
+                }
             }
             KeyCode::Down => {
-                let count = self.page_len();
-                self.selected_control = (self.selected_control + 1) % count;
+                if self.page == SYSTEM_PAGE {
+                    self.selected_system = pages::system::move_selection(
+                        self.system_report.as_ref(),
+                        self.selected_system,
+                        1,
+                    );
+                } else {
+                    let count = self.page_len();
+                    self.selected_control = (self.selected_control + 1) % count;
+                }
             }
             KeyCode::Left => self.adjust_page(-1.0, key.modifiers),
             KeyCode::Right => self.adjust_page(1.0, key.modifiers),
@@ -395,8 +431,51 @@ impl App {
             2 => 4,
             3 => 8,
             4 => 2,
-            _ => self.presets.len() + 1,
+            5 => self.presets.len() + 1,
+            _ => pages::system::selectable_count(self.system_report.as_ref()),
         }
+    }
+
+    fn audio_device(&self) -> String {
+        let active = lock(&self.engine.active_device).clone();
+        if active.is_empty() {
+            self.device.clone()
+        } else {
+            active
+        }
+    }
+
+    fn real_system_report(&self) -> SystemReport {
+        pages::system::collect(&self.engine, self.audio_device(), self.rt_priority)
+    }
+
+    #[cfg(test)]
+    fn next_system_report(&mut self) -> SystemReport {
+        if let Some(collector) = self.system_collector.as_mut() {
+            collector()
+        } else {
+            self.real_system_report()
+        }
+    }
+
+    #[cfg(not(test))]
+    fn next_system_report(&mut self) -> SystemReport {
+        self.real_system_report()
+    }
+
+    fn collect_system(&mut self) {
+        let previous =
+            pages::system::selected_id(self.system_report.as_ref(), self.selected_system);
+        let report = self.next_system_report();
+        self.selected_system = previous
+            .and_then(|id| pages::system::find_check(&report, id))
+            .unwrap_or(0);
+        self.system_report = Some(report);
+    }
+
+    #[cfg(test)]
+    fn set_system_collector(&mut self, collector: impl FnMut() -> SystemReport + 'static) {
+        self.system_collector = Some(Box::new(collector));
     }
 
     fn switch_page(&mut self, forward: bool) {
@@ -406,6 +485,9 @@ impl App {
             (self.page + PAGE_COUNT - 1) % PAGE_COUNT
         };
         self.selected_control = 0;
+        if self.page == SYSTEM_PAGE {
+            self.collect_system();
+        }
     }
 
     fn activate_page(&mut self) {
@@ -585,7 +667,7 @@ impl App {
             (2, 2) => self.activate_page(),
             (2, 3) => self.clear_cab(),
             (3, 0) => self.open_device_selector(),
-            (3, 1) => self.change_period(direction),
+            (3, 1) => self.change_period(direction, fine),
             (3, 2) => self.change_periods(direction),
             (3, 3) => self.change_buffer(direction),
             (3, 4) => self.change_channel(direction),
@@ -939,9 +1021,28 @@ impl App {
         }
     }
 
-    fn change_period(&mut self, direction: f32) {
-        let step = 16.0 * direction;
-        self.period = (self.period as f32 + step).clamp(8.0, 1024.0) as u32;
+    fn change_period(&mut self, direction: f32, shift: bool) {
+        let next = if shift && direction < 0.0 {
+            PERIOD_LADDER[0]
+        } else if shift && direction > 0.0 {
+            PERIOD_LADDER[PERIOD_LADDER.len() - 1]
+        } else if direction < 0.0 {
+            PERIOD_LADDER
+                .iter()
+                .rev()
+                .copied()
+                .find(|&rung| rung < self.period)
+                .unwrap_or(PERIOD_LADDER[0])
+        } else if direction > 0.0 {
+            PERIOD_LADDER
+                .iter()
+                .copied()
+                .find(|&rung| rung > self.period)
+                .unwrap_or(PERIOD_LADDER[PERIOD_LADDER.len() - 1])
+        } else {
+            self.period
+        };
+        self.period = next;
         self.buffer = self.period.saturating_mul(self.periods);
         self.audio_dirty = true;
         self.status = format!("Target period: {} frames (press a to apply)", self.period);
@@ -1010,6 +1111,7 @@ impl App {
             rt_priority: self.rt_priority,
             no_rt: self.no_rt,
             rt_hardening: self.rt_hardening,
+            rt_cpu: self.config.rt_cpu,
             initial_model: None,
         };
         *lock(&self.engine.pending_config) = Some(pending);
@@ -1558,9 +1660,12 @@ impl App {
                 )));
             }
         }
-        lines.push(Line::from(
-            "Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit",
-        ));
+        let hints = if self.page == SYSTEM_PAGE {
+            "Tab page  ↑↓/←→  a apply  b bypass  m models  r refresh  ? help  q quit"
+        } else {
+            "Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit"
+        };
+        lines.push(Line::from(hints));
 
         let border = if fatal.is_some() {
             Color::Red
@@ -1652,7 +1757,7 @@ impl App {
                     ])
                 })
                 .collect::<Vec<_>>();
-            let header = Row::new(["Model", "Chemin"])
+            let header = Row::new(["Model", "Path"])
                 .style(Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD));
             let table = Table::new(
                 rows,
@@ -1754,6 +1859,15 @@ impl App {
     }
 
     fn draw_page(&self, frame: &mut Frame<'_>, area: Rect) {
+        if self.page == SYSTEM_PAGE {
+            pages::system::draw(
+                frame,
+                area,
+                self.system_report.as_ref(),
+                self.selected_system,
+            );
+            return;
+        }
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::new().fg(Color::Blue))
@@ -1884,9 +1998,9 @@ impl App {
             Line::from("b or Space: toggle bypass"),
             Line::from("Period/Periods/Buffer/Channel: arrows, then press a to apply"),
             Line::from("m: select a .nam / .namb model"),
-            Line::from("Pages: Amp, DSP, Cabinet, Audio, Model, Presets"),
+            Line::from("Pages: Amp, DSP, Cabinet, Audio, Model, Presets, System"),
             Line::from("Presets: Enter loads, s saves the current state"),
-            Line::from("r or F5: rescan model directories"),
+            Line::from("r or F5: rescan model directories (System page: refresh the report)"),
             Line::from("q or Ctrl-C: quit"),
             Line::from(""),
             Line::from("Bypass: 10 ms dry/wet crossfade, click-free."),
@@ -2026,8 +2140,8 @@ fn adaptive_state_label(state: u8) -> &'static str {
 fn adaptive_label(mode: AdaptiveComputeMode) -> &'static str {
     match mode {
         AdaptiveComputeMode::Off => "Off",
-        AdaptiveComputeMode::Conservative => "Conserv.",
-        AdaptiveComputeMode::Aggressive => "Agressif",
+        AdaptiveComputeMode::Conservative => "Conservative",
+        AdaptiveComputeMode::Aggressive => "Aggressive",
         _ => "?",
     }
 }
@@ -2102,7 +2216,7 @@ fn engine_state_label(state: EngineState) -> &'static str {
         EngineState::Running => "running",
         EngineState::Recovering => "recovering",
         EngineState::Stopped => "stopped",
-        EngineState::Error => "erreur",
+        EngineState::Error => "error",
     }
 }
 
@@ -2110,7 +2224,10 @@ fn engine_state_label(state: EngineState) -> &'static str {
 mod tests {
     use super::*;
     use crate::shared::{split_queues, AudioQueues};
+    use crate::system::{Permission, Scope, Status, SystemCheck};
     use ratatui::backend::TestBackend;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Mutex;
 
     fn test_app() -> App {
         test_app_with_queues().0
@@ -2153,7 +2270,44 @@ mod tests {
         engine.telemetry.model_path.write(b"/tmp/amp.nam");
         engine.telemetry.set_model_state(ModelState::Active);
         let (ui, audio, _) = split_queues();
-        (App::new(engine, ui, Config::default(), Vec::new()), audio)
+        let mut app = App::new(engine, ui, Config::default(), Vec::new());
+        app.set_system_collector(|| SystemReport::new(Vec::new()));
+        (app, audio)
+    }
+
+    fn system_check(id: &'static str, section: &'static str, value: &str) -> SystemCheck {
+        SystemCheck::new(
+            id,
+            section,
+            Status::Info,
+            value,
+            "test",
+            Permission::User,
+            Scope::Both,
+        )
+    }
+
+    fn kernel_report(ids: &[&'static str]) -> SystemReport {
+        SystemReport::new(
+            ids.iter()
+                .map(|id| system_check(id, "kernel", "value"))
+                .collect(),
+        )
+    }
+
+    fn counting_app() -> (App, Arc<AtomicUsize>, Arc<Mutex<SystemReport>>) {
+        let mut app = test_app();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let next = Arc::new(Mutex::new(SystemReport::new(Vec::new())));
+        app.set_system_collector({
+            let calls = Arc::clone(&calls);
+            let next = Arc::clone(&next);
+            move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                next.lock().expect("injected report").clone()
+            }
+        });
+        (app, calls, next)
     }
 
     fn render_size(app: &mut App, width: u16, height: u16) -> String {
@@ -2408,6 +2562,70 @@ mod tests {
         assert_eq!(pending.buffer, 384);
     }
 
+    fn select_audio_period_control(app: &mut App) {
+        for _ in 0..3 {
+            app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn period_ladder_walks_every_rung_in_both_directions() {
+        let mut app = test_app();
+        select_audio_period_control(&mut app);
+        app.period = PERIOD_LADDER[0];
+        let mut seen = vec![app.period];
+        for _ in 1..PERIOD_LADDER.len() {
+            app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+            seen.push(app.period);
+        }
+        assert_eq!(seen, PERIOD_LADDER.to_vec());
+        assert_eq!(app.buffer, app.period * app.periods);
+        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(app.period, 1024);
+
+        let mut seen = vec![app.period];
+        for _ in 1..PERIOD_LADDER.len() {
+            app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+            seen.push(app.period);
+        }
+        let mut descending = PERIOD_LADDER.to_vec();
+        descending.reverse();
+        assert_eq!(seen, descending);
+        assert_eq!(app.buffer, app.period * app.periods);
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        assert_eq!(app.period, 8);
+    }
+
+    #[test]
+    fn shift_moves_the_period_to_the_ladder_ends() {
+        let mut app = test_app();
+        select_audio_period_control(&mut app);
+        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+        assert_eq!(app.period, 1024);
+        assert_eq!(app.buffer, 2048);
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+        assert_eq!(app.period, 8);
+        assert_eq!(app.buffer, 16);
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+        assert_eq!(app.period, 8);
+    }
+
+    #[test]
+    fn off_ladder_period_snaps_to_the_next_rung() {
+        let mut app = test_app();
+        select_audio_period_control(&mut app);
+        app.period = 100;
+        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(app.period, 128);
+        assert_eq!(app.buffer, 256);
+        app.period = 100;
+        app.buffer = 200;
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        assert_eq!(app.period, 96);
+        assert_eq!(app.buffer, 192);
+    }
+
     #[test]
     fn latency_controls_are_applied_through_reconfigure_command() {
         let (mut app, mut audio) = test_app_with_queues();
@@ -2416,15 +2634,15 @@ mod tests {
         }
         app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert_eq!(app.period, 144);
+        assert_eq!(app.period, 192);
         assert!(app.audio_dirty);
         app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
         assert!(!app.audio_dirty);
         let pending = lock(&app.engine.pending_config)
             .take()
             .expect("pending config");
-        assert_eq!(pending.period, 144);
-        assert_eq!(pending.buffer, 288);
+        assert_eq!(pending.period, 192);
+        assert_eq!(pending.buffer, 384);
         assert_eq!(pending.input_channel, 0);
         assert!(matches!(
             audio.commands.pop(),
@@ -2519,6 +2737,27 @@ mod tests {
     }
 
     #[test]
+    fn audio_page_shows_readable_rt_values() {
+        let app = test_app();
+        app.engine.telemetry.rt_reason.write(b"chosen by heuristic");
+        app.engine.telemetry.rt_housekeeping.write(b"0-1,4-7");
+        let data = pages::PageData::new(&app);
+        let lines: Vec<String> = pages::audio::info(&app, &data)
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect();
+        assert!(lines.contains(
+            &"RT selection: isolated no  •  housekeeping 0-1,4-7  •  reason chosen by heuristic"
+                .to_string()
+        ));
+    }
+
+    #[test]
     fn audio_page_edits_rt_and_latency() {
         let mut app = test_app();
         for _ in 0..3 {
@@ -2527,7 +2766,7 @@ mod tests {
         assert_eq!(app.page, 3);
         app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert_eq!(app.period, 144);
+        assert_eq!(app.period, 192);
         for _ in 0..4 {
             app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         }
@@ -2543,7 +2782,7 @@ mod tests {
         let pending = lock(&app.engine.pending_config)
             .take()
             .expect("pending config");
-        assert_eq!(pending.period, 144);
+        assert_eq!(pending.period, 192);
         assert_eq!(pending.rt_priority, 75);
         assert!(pending.no_rt);
         assert!(pending.rt_hardening);
@@ -2765,5 +3004,87 @@ mod tests {
         assert!(text.contains("Settings — Model"));
         assert!(text.contains("Model"));
         assert!(text.contains("Quality") || text.contains("Architecture"));
+    }
+
+    #[test]
+    fn system_page_is_reached_with_tab_and_collects() {
+        let mut app = test_app();
+        app.set_system_collector(|| kernel_report(&["kernel.release"]));
+        for _ in 0..PAGE_COUNT - 1 {
+            app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        }
+        assert_eq!(app.page, SYSTEM_PAGE);
+        assert!(app.system_report.is_some());
+        let text = render(&mut app);
+        assert!(text.contains("System"));
+        assert!(text.contains("Kernel: value"));
+        assert!(text.contains("r refresh"));
+    }
+
+    #[test]
+    fn shift_tab_from_the_first_page_reaches_the_system_page() {
+        let mut app = test_app();
+        app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE));
+        assert_eq!(app.page, SYSTEM_PAGE);
+    }
+
+    #[test]
+    fn system_collects_on_open_and_on_r() {
+        let (mut app, calls, _) = counting_app();
+        for _ in 0..PAGE_COUNT - 1 {
+            app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        }
+        assert_eq!(app.page, SYSTEM_PAGE);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn r_outside_the_system_page_does_not_collect() {
+        let (mut app, calls, _) = counting_app();
+        app.status = "unchanged".to_string();
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(app.status, "No .nam/.namb model found.");
+    }
+
+    #[test]
+    fn leaving_and_returning_collects_again() {
+        let (mut app, calls, _) = counting_app();
+        for _ in 0..PAGE_COUNT - 1 {
+            app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(app.page, 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE));
+        assert_eq!(app.page, SYSTEM_PAGE);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn collection_keeps_the_selection_on_the_same_check_id() {
+        let (mut app, _, next) = counting_app();
+        *next.lock().expect("report") =
+            kernel_report(&["kernel.release", "kernel.preempt", "cmdline.threadirqs"]);
+        for _ in 0..PAGE_COUNT - 1 {
+            app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        }
+        assert_eq!(app.selected_system, 0);
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.selected_system, 1);
+
+        *next.lock().expect("report") =
+            kernel_report(&["cmdline.threadirqs", "kernel.release", "kernel.preempt"]);
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert_eq!(app.selected_system, 2);
+
+        *next.lock().expect("report") = kernel_report(&["kernel.release", "cmdline.threadirqs"]);
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert_eq!(app.selected_system, 0);
     }
 }

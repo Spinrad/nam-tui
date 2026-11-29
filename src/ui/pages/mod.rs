@@ -9,6 +9,7 @@ pub(crate) mod cabinet;
 pub(crate) mod dsp;
 pub(crate) mod model;
 pub(crate) mod presets;
+pub(crate) mod system;
 
 use std::sync::atomic::Ordering;
 

@@ -31,8 +31,10 @@ pub struct Config {
     pub input_channel: u32,
     pub list_devices: bool,
     pub check: bool,
+    pub json: bool,
     pub no_rt: bool,
     pub rt_hardening: bool,
+    pub rt_cpu: Option<usize>,
     pub rt_priority: i32,
     pub metrics: bool,
     pub metrics_json: Option<PathBuf>,
@@ -56,8 +58,10 @@ impl Default for Config {
             input_channel: 0,
             list_devices: false,
             check: false,
+            json: false,
             no_rt: false,
             rt_hardening: false,
+            rt_cpu: None,
             rt_priority: DEFAULT_RT_PRIORITY,
             metrics: false,
             metrics_json: None,
@@ -90,6 +94,9 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if self.json && !self.check {
+            return Err(AppError::cli("--json is only valid with --check."));
+        }
         if !self.device.starts_with("hw:") || self.device.len() <= 3 {
             return Err(AppError::config(
                 "the device must be an ALSA hardware PCM of the form hw:CARD,DEV \
@@ -252,11 +259,18 @@ where
             "--check" => {
                 config.check = true;
             }
+            "--json" => {
+                config.json = true;
+            }
             "--no-rt" => {
                 config.no_rt = true;
             }
             "--rt-hardening" => {
                 config.rt_hardening = true;
+            }
+            "--rt-cpu" => {
+                let value = take_value("--rt-cpu")?;
+                config.rt_cpu = Some(parse_u32(&value, "--rt-cpu")? as usize);
             }
             "--metrics" => config.metrics = true,
             "--metrics-json" => {
@@ -313,6 +327,24 @@ fn parse_u32(value: &OsString, option: &str) -> Result<u32> {
         .ok_or_else(|| AppError::usage(format!("{option} expects a positive integer")))
 }
 
+/// Rejects `--rt-cpu` combinations that cannot pin the audio thread.
+pub fn validate_rt_cpu_flags(
+    rt_cpu: Option<usize>,
+    rt_hardening: bool,
+    no_rt: bool,
+) -> std::result::Result<(), String> {
+    if rt_cpu.is_none() {
+        return Ok(());
+    }
+    if no_rt {
+        return Err("--rt-cpu cannot be used with --no-rt.".to_string());
+    }
+    if !rt_hardening {
+        return Err("--rt-cpu requires --rt-hardening.".to_string());
+    }
+    Ok(())
+}
+
 pub fn help_text() -> String {
     format!(
         "\
@@ -334,9 +366,11 @@ OPTIONS:
   --input-channel N   Captured input channel (default: 0)
   --list-devices      List ALSA cards and hw: PCMs
   --check             Startup check (does not start the UI)
+  --json              With --check, print the report as JSON on stdout
   --no-rt             Run without real-time scheduling (SCHED_FIFO)
   --rt-hardening      Real-time hardening through nam-rs: audio core
                       selection and pinning, PM QoS, transparent huge pages off
+  --rt-cpu N          Pin the audio thread to this CPU instead of letting nam-rs choose one (requires --rt-hardening)
   --rt-priority N     SCHED_FIFO priority (1-99, default: {priority})
   --metrics           Enable per-stage timers
   --metrics-json PATH Enable timers and write a JSON snapshot
@@ -465,10 +499,57 @@ mod tests {
     }
 
     #[test]
+    fn parses_rt_cpu() {
+        let config = parse(&["--rt-cpu", "3"]).expect("rt cpu");
+        assert_eq!(config.rt_cpu, Some(3));
+        let config = parse(&["--rt-cpu=0"]).expect("rt cpu zero");
+        assert_eq!(config.rt_cpu, Some(0));
+        let error = parse(&["--rt-cpu", "-1"]).expect_err("negative cpu");
+        assert!(error.to_string().contains("--rt-cpu"));
+    }
+
+    #[test]
+    fn rt_cpu_flag_combinations() {
+        assert_eq!(validate_rt_cpu_flags(None, false, false), Ok(()));
+        assert_eq!(
+            validate_rt_cpu_flags(Some(3), false, false),
+            Err("--rt-cpu requires --rt-hardening.".to_string())
+        );
+        assert_eq!(validate_rt_cpu_flags(Some(3), true, false), Ok(()));
+        assert_eq!(
+            validate_rt_cpu_flags(Some(3), false, true),
+            Err("--rt-cpu cannot be used with --no-rt.".to_string())
+        );
+    }
+
+    #[test]
+    fn help_documents_rt_cpu() {
+        let help = help_text();
+        assert!(help.contains("--rt-cpu N"));
+        assert!(help.contains(
+            "Pin the audio thread to this CPU instead of letting nam-rs choose one (requires --rt-hardening)"
+        ));
+    }
+
+    #[test]
     fn parses_check_flag() {
         let config = parse(&["--check"]).expect("check");
         assert!(config.check);
         assert!(!config.list_devices);
+    }
+
+    #[test]
+    fn json_requires_check() {
+        let error = parse(&["--json"]).expect_err("json without check");
+        assert_eq!(error.to_string(), "--json is only valid with --check.");
+        let config = parse(&["--check", "--json"]).expect("json with check");
+        assert!(config.check);
+        assert!(config.json);
+    }
+
+    #[test]
+    fn help_documents_json() {
+        assert!(help_text().contains("With --check, print the report as JSON on stdout"));
     }
 
     #[test]

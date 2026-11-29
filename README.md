@@ -14,9 +14,11 @@ no JACK, PipeWire or PulseAudio in between. The goal is a small, measurable
 guitar processor that exposes the engine's options and the Linux real-time
 settings around it.
 
-> **Status: experimental personal project.** Much of the code was written with
-> AI assistants; every change was reviewed, covered by tests and tried on real
-> hardware (Behringer UMC202HD). It works on our machines and may not work on
+Vibe-coded, with love: written mostly by AI agents, supervised by a human who
+reads their reports, skims their diffs and trusts the tests more than anyone.
+
+> **Status: experimental personal project.** It runs on real hardware (a
+> Behringer UMC202HD). It works on our machines and may not work on
 > yours. No warranty (see `LICENSE`). Independent project, not affiliated with
 > Neural Amp Modeler or TONE3000.
 
@@ -208,7 +210,9 @@ The main options:
 --model PATH         Initial model
 --no-rt              Run without real-time scheduling
 --rt-hardening       Real-time hardening through nam-rs
+--rt-cpu N           Pin the audio thread to this CPU instead of letting nam-rs choose one (requires --rt-hardening)
 --check              Startup check, without starting the UI
+--check --json       Startup check as JSON
 --list-devices       List ALSA cards and hardware PCMs
 --metrics-json PATH  Write per-stage timings as JSON
 --bench              Offline benchmark, no audio device needed
@@ -277,9 +281,27 @@ the `--metrics-json` snapshot.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Rules for coding agents, and the
-real-time constraints every change must respect, are in [AGENTS.md](AGENTS.md).
-To report a security issue, follow [SECURITY.md](SECURITY.md).
+nam-tui is a personal tool, vibe-coded for an audience of one. It is public
+because hiding it seemed rude, not because it is looking for contributors.
+
+Most of the code was written by AI agents: very fast, very confident interns
+who never sleep, and who once stripped the accents from a French string to
+prove it had been translated. The human in charge reads their reports, skims
+their diffs and says no a lot. What keeps it honest is not trust:
+
+- every bug fix has a test that fails when the bug is put back, and we put the bug back;
+- audio output is checked against golden files at 1e-6, and nobody may regenerate them because the numbers looked inconvenient;
+- releases are built twice and must match to the last byte. Faith is not a build system.
+
+If it breaks for you, an issue with the output of `nam-tui --check` is welcome;
+it will happily tell on your kernel. Pull requests will be read, eventually,
+with suspicion and gratitude, in that order.
+
+Rules for the agents are in [AGENTS.md](AGENTS.md), the longer version is in
+[CONTRIBUTING.md](CONTRIBUTING.md), and security issues go through
+[SECURITY.md](SECURITY.md).
+
+Built with love, suspicion and an unreasonable number of tests.
 
 ## License and credits
 

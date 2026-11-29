@@ -25,7 +25,7 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
             None,
         ),
         control_item(
-            "Seuil",
+            "Threshold",
             format!("{:.1} dB", controls.gate_threshold_db()),
             Style::new().add_modifier(Modifier::BOLD),
             None,

@@ -14,13 +14,13 @@ use super::PageData;
 pub(crate) fn items(_app: &App) -> Vec<ListItem<'static>> {
     vec![
         control_item(
-            "Choisir",
+            "Choose",
             "Enter".to_string(),
             Style::new().add_modifier(Modifier::BOLD),
             None,
         ),
         control_item(
-            "Rescanner",
+            "Rescan",
             "Enter".to_string(),
             Style::new().fg(Color::DarkGray),
             None,

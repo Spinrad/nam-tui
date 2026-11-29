@@ -6,10 +6,17 @@
 
 use std::path::Path;
 
+use neural_amp_modeler_rs::rt_hardening::{select_optimal_cpu_with_receipt, CpuSelectionReason};
+use serde::Serialize;
+
 use crate::alsa::devices;
 use crate::cli::Config;
 use crate::irs;
 use crate::models;
+use crate::system::collect::{CollectContext, Collector};
+use crate::system::rules::{self, CoreReason};
+use crate::system::strings;
+use crate::system::{Permission, Scope, Status, SystemCheck, SystemReport};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Level {
@@ -19,7 +26,62 @@ enum Level {
     Info,
 }
 
+const TAG_OK: &str = "[ OK ]";
+const TAG_INFO: &str = "[INFO]";
+const TAG_HINT: &str = "[TIP ]";
+const TAG_WARN: &str = "[WARN]";
+const TAG_FAIL: &str = "[FAIL]";
+const TAG_UNKNOWN: &str = "[ ?? ]";
+
+impl Level {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Ok => TAG_OK,
+            Self::Warn => TAG_WARN,
+            Self::Fail => TAG_FAIL,
+            Self::Info => TAG_INFO,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Warn => "warn",
+            Self::Fail => "fail",
+            Self::Info => "info",
+        }
+    }
+
+    fn status(self) -> Status {
+        match self {
+            Self::Ok => Status::Ok,
+            Self::Warn => Status::Warn,
+            Self::Fail => Status::Fail,
+            Self::Info => Status::Info,
+        }
+    }
+}
+
+fn status_tag(status: Status) -> &'static str {
+    match status {
+        Status::Ok => TAG_OK,
+        Status::Info => TAG_INFO,
+        Status::Hint => TAG_HINT,
+        Status::Warn => TAG_WARN,
+        Status::Fail => TAG_FAIL,
+        Status::Unknown => TAG_UNKNOWN,
+    }
+}
+
+#[derive(Clone, Debug)]
+struct StartupLine {
+    level: Level,
+    text: String,
+}
+
 struct Report {
+    out: String,
+    lines: Vec<StartupLine>,
     failures: u32,
     warnings: u32,
 }
@@ -27,31 +89,241 @@ struct Report {
 impl Report {
     fn new() -> Self {
         Self {
+            out: String::new(),
+            lines: Vec::new(),
             failures: 0,
             warnings: 0,
         }
     }
 
     fn line(&mut self, level: Level, message: impl AsRef<str>) {
-        let tag = match level {
-            Level::Ok => "[ OK ]",
-            Level::Warn => "[WARN]",
-            Level::Fail => "[FAIL]",
-            Level::Info => "[INFO]",
-        };
         if level == Level::Fail {
             self.failures += 1;
         } else if level == Level::Warn {
             self.warnings += 1;
         }
-        println!("{tag} {}", message.as_ref());
+        let text = message.as_ref().to_string();
+        self.lines.push(StartupLine {
+            level,
+            text: text.clone(),
+        });
+        self.out.push_str(level.tag());
+        self.out.push(' ');
+        self.out.push_str(&text);
+        self.out.push('\n');
     }
+}
+
+/// Lines counted by the final summary: the historical ones plus the System
+/// section as it is displayed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Counts {
+    failures: u32,
+    warnings: u32,
+    hints: u32,
+}
+
+impl Counts {
+    fn summary(self) -> String {
+        if self.failures > 0 {
+            return format!(
+                "{} {}, {} {}: fix the errors above before starting nam-tui.",
+                self.failures,
+                plural(self.failures, "error", "errors"),
+                self.warnings,
+                plural(self.warnings, "warning", "warnings")
+            );
+        }
+        let warnings = format!(
+            "{} {}",
+            self.warnings,
+            plural(self.warnings, "warning", "warnings")
+        );
+        if self.warnings > 0 {
+            if self.hints > 0 {
+                format!(
+                    "No blocking problems; {warnings} and {} {} above.",
+                    self.hints,
+                    plural(self.hints, "tip", "tips")
+                )
+            } else {
+                format!("No blocking problems; {warnings} above.")
+            }
+        } else if self.hints > 0 {
+            format!(
+                "All checks passed; {} {} above.",
+                self.hints,
+                plural(self.hints, "tip", "tips")
+            )
+        } else {
+            "All checks passed.".to_string()
+        }
+    }
+}
+
+fn plural<'a>(count: u32, singular: &'a str, plural: &'a str) -> &'a str {
+    if count == 1 {
+        singular
+    } else {
+        plural
+    }
+}
+
+const HIDDEN_CHECK_IDS: [&str; 3] = ["kernel.release", "rt.rtprio", "rt.memlock"];
+
+/// Checks that the System section displays, in report order.
+fn displayed_checks(report: &SystemReport) -> impl Iterator<Item = &SystemCheck> {
+    report
+        .checks
+        .iter()
+        .filter(|check| check.scope == Scope::Both && !HIDDEN_CHECK_IDS.contains(&check.id))
+}
+
+/// Displayed checks grouped by section, in the order the System section lists them.
+fn visible_checks(report: &SystemReport) -> Vec<&SystemCheck> {
+    let mut checks = Vec::new();
+    for &section in rules::SECTION_IDS {
+        checks.extend(displayed_checks(report).filter(|check| check.section == section));
+    }
+    checks
+}
+
+fn overall_rank(status: Status) -> u8 {
+    match status {
+        Status::Fail => 2,
+        Status::Warn => 1,
+        _ => 0,
+    }
+}
+
+fn overall(report: &Report, system: &SystemReport) -> &'static str {
+    let rank = report
+        .lines
+        .iter()
+        .map(|line| overall_rank(line.level.status()))
+        .chain(
+            visible_checks(system)
+                .into_iter()
+                .map(|check| overall_rank(check.status)),
+        )
+        .max()
+        .unwrap_or(0);
+    match rank {
+        2 => "fail",
+        1 => "warn",
+        _ => "ok",
+    }
+}
+
+fn count(report: &Report, system: &SystemReport) -> Counts {
+    let mut counts = Counts {
+        failures: report.failures,
+        warnings: report.warnings,
+        hints: 0,
+    };
+    for check in visible_checks(system) {
+        match check.status {
+            Status::Fail => counts.failures += 1,
+            Status::Warn => counts.warnings += 1,
+            Status::Hint => counts.hints += 1,
+            _ => {}
+        }
+    }
+    counts
+}
+
+#[derive(Serialize)]
+struct JsonReport {
+    schema_version: u16,
+    nam_tui_version: String,
+    overall: &'static str,
+    counts: JsonCounts,
+    startup: Vec<JsonStartup>,
+    checks: Vec<JsonCheck>,
+}
+
+#[derive(Serialize)]
+struct JsonCounts {
+    fail: u32,
+    warn: u32,
+    hint: u32,
+}
+
+#[derive(Serialize)]
+struct JsonStartup {
+    status: &'static str,
+    text: String,
+}
+
+#[derive(Serialize)]
+struct JsonCheck {
+    id: &'static str,
+    section: &'static str,
+    label: &'static str,
+    status: &'static str,
+    value: String,
+    source: String,
+    permission: &'static str,
+    recommendation_id: Option<&'static str>,
+    recommendation: Option<&'static str>,
+}
+
+fn permission_str(permission: Permission) -> &'static str {
+    match permission {
+        Permission::User => "user",
+        Permission::RootOnly => "root_only",
+        Permission::Unknown => "unknown",
+    }
+}
+
+fn json_check(check: &SystemCheck) -> JsonCheck {
+    JsonCheck {
+        id: check.id,
+        section: check.section,
+        label: strings::text("label", check.id).unwrap_or(check.id),
+        status: check.status.as_str(),
+        value: check.value.clone(),
+        source: check.source.clone(),
+        permission: permission_str(check.permission),
+        recommendation_id: check.recommendation_id,
+        recommendation: check
+            .recommendation_id
+            .map(|id| strings::text("recommendation", id).unwrap_or(id)),
+    }
+}
+
+fn json_output(
+    report: &Report,
+    system: &SystemReport,
+    version: &str,
+) -> Result<String, serde_json::Error> {
+    let counts = count(report, system);
+    let document = JsonReport {
+        schema_version: SystemReport::SCHEMA_VERSION,
+        nam_tui_version: version.to_string(),
+        overall: overall(report, system),
+        counts: JsonCounts {
+            fail: counts.failures,
+            warn: counts.warnings,
+            hint: counts.hints,
+        },
+        startup: report
+            .lines
+            .iter()
+            .map(|line| JsonStartup {
+                status: line.level.as_str(),
+                text: line.text.clone(),
+            })
+            .collect(),
+        checks: visible_checks(system).into_iter().map(json_check).collect(),
+    };
+    let mut out = serde_json::to_string_pretty(&document)?;
+    out.push('\n');
+    Ok(out)
 }
 
 /// Prints the launch diagnostic and returns `true` when no blocking check failed.
 pub fn run(config: &Config) -> bool {
-    println!("nam-tui {} — startup check", crate::version::display());
-    println!("================================");
     let mut report = Report::new();
 
     let kernel = kernel_release();
@@ -67,34 +339,135 @@ pub fn run(config: &Config) -> bool {
     check_scheduling(&mut report);
     check_directories(&mut report, config);
 
-    println!("================================");
-    if report.failures == 0 {
-        println!("All checks passed.");
-        true
+    let system_report = collect_system_report(config);
+    if config.json {
+        match json_output(&report, &system_report, env!("CARGO_PKG_VERSION")) {
+            Ok(json) => print!("{json}"),
+            Err(error) => eprintln!("JSON report: {error}"),
+        }
     } else {
-        println!(
-            "{} {}, {} {}: fix the errors above before starting nam-tui.",
-            report.failures,
-            if report.failures == 1 {
-                "error"
-            } else {
-                "errors"
-            },
-            report.warnings,
-            if report.warnings == 1 {
-                "warning"
-            } else {
-                "warnings"
-            }
+        print!(
+            "{}",
+            format_output(&crate::version::display(), &report, &system_report)
         );
-        false
+    }
+    report.failures == 0 && system_exit_code(&system_report) == 0
+}
+
+fn collect_system_report(config: &Config) -> SystemReport {
+    let prediction = if config.rt_hardening {
+        select_optimal_cpu_with_receipt(config.rt_cpu)
+    } else {
+        None
+    };
+    let audio_core = prediction.as_ref().map(|receipt| receipt.selected_cpu);
+    let core = match (config.rt_hardening, prediction.as_ref()) {
+        (true, Some(receipt)) => predicted_core_check(
+            receipt.selected_cpu,
+            &receipt.reason,
+            receipt.is_nohz_full,
+            &receipt.housekeeping_cpus,
+        ),
+        (true, None) => rules::rt_core(None, None, false, &[]),
+        (false, _) => not_pinned_check(),
+    };
+    let mut report = Collector::real(collect_context(config, audio_core)).collect();
+    report.checks.push(core);
+    report
+}
+
+fn collect_context(config: &Config, audio_core: Option<usize>) -> CollectContext {
+    CollectContext {
+        audio_core,
+        requested_rt_priority: config.rt_priority,
+        device: config.device.clone(),
+    }
+}
+
+fn predicted_core_check(
+    cpu: usize,
+    reason: &CpuSelectionReason,
+    nohz: bool,
+    housekeeping: &[usize],
+) -> SystemCheck {
+    let mut check = rules::rt_core(
+        Some(cpu),
+        Some(CoreReason::from_selection(reason)),
+        nohz,
+        housekeeping,
+    );
+    check.value.push_str(" (predicted)");
+    check
+}
+
+fn not_pinned_check() -> SystemCheck {
+    SystemCheck::new(
+        "rt.core",
+        "rt",
+        Status::Info,
+        "not pinned (rt hardening off)",
+        "nam-rs",
+        Permission::User,
+        Scope::Both,
+    )
+}
+
+fn format_system_section(report: &SystemReport) -> String {
+    let mut out = String::new();
+    let mut section = None;
+    for check in visible_checks(report) {
+        if section != Some(check.section) {
+            out.push('\n');
+            out.push_str(strings::text("section", check.section).unwrap_or(check.section));
+            out.push('\n');
+            section = Some(check.section);
+        }
+        let label = strings::text("label", check.id).unwrap_or(check.id);
+        out.push_str(&format!(
+            "{} {label}: {}\n",
+            status_tag(check.status),
+            check.value
+        ));
+        if let Some(id) = check.recommendation_id {
+            let text = strings::text("recommendation", id).unwrap_or(id);
+            out.push_str(&format!("       {text}\n"));
+        }
+        if check.status == Status::Unknown {
+            let note = match check.permission {
+                Permission::RootOnly => strings::text("note", "unknown.root"),
+                Permission::User => strings::text("note", "unknown.absent"),
+                Permission::Unknown => None,
+            };
+            if let Some(note) = note {
+                out.push_str(&format!("       {note}\n"));
+            }
+        }
+    }
+    out
+}
+
+fn format_output(version: &str, report: &Report, system: &SystemReport) -> String {
+    let mut out = format!("nam-tui {version} — startup check\n================================\n");
+    out.push_str(&report.out);
+    out.push_str(&format_system_section(system));
+    out.push_str("================================\n");
+    out.push_str(&count(report, system).summary());
+    out.push('\n');
+    out
+}
+
+fn system_exit_code(report: &SystemReport) -> i32 {
+    if displayed_checks(report).any(|check| check.status == Status::Fail) {
+        1
+    } else {
+        0
     }
 }
 
 fn kernel_release() -> String {
     std::fs::read_to_string("/proc/sys/kernel/osrelease")
         .map(|value| value.trim().to_string())
-        .unwrap_or_else(|_| "inconnu".to_string())
+        .unwrap_or_else(|_| "unknown".to_string())
 }
 
 fn kernel_level(release: &str) -> Level {
@@ -191,27 +564,24 @@ fn check_limits(report: &mut Report, rt_priority: i32) {
         ("RLIMIT_RTPRIO", libc::RLIMIT_RTPRIO),
         ("RLIMIT_MEMLOCK", libc::RLIMIT_MEMLOCK),
     ] {
-        // SAFETY: `rlimit` is a plain C struct; zeroing it is a valid initial state before getrlimit fills it.
-        let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
-        // SAFETY: `resource` is one of the libc constants above and `limit` is a valid writable local struct.
-        if unsafe { libc::getrlimit(resource, &mut limit) } == 0 {
+        if let Some((soft_raw, hard_raw)) = read_limit(resource) {
             let soft = if resource == libc::RLIMIT_RTPRIO {
-                format_priority_limit(limit.rlim_cur)
+                format_priority_limit(soft_raw)
             } else {
-                format_limit(limit.rlim_cur)
+                format_limit(soft_raw)
             };
             let hard = if resource == libc::RLIMIT_RTPRIO {
-                format_priority_limit(limit.rlim_max)
+                format_priority_limit(hard_raw)
             } else {
-                format_limit(limit.rlim_max)
+                format_limit(hard_raw)
             };
             let level = if resource == libc::RLIMIT_RTPRIO {
-                if limit.rlim_cur == libc::RLIM_INFINITY || limit.rlim_cur >= rt_priority as u64 {
+                if soft_raw == libc::RLIM_INFINITY || soft_raw >= rt_priority as u64 {
                     Level::Ok
                 } else {
                     Level::Warn
                 }
-            } else if limit.rlim_cur == libc::RLIM_INFINITY || limit.rlim_cur >= 64 * 1024 * 1024 {
+            } else if soft_raw == libc::RLIM_INFINITY || soft_raw >= 64 * 1024 * 1024 {
                 Level::Ok
             } else {
                 Level::Warn
@@ -227,6 +597,18 @@ fn check_limits(report: &mut Report, rt_priority: i32) {
         } else {
             report.line(Level::Warn, format!("{name}: read failed"));
         }
+    }
+}
+
+/// Reads a resource limit for both `--check` and the System collector.
+pub(crate) fn read_limit(resource: libc::__rlimit_resource_t) -> Option<(u64, u64)> {
+    // SAFETY: `rlimit` is a plain C struct; zeroing is a valid initial state.
+    let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+    // SAFETY: `resource` is a libc limit constant and `limit` is writable.
+    if unsafe { libc::getrlimit(resource, &mut limit) } == 0 {
+        Some((limit.rlim_cur, limit.rlim_max))
+    } else {
+        None
     }
 }
 
@@ -304,9 +686,678 @@ fn join_paths(paths: &[std::path::PathBuf]) -> String {
 mod tests {
     use super::*;
 
+    fn system_check(
+        id: &'static str,
+        section: &'static str,
+        status: Status,
+        value: &str,
+        permission: Permission,
+        scope: Scope,
+        recommendation_id: Option<&'static str>,
+    ) -> SystemCheck {
+        let mut check = SystemCheck::new(id, section, status, value, "test", permission, scope);
+        check.recommendation_id = recommendation_id;
+        check
+    }
+
     #[test]
     fn limit_formatting_is_readable() {
         assert_eq!(format_limit(libc::RLIM_INFINITY), "unlimited");
         assert_eq!(format_limit(8 * 1024 * 1024), "8388608 bytes");
+    }
+
+    #[test]
+    fn existing_report_lines_are_unchanged() {
+        let mut report = Report::new();
+        report.line(Level::Ok, "Kernel: 6.8.0");
+        report.line(Level::Warn, "no ALSA card detected");
+        report.line(Level::Fail, "CPU incompatible: avx2 missing");
+        report.line(Level::Info, "Architecture: x86_64");
+        assert_eq!(
+            report.out,
+            "[ OK ] Kernel: 6.8.0\n[WARN] no ALSA card detected\n[FAIL] CPU incompatible: avx2 missing\n[INFO] Architecture: x86_64\n"
+        );
+        assert_eq!((report.failures, report.warnings), (1, 1));
+    }
+
+    #[test]
+    fn full_output_has_one_layout() {
+        let mut report = Report::new();
+        report.line(Level::Ok, "Kernel: 6.8.0");
+        report.line(Level::Warn, "no ALSA card detected");
+        let system = SystemReport::new(vec![
+            system_check(
+                "kernel.release",
+                "kernel",
+                Status::Info,
+                "6.8.0",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "kernel.preempt",
+                "kernel",
+                Status::Unknown,
+                "unknown",
+                Permission::RootOnly,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "cmdline.threadirqs",
+                "kernel",
+                Status::Hint,
+                "absent",
+                Permission::User,
+                Scope::Both,
+                Some("threadirqs.absent"),
+            ),
+            system_check(
+                "cpu.governor",
+                "cpu",
+                Status::Info,
+                "powersave (intel_pstate) on CPU 3",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "cpu.smt",
+                "cpu",
+                Status::Warn,
+                "on",
+                Permission::User,
+                Scope::Both,
+                Some("smt.sibling_busy"),
+            ),
+            system_check(
+                "cpu.cstates",
+                "cpu",
+                Status::Info,
+                "C10, 890 us exit latency",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "cpu.thp",
+                "cpu",
+                Status::Hint,
+                "always",
+                Permission::User,
+                Scope::Both,
+                Some("thp.always"),
+            ),
+            system_check(
+                "irq.vectors",
+                "irq",
+                Status::Unknown,
+                "IRQ 33 (controller 0000:05:00.3)",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "irq.affinity",
+                "irq",
+                Status::Info,
+                "not on the audio core",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "irq.thread",
+                "irq",
+                Status::Ok,
+                "IRQ 33: FIFO 50",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "rt.core",
+                "rt",
+                Status::Ok,
+                "CPU 3, set with --rt-cpu, housekeeping CPUs 0-2 (predicted)",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "rt.rtprio",
+                "rt",
+                Status::Warn,
+                "1",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "rt.memlock",
+                "rt",
+                Status::Warn,
+                "1",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "rt.scheduler",
+                "rt",
+                Status::Warn,
+                "other",
+                Permission::User,
+                Scope::TuiOnly,
+                Some("scheduler.not_fifo"),
+            ),
+            system_check(
+                "sound.holder",
+                "sound",
+                Status::Fail,
+                "used by pipewire (pid 11)",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+        ]);
+        let expected = r#"nam-tui 0.3.0-test — startup check
+================================
+[ OK ] Kernel: 6.8.0
+[WARN] no ALSA card detected
+
+Kernel
+[ ?? ] Preemption model: unknown
+       Not readable without root.
+[TIP ] threadirqs: absent
+       Optional: threadirqs runs interrupt handlers as kernel threads, so the sound card's interrupts can be given a higher priority. Add threadirqs to the kernel command line.
+
+CPU
+[INFO] Governor (audio core): powersave (intel_pstate) on CPU 3
+[WARN] SMT: on
+       Optional: the audio core shares a physical core with another logical CPU that other tasks can use. Isolate that sibling too, or disable SMT.
+[INFO] Deepest C-state: C10, 890 us exit latency
+[TIP ] Transparent huge pages: always
+       Optional: transparent huge pages are set to always, so the kernel may compact memory in the background. madvise avoids this.
+
+Interrupts
+[ ?? ] Card IRQs: IRQ 33 (controller 0000:05:00.3)
+       Not available on this system.
+[INFO] Card IRQ affinity: not on the audio core
+[ OK ] Card IRQ threads: IRQ 33: FIFO 50
+
+Real-time
+[ OK ] Audio core: CPU 3, set with --rt-cpu, housekeeping CPUs 0-2 (predicted)
+
+Sound
+[FAIL] Card: used by pipewire (pid 11)
+================================
+1 error, 2 warnings: fix the errors above before starting nam-tui.
+"#;
+        assert_eq!(format_output("0.3.0-test", &report, &system), expected);
+        assert_eq!(
+            count(&report, &system),
+            Counts {
+                failures: 1,
+                warnings: 2,
+                hints: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn summary_covers_each_case_with_plurals() {
+        assert_eq!(
+            Counts {
+                failures: 1,
+                warnings: 1,
+                hints: 0,
+            }
+            .summary(),
+            "1 error, 1 warning: fix the errors above before starting nam-tui."
+        );
+        assert_eq!(
+            Counts {
+                failures: 2,
+                warnings: 3,
+                hints: 0,
+            }
+            .summary(),
+            "2 errors, 3 warnings: fix the errors above before starting nam-tui."
+        );
+        assert_eq!(
+            Counts {
+                failures: 0,
+                warnings: 1,
+                hints: 1,
+            }
+            .summary(),
+            "No blocking problems; 1 warning and 1 tip above."
+        );
+        assert_eq!(
+            Counts {
+                failures: 0,
+                warnings: 2,
+                hints: 3,
+            }
+            .summary(),
+            "No blocking problems; 2 warnings and 3 tips above."
+        );
+        assert_eq!(
+            Counts {
+                failures: 0,
+                warnings: 1,
+                hints: 0,
+            }
+            .summary(),
+            "No blocking problems; 1 warning above."
+        );
+        assert_eq!(
+            Counts {
+                failures: 0,
+                warnings: 2,
+                hints: 0,
+            }
+            .summary(),
+            "No blocking problems; 2 warnings above."
+        );
+        assert_eq!(
+            Counts {
+                failures: 0,
+                warnings: 0,
+                hints: 1,
+            }
+            .summary(),
+            "All checks passed; 1 tip above."
+        );
+        assert_eq!(
+            Counts {
+                failures: 0,
+                warnings: 0,
+                hints: 2,
+            }
+            .summary(),
+            "All checks passed; 2 tips above."
+        );
+        assert_eq!(Counts::default().summary(), "All checks passed.");
+    }
+
+    #[test]
+    fn system_exit_code_is_one_only_for_a_fail() {
+        let failing = SystemReport::new(vec![SystemCheck::new(
+            "sound.holder",
+            "sound",
+            Status::Fail,
+            "used by pipewire (pid 11)",
+            "test",
+            Permission::User,
+            Scope::Both,
+        )]);
+        assert_eq!(system_exit_code(&failing), 1);
+        let passing = SystemReport::new(vec![SystemCheck::new(
+            "sound.holder",
+            "sound",
+            Status::Ok,
+            "free",
+            "test",
+            Permission::User,
+            Scope::Both,
+        )]);
+        assert_eq!(system_exit_code(&passing), 0);
+    }
+
+    #[test]
+    fn predicted_core_is_marked_and_keeps_the_rule_status() {
+        let reason = CpuSelectionReason::ExplicitCli {
+            cpu: 3,
+            in_cpuset: true,
+        };
+        let check = predicted_core_check(3, &reason, false, &[0, 1, 2]);
+        assert_eq!(check.status, Status::Ok);
+        assert_eq!(
+            check.value,
+            "CPU 3, set with --rt-cpu, housekeeping CPUs 0-2 (predicted)"
+        );
+        assert_eq!(check.scope, Scope::Both);
+    }
+
+    #[test]
+    fn rt_core_is_not_pinned_without_hardening() {
+        let check = not_pinned_check();
+        assert_eq!(check.status, Status::Info);
+        assert_eq!(check.value, "not pinned (rt hardening off)");
+        assert_eq!(check.recommendation_id, None);
+        assert_eq!(check.scope, Scope::Both);
+    }
+
+    #[test]
+    fn predicted_core_is_passed_to_the_collector() {
+        let config = Config::default();
+        assert_eq!(collect_context(&config, Some(3)).audio_core, Some(3));
+        assert_eq!(collect_context(&config, None).audio_core, None);
+    }
+
+    fn json_fixture() -> (Report, SystemReport) {
+        let mut report = Report::new();
+        report.line(Level::Ok, "Kernel: 6.8.0");
+        report.line(Level::Info, "Architecture: x86_64");
+        report.line(Level::Warn, "no ALSA card detected");
+        let system = SystemReport::new(vec![
+            system_check(
+                "kernel.preempt",
+                "kernel",
+                Status::Ok,
+                "full",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "cmdline.threadirqs",
+                "kernel",
+                Status::Hint,
+                "absent",
+                Permission::User,
+                Scope::Both,
+                Some("threadirqs.absent"),
+            ),
+            system_check(
+                "cpu.governor",
+                "cpu",
+                Status::Info,
+                "powersave (intel_pstate) on CPU 3",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "cpu.smt",
+                "cpu",
+                Status::Warn,
+                "on",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "irq.vectors",
+                "irq",
+                Status::Unknown,
+                "unknown",
+                Permission::RootOnly,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "rt.core",
+                "rt",
+                Status::Ok,
+                "CPU 3, set with --rt-cpu, housekeeping CPUs 0-2 (predicted)",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "sound.holder",
+                "sound",
+                Status::Fail,
+                "used by pipewire (pid 11)",
+                Permission::User,
+                Scope::Both,
+                Some("card.busy"),
+            ),
+            system_check(
+                "kernel.release",
+                "kernel",
+                Status::Info,
+                "6.8.0",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "rt.rtprio",
+                "rt",
+                Status::Warn,
+                "1",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "rt.scheduler",
+                "rt",
+                Status::Warn,
+                "other",
+                Permission::User,
+                Scope::TuiOnly,
+                Some("scheduler.not_fifo"),
+            ),
+        ]);
+        (report, system)
+    }
+
+    #[test]
+    fn json_output_matches_the_expected_text() {
+        let (report, system) = json_fixture();
+        let expected = r#"{
+  "schema_version": 1,
+  "nam_tui_version": "0.3.0-test",
+  "overall": "fail",
+  "counts": {
+    "fail": 1,
+    "warn": 2,
+    "hint": 1
+  },
+  "startup": [
+    {
+      "status": "ok",
+      "text": "Kernel: 6.8.0"
+    },
+    {
+      "status": "info",
+      "text": "Architecture: x86_64"
+    },
+    {
+      "status": "warn",
+      "text": "no ALSA card detected"
+    }
+  ],
+  "checks": [
+    {
+      "id": "kernel.preempt",
+      "section": "kernel",
+      "label": "Preemption model",
+      "status": "ok",
+      "value": "full",
+      "source": "test",
+      "permission": "user",
+      "recommendation_id": null,
+      "recommendation": null
+    },
+    {
+      "id": "cmdline.threadirqs",
+      "section": "kernel",
+      "label": "threadirqs",
+      "status": "hint",
+      "value": "absent",
+      "source": "test",
+      "permission": "user",
+      "recommendation_id": "threadirqs.absent",
+      "recommendation": "Optional: threadirqs runs interrupt handlers as kernel threads, so the sound card's interrupts can be given a higher priority. Add threadirqs to the kernel command line."
+    },
+    {
+      "id": "cpu.governor",
+      "section": "cpu",
+      "label": "Governor (audio core)",
+      "status": "info",
+      "value": "powersave (intel_pstate) on CPU 3",
+      "source": "test",
+      "permission": "user",
+      "recommendation_id": null,
+      "recommendation": null
+    },
+    {
+      "id": "cpu.smt",
+      "section": "cpu",
+      "label": "SMT",
+      "status": "warn",
+      "value": "on",
+      "source": "test",
+      "permission": "user",
+      "recommendation_id": null,
+      "recommendation": null
+    },
+    {
+      "id": "irq.vectors",
+      "section": "irq",
+      "label": "Card IRQs",
+      "status": "unknown",
+      "value": "unknown",
+      "source": "test",
+      "permission": "root_only",
+      "recommendation_id": null,
+      "recommendation": null
+    },
+    {
+      "id": "rt.core",
+      "section": "rt",
+      "label": "Audio core",
+      "status": "ok",
+      "value": "CPU 3, set with --rt-cpu, housekeeping CPUs 0-2 (predicted)",
+      "source": "test",
+      "permission": "user",
+      "recommendation_id": null,
+      "recommendation": null
+    },
+    {
+      "id": "sound.holder",
+      "section": "sound",
+      "label": "Card",
+      "status": "fail",
+      "value": "used by pipewire (pid 11)",
+      "source": "test",
+      "permission": "user",
+      "recommendation_id": "card.busy",
+      "recommendation": "Another program is using the card, so nam-tui cannot open it. Close that program, or make your sound server release the card, then try again."
+    }
+  ]
+}
+"#;
+        assert_eq!(
+            json_output(&report, &system, "0.3.0-test").expect("json"),
+            expected
+        );
+    }
+
+    #[test]
+    fn json_output_has_the_exact_schema_keys() {
+        use std::collections::BTreeSet;
+
+        fn keys(value: &serde_json::Value) -> BTreeSet<String> {
+            value.as_object().expect("object").keys().cloned().collect()
+        }
+
+        fn expected(names: &[&str]) -> BTreeSet<String> {
+            names.iter().map(|name| name.to_string()).collect()
+        }
+
+        let (report, system) = json_fixture();
+        let json = json_output(&report, &system, env!("CARGO_PKG_VERSION")).expect("json");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("parse json");
+        assert_eq!(
+            keys(&value),
+            expected(&[
+                "schema_version",
+                "nam_tui_version",
+                "overall",
+                "counts",
+                "startup",
+                "checks",
+            ])
+        );
+        assert_eq!(keys(&value["counts"]), expected(&["fail", "warn", "hint"]));
+        for line in value["startup"].as_array().expect("startup array") {
+            assert_eq!(keys(line), expected(&["status", "text"]));
+        }
+        for check in value["checks"].as_array().expect("checks array") {
+            assert_eq!(
+                keys(check),
+                expected(&[
+                    "id",
+                    "section",
+                    "label",
+                    "status",
+                    "value",
+                    "source",
+                    "permission",
+                    "recommendation_id",
+                    "recommendation",
+                ])
+            );
+        }
+        assert_eq!(value["nam_tui_version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(value["schema_version"], 1);
+    }
+
+    #[test]
+    fn overall_only_considers_warn_and_fail() {
+        let no_blocking = SystemReport::new(vec![
+            system_check(
+                "cpu.smt",
+                "cpu",
+                Status::Hint,
+                "on",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "cpu.cstates",
+                "cpu",
+                Status::Info,
+                "C10, 890 us exit latency",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
+                "irq.vectors",
+                "irq",
+                Status::Unknown,
+                "unknown",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+        ]);
+        assert_eq!(overall(&Report::new(), &no_blocking), "ok");
+        let warning = SystemReport::new(vec![system_check(
+            "cpu.smt",
+            "cpu",
+            Status::Warn,
+            "on",
+            Permission::User,
+            Scope::Both,
+            None,
+        )]);
+        assert_eq!(overall(&Report::new(), &warning), "warn");
+        let failure = SystemReport::new(vec![system_check(
+            "sound.holder",
+            "sound",
+            Status::Fail,
+            "used by pipewire (pid 11)",
+            Permission::User,
+            Scope::Both,
+            None,
+        )]);
+        assert_eq!(overall(&Report::new(), &failure), "fail");
+        let mut startup_warning = Report::new();
+        startup_warning.line(Level::Warn, "no ALSA card detected");
+        assert_eq!(
+            overall(&startup_warning, &SystemReport::new(vec![])),
+            "warn"
+        );
     }
 }

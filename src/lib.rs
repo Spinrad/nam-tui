@@ -21,6 +21,7 @@ pub mod nam;
 pub mod rt;
 pub mod settings;
 pub mod shared;
+pub mod system;
 pub mod telemetry;
 pub mod ui;
 pub mod version;

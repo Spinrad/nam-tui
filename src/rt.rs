@@ -12,6 +12,8 @@ use neural_amp_modeler_rs::rt_hardening::{
 };
 
 use crate::shared::{lock, EngineShared};
+use crate::system::parse::format_cpu_list;
+use crate::system::rules::CoreReason;
 
 pub struct RtReport {
     pub rt_enabled: bool,
@@ -21,10 +23,51 @@ pub struct RtReport {
     pub hardening: bool,
     pub housekeeping_cpus: Vec<usize>,
     pub is_isolated: bool,
+    pub nohz_full: bool,
+    pub core_reason: Option<CoreReason>,
     pub selection_reason: String,
     pub messages: Vec<String>,
     /// Kept alive by the session; dropping it revokes the PM QoS request.
     pub pm_qos: Option<PmQosGuard>,
+}
+
+/// Checks that a requested CPU belongs to the process affinity set.
+pub fn validate_rt_cpu(cpu: usize, allowed: &[usize]) -> std::result::Result<(), String> {
+    if allowed.contains(&cpu) {
+        return Ok(());
+    }
+    Err(format!(
+        "--rt-cpu {cpu}: CPU {cpu} is not available to this process (allowed: {}).",
+        format_cpu_list(allowed)
+    ))
+}
+
+/// CPUs this process is allowed to run on, from `sched_getaffinity`.
+pub fn allowed_cpus() -> Vec<usize> {
+    // SAFETY: cpu_set_t is a plain C bit set; zeroing gives a valid empty set.
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    // SAFETY: pid 0 targets the calling process, the buffer is sized for
+    // cpu_set_t, and the kernel writes at most cpusetsize bytes.
+    let result =
+        unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) };
+    if result != 0 {
+        return Vec::new();
+    }
+    (0..libc::CPU_SETSIZE as usize)
+        .filter(|&cpu| {
+            // SAFETY: cpu is within CPU_SETSIZE and set was filled by the kernel.
+            unsafe { libc::CPU_ISSET(cpu, &set) }
+        })
+        .collect()
+}
+
+/// The validated CLI value, in the form nam-rs expects.
+fn selection_cpu(requested: Option<usize>) -> Option<usize> {
+    requested
+}
+
+fn housekeeping_message(cpus: &[usize]) -> String {
+    format!("Housekeeping CPUs: {}.", format_cpu_list(cpus))
 }
 
 /// Applies the crate's RT hardening and scheduler policy.
@@ -34,6 +77,7 @@ pub fn configure(
     no_rt: bool,
     requested_priority: i32,
     hardening: bool,
+    requested_cpu: Option<usize>,
     rt_status: &RtStatusFlags,
 ) -> RtReport {
     let mut messages = Vec::new();
@@ -74,13 +118,18 @@ pub fn configure(
 
     let mut housekeeping_cpus = Vec::new();
     let mut is_isolated = false;
+    let mut nohz_full = false;
+    let mut core_reason = None;
     let mut selection_reason = String::new();
     if hardening {
-        match select_optimal_cpu_with_receipt(None) {
+        match select_optimal_cpu_with_receipt(selection_cpu(requested_cpu)) {
             Some(receipt) => {
                 let cpu = receipt.selected_cpu;
                 is_isolated = receipt.is_isolated;
-                selection_reason = format!("{:?}", receipt.reason);
+                nohz_full = receipt.is_nohz_full;
+                let reason = CoreReason::from_selection(&receipt.reason);
+                core_reason = Some(reason);
+                selection_reason = reason.label().to_string();
                 housekeeping_cpus = receipt.housekeeping_cpus;
                 match set_cpu_affinity(&[cpu], rt_status) {
                     Ok(()) => messages.push(format!("Audio thread pinned to CPU {cpu} (nam-rs).")),
@@ -89,7 +138,7 @@ pub fn configure(
                     }
                 }
                 if !housekeeping_cpus.is_empty() {
-                    messages.push(format!("CPU housekeeping: {:?}.", housekeeping_cpus));
+                    messages.push(housekeeping_message(&housekeeping_cpus));
                 }
             }
             None => messages.push("no eligible CPU for affinity".to_string()),
@@ -122,6 +171,8 @@ pub fn configure(
         hardening,
         housekeeping_cpus,
         is_isolated,
+        nohz_full,
+        core_reason,
         selection_reason,
         messages,
         pm_qos,
@@ -195,7 +246,7 @@ pub fn policy_label(policy: i32) -> &'static str {
         libc::SCHED_OTHER => "SCHED_OTHER",
         libc::SCHED_BATCH => "SCHED_BATCH",
         libc::SCHED_IDLE => "SCHED_IDLE",
-        _ => "inconnu",
+        _ => "unknown",
     }
 }
 
@@ -207,7 +258,7 @@ mod tests {
     fn policy_labels_cover_linux_policies() {
         assert_eq!(policy_label(libc::SCHED_FIFO), "SCHED_FIFO");
         assert_eq!(policy_label(libc::SCHED_OTHER), "SCHED_OTHER");
-        assert_eq!(policy_label(12345), "inconnu");
+        assert_eq!(policy_label(12345), "unknown");
     }
 
     #[test]
@@ -227,5 +278,40 @@ mod tests {
         let (policy, priority) = current_scheduling();
         assert!(policy >= 0);
         assert!((0..=99).contains(&priority));
+    }
+
+    #[test]
+    fn rt_cpu_validation_accepts_a_cpu_in_the_set() {
+        assert_eq!(validate_rt_cpu(3, &[0, 1, 2, 3, 8]), Ok(()));
+    }
+
+    #[test]
+    fn rt_cpu_validation_rejects_a_cpu_outside_the_set() {
+        assert_eq!(
+            validate_rt_cpu(4, &[0, 1, 2, 3, 8]),
+            Err("--rt-cpu 4: CPU 4 is not available to this process (allowed: 0-3,8).".to_string())
+        );
+    }
+
+    #[test]
+    fn rt_cpu_validation_reports_an_empty_set() {
+        assert_eq!(
+            validate_rt_cpu(0, &[]),
+            Err("--rt-cpu 0: CPU 0 is not available to this process (allowed: ).".to_string())
+        );
+    }
+
+    #[test]
+    fn housekeeping_message_uses_the_readable_cpu_list() {
+        assert_eq!(
+            housekeeping_message(&[0, 1, 4, 5, 6, 7]),
+            "Housekeeping CPUs: 0-1,4-7."
+        );
+    }
+
+    #[test]
+    fn rt_cpu_option_is_forwarded_to_the_selection() {
+        assert_eq!(selection_cpu(Some(3)), Some(3));
+        assert_eq!(selection_cpu(None), None);
     }
 }

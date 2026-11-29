@@ -3,7 +3,7 @@
 pub const VERSION: &str = env!("NAM_TUI_BUILD_VERSION");
 pub const COMMIT: &str = env!("NAM_TUI_BUILD_COMMIT");
 pub const BUILD_DATE: &str = env!("NAM_TUI_BUILD_DATE");
-pub const CODENAME: &str = "El Finlandés";
+pub const CODENAME: &str = "Finländaren";
 
 /// Human-readable version used by `--version`, help and the TUI title.
 pub fn display() -> String {
@@ -19,6 +19,6 @@ mod tests {
 
     #[test]
     fn display_contains_codename() {
-        assert!(super::display().contains("El Finlandés"));
+        assert!(super::display().contains("Finländaren"));
     }
 }

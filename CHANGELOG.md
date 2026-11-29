@@ -2,6 +2,26 @@
 
 All dates are UTC. Format: Keep a Changelog.
 
+## [Unreleased]
+
+Development version of 0.3 "Finländaren". Not a release: build it from source if you want to try it.
+
+### Added
+
+- System page (after Presets): kernel preemption model, isolation parameters on the kernel command line, CPU governor, SMT, C-states, transparent huge pages, the sound card's interrupts (vectors, affinity, threads), the audio core, real-time limits, memory locking, the audio thread's policy, who holds the card and which sound servers are running. Each line has a status and, where it helps, a recommendation. The page only reads: nam-tui never changes system settings.
+- `--check` prints the same report, including the audio core nam-rs would choose when hardening is on; `--check --json` prints it as JSON.
+- `--rt-cpu N` chooses the audio core. It requires `--rt-hardening`, and it is refused if the CPU is not available to the process.
+
+### Changed
+
+- `--check` uses one layout and ends with a summary that counts warnings and tips. It exits with an error only on a blocking problem, which now includes the card being held by another program.
+- On the Audio page, the period moves through common sizes (8, 16, 24, 32, 48, 64, 96, 128 ... 1024) instead of a fixed step of 16 frames.
+- The Audio page shows the reason for the audio core choice and the housekeeping CPUs in plain words.
+
+### Fixed
+
+- French strings left in the interface, in `--list-devices` and in `--check`.
+
 ## [0.2.1] - 2026-11-28 "El Finlandés"
 
 ### Fixed

@@ -23,6 +23,7 @@ use nam_tui::audio::{self, EngineConfig};
 use nam_tui::cli::{self, ParseOutcome};
 use nam_tui::error::{AppError, Result};
 use nam_tui::models;
+use nam_tui::rt;
 use nam_tui::settings::Settings;
 use nam_tui::shared::{lock, split_queues, EngineShared};
 use nam_tui::telemetry::EngineState;
@@ -61,6 +62,12 @@ fn run() -> Result<()> {
         }
         ParseOutcome::Run(config) => config,
     };
+
+    cli::validate_rt_cpu_flags(config.rt_cpu, config.rt_hardening, config.no_rt)
+        .map_err(AppError::cli)?;
+    if let Some(cpu) = config.rt_cpu {
+        rt::validate_rt_cpu(cpu, &rt::allowed_cpus()).map_err(AppError::cli)?;
+    }
 
     if config.check {
         if !nam_tui::check::run(&config) {
@@ -110,6 +117,7 @@ fn run() -> Result<()> {
         rt_priority: config.rt_priority,
         no_rt: config.no_rt,
         rt_hardening: config.rt_hardening,
+        rt_cpu: config.rt_cpu,
         initial_model,
     };
     let (ui_queues, audio_queues, loader_queues) = split_queues();

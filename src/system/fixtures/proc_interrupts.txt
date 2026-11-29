@@ -1,0 +1,2 @@
+           CPU0       CPU1
+ 128:  0  5  IR-PCI-MSIX-0000:00:14.0    0-edge      xhci_hcd

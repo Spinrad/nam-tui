@@ -25,6 +25,7 @@ pub struct EngineConfig {
     pub rt_priority: i32,
     pub no_rt: bool,
     pub rt_hardening: bool,
+    pub rt_cpu: Option<usize>,
     pub initial_model: Option<PathBuf>,
 }
 

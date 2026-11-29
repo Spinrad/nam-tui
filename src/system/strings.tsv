@@ -1,0 +1,57 @@
+kind	id	text
+section	kernel	Kernel
+section	cpu	CPU
+section	irq	Interrupts
+section	rt	Real-time
+section	sound	Sound
+status	ok	OK
+status	info	Info
+status	hint	Tip
+status	warn	Warning
+status	fail	Problem
+status	unknown	Unknown
+label	kernel.release	Kernel
+label	kernel.preempt	Preemption model
+label	cmdline.isolcpus	isolcpus
+label	cmdline.nohz_full	nohz_full
+label	cmdline.rcu_nocbs	rcu_nocbs
+label	cmdline.threadirqs	threadirqs
+label	cmdline.mitigations	mitigations
+label	cmdline.irqaffinity	irqaffinity
+label	cpu.governor	Governor (audio core)
+label	cpu.smt	SMT
+label	cpu.cstates	Deepest C-state
+label	cpu.thp	Transparent huge pages
+label	irq.vectors	Card IRQs
+label	irq.affinity	Card IRQ affinity
+label	irq.thread	Card IRQ threads
+label	rt.core	Audio core
+label	rt.rtprio	RTPRIO limit
+label	rt.memlock	MEMLOCK limit
+label	rt.mlockall	Memory locked
+label	rt.scheduler	Audio thread policy
+label	sound.holder	Card
+label	sound.servers	Sound servers
+note	unknown.root	Not readable without root.
+note	unknown.absent	Not available on this system.
+recommendation	preempt.low	This kernel is not fully preemptible, so the audio thread can wait behind kernel work. Use a kernel with full, lazy or RT preemption, or add preempt=full to the kernel command line if the kernel supports PREEMPT_DYNAMIC.
+recommendation	isolcpus.absent	Optional: isolcpus= keeps other tasks off the audio core. Add isolcpus=<core> to the kernel command line, with the same core in nohz_full=.
+recommendation	isolcpus.miss	isolcpus= is set, but the audio thread is not on an isolated core. Start nam-tui with --rt-cpu and one of the isolated cores.
+recommendation	nohz_full.absent	Optional: nohz_full= stops the scheduler tick on the audio core while it runs a single task. Add nohz_full=<core> to the kernel command line.
+recommendation	nohz_full.miss	nohz_full= is set, but it does not include the audio core. Add the audio core to the list, or start nam-tui with --rt-cpu and a listed core.
+recommendation	rcu_nocbs.absent	Optional: rcu_nocbs= moves RCU callbacks off the audio core. Cores listed in nohz_full= get this automatically.
+recommendation	rcu_nocbs.miss	rcu_nocbs= is set, but it does not include the audio core. Add the audio core to rcu_nocbs= or to nohz_full=.
+recommendation	threadirqs.absent	Optional: threadirqs runs interrupt handlers as kernel threads, so the sound card's interrupts can be given a higher priority. Add threadirqs to the kernel command line.
+recommendation	governor.pstate_powersave	Optional: with this driver, powersave still scales the frequency with load. For steadier block times, use the performance governor on the audio core, or set its energy_performance_preference to performance.
+recommendation	governor.dynamic	Optional: this governor changes the frequency with load, which can add latency when the audio core wakes up. The performance governor keeps it at full speed.
+recommendation	governor.powersave_min	The powersave governor keeps this core at its lowest frequency, which can cause xruns. Use performance or schedutil on the audio core.
+recommendation	smt.sibling_busy	Optional: the audio core shares a physical core with another logical CPU that other tasks can use. Isolate that sibling too, or disable SMT.
+recommendation	thp.always	Optional: transparent huge pages are set to always, so the kernel may compact memory in the background. madvise avoids this.
+recommendation	irq.on_audio_core	Optional: interrupts from the card's USB controller can run on the audio core. Move them to another core through /proc/irq/<N>/smp_affinity_list.
+recommendation	irq.not_threaded	The card's interrupts are not handled by kernel threads, so their priority cannot be tuned. Boot with threadirqs or use an RT kernel.
+recommendation	core.heuristic	No isolated core was found, so nam-rs chose a core by heuristic. Isolating a core with isolcpus= and nohz_full=, or choosing one with --rt-cpu, gives steadier timing.
+recommendation	rtprio.low	Your RTPRIO limit is below the priority nam-tui requests, so the audio thread cannot get it. Raise rtprio for your user in /etc/security/limits.d/, then log in again.
+recommendation	memlock.low	Your MEMLOCK limit is below 64 MiB, so nam-tui may not be able to lock its memory. Raise memlock for your user in /etc/security/limits.d/, then log in again.
+recommendation	mlockall.failed	nam-tui could not lock its memory, so page faults can interrupt the audio thread. Raise the MEMLOCK limit, then restart nam-tui.
+recommendation	scheduler.not_fifo	The audio thread is not running with SCHED_FIFO, so other tasks can delay it. Check the RTPRIO limit, then restart nam-tui.
+recommendation	card.busy	Another program is using the card, so nam-tui cannot open it. Close that program, or make your sound server release the card, then try again.
