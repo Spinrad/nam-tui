@@ -26,6 +26,22 @@ typing; the human does the shibari and bondage.
 > yours. No warranty (see `LICENSE`). Independent project, not affiliated with
 > Neural Amp Modeler or TONE3000.
 
+## Screenshots
+
+![nam-tui 0.3.0-dev, main screen](docs/screenshots/nam-tui_0.3.0-dev_01.png)
+
+<details>
+<summary>More screenshots</summary>
+
+![Screenshot 2](docs/screenshots/nam-tui_0.3.0-dev_02.png)
+![Screenshot 3](docs/screenshots/nam-tui_0.3.0-dev_03.png)
+![Screenshot 4](docs/screenshots/nam-tui_0.3.0-dev_04.png)
+![Screenshot 5](docs/screenshots/nam-tui_0.3.0-dev_05.png)
+![Screenshot 6](docs/screenshots/nam-tui_0.3.0-dev_06.png)
+![Screenshot 7](docs/screenshots/nam-tui_0.3.0-dev_07.png)
+
+</details>
+
 ## Features
 
 - Loads `.nam` and `.namb` models (WaveNet, LSTM, slimmable containers…).
