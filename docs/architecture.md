@@ -252,13 +252,18 @@ The layout is recomputed on every frame from the terminal size. From 100
 columns and 28 rows, a Signal panel shows input and output gauges, the latency
 and an 8 s DSP load sparkline; the right-hand side shows the settings of the
 current page. A `Tabs` bar selects the **Amp / DSP / Cabinet / Audio / Model /
-Presets** pages. The Audio page lists duplex `hw:` PCMs through libasound and
-changes period, periods, buffer, channel, RT priority and real-time mode. The
-model selector is a table with a scrollbar. Below 100 columns or 28 rows, the
-header collapses and the page uses the full width. Below 60 × 18, a "terminal
-too small" screen is shown. Bars are ASCII, colours are standard ANSI, and
-every state is also given as text (`ON`/`OFF`, clip counters), so the interface
-works on a plain TTY.
+Presets / System** pages. The Audio page lists duplex `hw:` PCMs through
+libasound and changes period, periods, buffer, channel, RT priority and
+real-time mode. The System page reads, and never changes, the kernel and
+hardware settings that matter for real-time audio. The model selector is a
+table with a scrollbar. Below 100 columns or 28 rows, the header collapses and
+the page uses the full width. Below 60 × 18, a "terminal too small" screen is
+shown. Level bars and the DSP sparkline are ASCII, the Signal gauges use block
+characters and borders use box-drawing characters; colours are standard ANSI,
+and every state is also given as text (`ON`/`OFF`, clip counters), so the
+interface works on a plain TTY. The pages and the popups that do not depend on
+the machine are covered by full-screen snapshot tests (text only, 120 × 40 and
+80 × 24, in `tests/fixtures/ui/`).
 
 ## Presets
 
@@ -422,8 +427,11 @@ telemetry shows it.
 - Cycle time: read, processing, wait and write.
 - 2048 × 10 µs histogram for p50, p95, p99 and p99.9, plus a separate maximum.
 - Average DSP load: processing time divided by the period budget.
-- ALSA capture and playback delays, and a software latency estimate:
-  `(capture delay + playback delay + block) / rate`, excluding ADC/DAC.
+- ALSA capture and playback delays, and a software latency estimate in
+  microseconds: `(capture delay + playback delay + block + oversampling +
+  resampler + cabinet) / rate`. A negative ALSA delay counts as 0, and the
+  estimate is only updated when both delays are known. ADC and DAC latency is
+  not included: that is what a loopback measurement adds.
 - Xruns, discarded frames, late cycles, Rust allocations on the audio thread,
   loader state, `retired_leaks` and `ftz_restores`.
 
@@ -451,7 +459,15 @@ telemetry shows it.
   UI/audio commands.
 - `src/telemetry.rs`: atomic counters, histogram, `SharedText`.
 - `src/settings.rs`: settings and presets.
-- `src/ui/`: interface and pages.
+- `src/ui/mod.rs`: `App` state, event loop, key dispatch, page switching and
+  the top-level `draw`.
+- `src/ui/draw/`: header, Signal panel, footer, selectors and dialogs.
+- `src/ui/widgets.rs`: shared rendering helpers (bars, labels, popups).
+- `src/ui/actions.rs`: activating and adjusting the controls of each page.
+- `src/ui/{audio_controls,devices,system,cabinet,model_select,presets}.rs`:
+  actions grouped by topic.
+- `src/ui/pages/`: the content of each page.
+- `src/ui/tests.rs`: UI tests, including the full-screen snapshots.
 - `src/bench.rs`, `src/metrics.rs`: `--bench` and `--metrics-json`.
 - `src/alloc_audit.rs`: allocation detector for the audio thread.
 

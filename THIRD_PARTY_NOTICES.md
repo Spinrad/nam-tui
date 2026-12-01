@@ -21,7 +21,7 @@ Cargo. If you redistribute a binary that statically links this crate, include
 the Apache-2.0 license and any `NOTICE` file shipped by the crate.
 
 The NAM model files used by the application are user-supplied and are not part
-of this repository. Small test fixtures copied from NeuralAmpModelerCore are
+of this repository. Small test fixtures copied from Mike Oliphant's NeuralAmpModelerCore repository (https://github.com/mikeoliphant/NeuralAmpModelerCore) are
 MIT-licensed; see `tests/fixtures/LICENSE-NeuralAmpModelerCore.txt`.
 
 ## Direct Rust dependencies

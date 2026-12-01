@@ -313,4 +313,62 @@ mod tests {
         );
         assert!(parse_debugfs_preempt("none").is_none());
     }
+
+    #[test]
+    fn kernel_config_preempt_modes_with_and_without_dynamic() {
+        for (line, mode) in [
+            ("CONFIG_PREEMPT_NONE=y", "none"),
+            ("CONFIG_PREEMPT_VOLUNTARY=y", "voluntary"),
+            ("CONFIG_PREEMPT=y", "full"),
+            ("CONFIG_PREEMPT_RT=y", "rt"),
+            ("CONFIG_PREEMPT_LAZY=y", "lazy"),
+        ] {
+            let without = parse_kernel_config(line);
+            assert_eq!(without.boot_mode.as_deref(), Some(mode), "{line}");
+            assert!(!without.dynamic, "{line}");
+
+            let with = parse_kernel_config(&format!("{line}\nCONFIG_PREEMPT_DYNAMIC=y\n"));
+            assert_eq!(with.boot_mode.as_deref(), Some(mode), "{line}");
+            assert!(with.dynamic, "{line}");
+        }
+    }
+
+    #[test]
+    fn kernel_config_ignores_not_set_lines() {
+        let text = "\
+# CONFIG_PREEMPT is not set
+# CONFIG_PREEMPT_NONE is not set
+# CONFIG_PREEMPT_RT is not set
+# CONFIG_PREEMPT_DYNAMIC is not set
+";
+        assert_eq!(parse_kernel_config(text), KernelConfig::default());
+    }
+
+    #[test]
+    fn kernel_config_real_fixture_is_voluntary_dynamic() {
+        let config = parse_kernel_config(include_str!(
+            "../../tests/fixtures/kernel-config-preempt-6.8.0-110-generic.txt"
+        ));
+        assert_eq!(config.boot_mode.as_deref(), Some("voluntary"));
+        assert!(config.dynamic);
+    }
+
+    #[test]
+    fn kernel_config_ignores_preempt_prefixes() {
+        let text = "\
+CONFIG_PREEMPT_BUILD=y
+CONFIG_PREEMPTION=y
+CONFIG_PREEMPT_COUNT=y
+CONFIG_PREEMPT_RCU=y
+CONFIG_PREEMPT_NOTIFIERS=y
+CONFIG_HAVE_PREEMPT_DYNAMIC=y
+CONFIG_HAVE_PREEMPT_DYNAMIC_CALL=y
+CONFIG_DRM_I915_PREEMPT_TIMEOUT=640
+CONFIG_DRM_I915_PREEMPT_TIMEOUT_COMPUTE=7500
+CONFIG_DRM_XE_PREEMPT_TIMEOUT=640000
+CONFIG_DRM_XE_PREEMPT_TIMEOUT_MAX=10000000
+CONFIG_DRM_XE_PREEMPT_TIMEOUT_MIN=1
+";
+        assert_eq!(parse_kernel_config(text), KernelConfig::default());
+    }
 }

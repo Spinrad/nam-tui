@@ -408,4 +408,52 @@ mod tests {
         ring.push("three".to_string());
         assert_eq!(ring.last(), Some("three"));
     }
+
+    #[test]
+    fn fatal_message_is_read_back_whole() {
+        let engine = EngineShared::new();
+        assert!(engine.fatal().is_none());
+
+        engine.set_fatal("engine failure: device gone");
+        assert_eq!(
+            engine.fatal().as_deref(),
+            Some("engine failure: device gone")
+        );
+        assert_eq!(
+            engine.last_log().as_deref(),
+            Some("engine failure: device gone")
+        );
+    }
+
+    #[test]
+    fn log_last_log_keeps_the_latest_message_and_order() {
+        let engine = EngineShared::new();
+        engine.log("first");
+        engine.log("second");
+        engine.log("third");
+        assert_eq!(engine.last_log().as_deref(), Some("third"));
+
+        let logs = lock(&engine.logs);
+        let messages = logs.entries.iter().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(messages, vec!["first", "second", "third"]);
+    }
+
+    #[test]
+    fn log_ring_holds_sixty_four_messages_and_evicts_the_oldest() {
+        let engine = EngineShared::new();
+        for index in 0..64 {
+            engine.log(format!("message {index}"));
+        }
+        assert_eq!(engine.last_log().as_deref(), Some("message 63"));
+
+        engine.log("message 64");
+        let logs = lock(&engine.logs);
+        assert_eq!(logs.entries.len(), 64);
+        assert_eq!(logs.entries.front().map(String::as_str), Some("message 1"));
+        assert_eq!(logs.entries.back().map(String::as_str), Some("message 64"));
+        assert!(!logs
+            .entries
+            .iter()
+            .any(|message| message.as_str() == "message 0"));
+    }
 }

@@ -1,10 +1,10 @@
 // Compiles the tiny C shim that intercepts libasound diagnostics and injects
-// optional nightly version metadata without changing Cargo.toml.
+// optional snapshot version metadata without changing Cargo.toml.
 
 use std::env;
 
 fn main() {
-    let version = env::var("NAM_TUI_NIGHTLY_VERSION")
+    let version = env::var("NAM_TUI_SNAPSHOT_VERSION")
         .or_else(|_| env::var("CARGO_PKG_VERSION"))
         .unwrap_or_else(|_| "unknown".to_string());
     let commit = env::var("NAM_TUI_BUILD_COMMIT").unwrap_or_else(|_| "unknown".to_string());
@@ -12,7 +12,7 @@ fn main() {
     println!("cargo:rustc-env=NAM_TUI_BUILD_VERSION={version}");
     println!("cargo:rustc-env=NAM_TUI_BUILD_COMMIT={commit}");
     println!("cargo:rustc-env=NAM_TUI_BUILD_DATE={date}");
-    println!("cargo:rerun-if-env-changed=NAM_TUI_NIGHTLY_VERSION");
+    println!("cargo:rerun-if-env-changed=NAM_TUI_SNAPSHOT_VERSION");
     println!("cargo:rerun-if-env-changed=NAM_TUI_BUILD_COMMIT");
     println!("cargo:rerun-if-env-changed=NAM_TUI_BUILD_DATE");
     println!("cargo:rerun-if-changed=src/alsa_error_shim.c");

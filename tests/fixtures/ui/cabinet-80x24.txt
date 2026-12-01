@@ -1,0 +1,24 @@
+┌────────── nam-tui 0.3.0-dev "Finländaren"  •  NAM guitar processor ──────────┐|
+│ Amp  wavenet_small  [active]                                                 │|
+│ NAM    WaveNet / A1 small   Quality 1.00                                     │|
+│ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  P128 B256 (2 p.)  channel 0  linked    │|
+│ In  #########-   -7.5 dB   Out #########-   -8.6 dB   clip in/out 0/0        │|
+│ Lat 12.0 ms  •  DSP 10.0% p99 0.0%  •  xruns 0/0  •  RT SCHED_FIFO 70        │|
+│ Loader active  •  models 4/0  •  alloc/dealloc 0/0  •  engine running        │|
+└──────────────────────────────────────────────────────────────────────────────┘|
+ Amp | DSP | Cabinet | Audio | Model | Presets | System                         |
+┌───────────────────────────── Settings — Cabinet ─────────────────────────────┐|
+│ > IR           cab-4x12.wav                                                  │|
+│   Cabinet      ON                                                            │|
+│   Normalize    ON                                                            │|
+│   Remove       (press Enter)                                                 │|
+│                                                                              │|
+│                                                                              │|
+│                                                                              │|
+│                                                                              │|
+└──────────────────────────────────────────────────────────────────────────────┘|
+┌ Status ──────────────────────────────────────────────────────────────────────┐|
+│ > Ready.                                                                     │|
+│ Model: wavenet_small loaded                                                  │|
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit                 │|
+└──────────────────────────────────────────────────────────────────────────────┘|

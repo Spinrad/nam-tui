@@ -1,0 +1,112 @@
+use std::path::PathBuf;
+
+use crossterm::event::{KeyCode, KeyEvent};
+use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
+use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
+use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
+
+use crate::audio::cab::CabCommand;
+use crate::irs;
+use crate::ui::App;
+
+const CAB_PARTITION: usize = 64;
+
+impl App {
+    pub(super) fn open_ir_selector(&mut self) {
+        self.ir_files = irs::scan_irs(&self.ir_dirs);
+        self.selected_ir = self
+            .cab_path
+            .as_ref()
+            .and_then(|path| self.ir_files.iter().position(|candidate| candidate == path))
+            .unwrap_or(0);
+        if self.ir_files.is_empty() {
+            self.status = "No .wav file found in the IR directories.".to_string();
+        }
+        self.ir_open = true;
+    }
+
+    pub(super) fn handle_ir_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => self.ir_open = false,
+            KeyCode::Char('q') => self.request_quit(),
+            KeyCode::Up => {
+                if !self.ir_files.is_empty() {
+                    self.selected_ir =
+                        (self.selected_ir + self.ir_files.len() - 1) % self.ir_files.len();
+                }
+            }
+            KeyCode::Down => {
+                if !self.ir_files.is_empty() {
+                    self.selected_ir = (self.selected_ir + 1) % self.ir_files.len();
+                }
+            }
+            KeyCode::Char('r') => self.open_ir_selector(),
+            KeyCode::Enter => {
+                if let Some(path) = self.ir_files.get(self.selected_ir).cloned() {
+                    self.ir_open = false;
+                    self.load_ir_path(path, self.cab_normalize);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn load_ir_path(&mut self, path: PathBuf, normalize: bool) {
+        let adapter = match build_cab_adapter(&path, normalize) {
+            Ok(adapter) => adapter,
+            Err(message) => {
+                self.status = message;
+                return;
+            }
+        };
+        let latency = adapter.latency_samples() as u32;
+        let Some(path_text) = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+        else {
+            self.status = "Invalid IR name.".to_string();
+            return;
+        };
+        if self.cab_requests.push(CabCommand::Set(adapter)).is_ok() {
+            self.cab_path = Some(path);
+            self.cab_normalize = normalize;
+            self.cab_latency = latency;
+            self.cab_clearing = false;
+            self.engine.controls.set_cab_enabled(true);
+            self.status = format!("Cabinet: {path_text} (latency {latency} samples)");
+        } else {
+            self.status = "Cabinet command queue full: try again.".to_string();
+        }
+    }
+
+    pub(super) fn clear_cab(&mut self) {
+        if self.cab_requests.push(CabCommand::Clear).is_ok() {
+            self.cab_path = None;
+            self.cab_latency = 0;
+            self.cab_clearing = true;
+            self.status = "Cabinet: fading out…".to_string();
+        } else {
+            self.status = "Cabinet command queue full: try again.".to_string();
+        }
+    }
+
+    pub(super) fn settle_cab_clear(&mut self) {
+        if self.cab_clearing && !self.engine.telemetry.cab_active() {
+            self.engine.controls.set_cab_enabled(false);
+            self.cab_clearing = false;
+        }
+    }
+}
+
+fn build_cab_adapter(
+    path: &std::path::Path,
+    normalize: bool,
+) -> Result<Box<CabSimAdapter>, String> {
+    let ir =
+        CabSimIr::load(path, 48_000, normalize).map_err(|error| format!("IR loading: {error}"))?;
+    let engine =
+        ConvEngine::new(&ir.samples, CAB_PARTITION).map_err(|error| format!("IR: {error}"))?;
+    CabSimAdapter::new(Box::new(engine))
+        .map(Box::new)
+        .map_err(|error| format!("IR adapter: {error}"))
+}

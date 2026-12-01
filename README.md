@@ -157,9 +157,10 @@ file and a CycloneDX SBOM (`sbom.cdx.json`).
 
 ## Build from source
 
-You also need Rust 1.99.1 (pinned in `rust-toolchain.toml`) and the ALSA
-headers: `libasound2-dev` and `pkg-config` on Debian and Ubuntu, `alsa-lib-devel`
-on Fedora.
+You need Rust and the ALSA headers: `libasound2-dev` and `pkg-config` on
+Debian and Ubuntu, `alsa-lib-devel` on Fedora. The exact Rust version is pinned
+in `rust-toolchain.toml` (1.99.1, a stable release): with rustup, the right
+compiler is picked automatically, for every version of nam-tui.
 
 ```sh
 scripts/env-check.sh     # checks the build environment
@@ -169,6 +170,38 @@ cargo build --release
 
 The x86-64-v3 target is set in `.cargo/config.toml`, as NeuralAmpModeler-rs
 requires.
+
+**A specific version.** Check out its tag, then build as above. Each tag
+carries its own README and toolchain file.
+
+```sh
+git checkout v0.2.1      # or v0.3.0-dev
+cargo build --release
+```
+
+**Checking a release.** Release binaries are built twice and must match to the
+last byte. To rebuild one yourself from a clone of this repository:
+
+```sh
+scripts/build-release.sh v0.2.1
+```
+
+The archive lands in `dist/`. Compare the `nam-tui` line of its `SHA256SUMS`
+with the one in the published archive. The archive as a whole only matches if
+the same SBOM tooling (`cargo-cyclonedx` and `jq`) is installed.
+
+**Which script does what:**
+
+| Script | What it does |
+|---|---|
+| `scripts/env-check.sh` | Checks the build environment: Rust, ALSA headers, target, real-time limits. |
+| `scripts/build-snapshot.sh` | Builds the current tree into a dated archive under `dist/`, with a version such as `0.3.0-dev+20261130.069dc05`. For testing work in progress. |
+| `scripts/build-release.sh vX.Y.Z` | Rebuilds a release archive from a clean clone of a tag, reproducibly. |
+| `scripts/check-release.sh vX.Y.Z` | Checks versions, changelog, tag and archive contents before a release (see [RELEASING.md](RELEASING.md)). |
+| `scripts/bench.sh` | Offline benchmark, with `perf stat` when allowed. |
+
+Rust nightly is only used by the CI, to run Miri. Building nam-tui never needs
+it.
 
 ## Usage
 
@@ -343,7 +376,10 @@ nam-tui is distributed under the **BSD 3-Clause** license (see `LICENSE`).
 - [NeuralAmpModeler-rs](https://github.com/fabiohl/NeuralAmpModeler-rs), by
   Fábio Henrique de Lima Silva, is the engine (Apache-2.0).
 - [Neural Amp Modeler](https://github.com/sdatkinson/neural-amp-modeler) is by
-  Steven Atkinson; the test fixtures come from NeuralAmpModelerCore (MIT).
+  Steven Atkinson.
+- The test models come from [Mike Oliphant](https://github.com/mikeoliphant)'s
+  [NeuralAmpModelerCore](https://github.com/mikeoliphant/NeuralAmpModelerCore)
+  repository (MIT). They are test inputs only and are not shipped with nam-tui.
 - libasound is linked dynamically (LGPL-2.1-or-later).
 
 Every dependency is listed in `THIRD_PARTY_NOTICES.md` and in the SBOM of the

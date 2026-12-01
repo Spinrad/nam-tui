@@ -24,13 +24,13 @@ section "System"
 if [ -r /etc/os-release ]; then
     # shellcheck disable=SC1091
     . /etc/os-release
-    ok "Distribution : ${PRETTY_NAME:-unknown}"
+    ok "Distribution: ${PRETTY_NAME:-unknown}"
 else
     warn "Cannot read /etc/os-release"
 fi
-ok "Kernel : $(uname -srm)"
+ok "Kernel: $(uname -srm)"
 arch=$(uname -m)
-printf '  Info  Architecture : %s\n' "$arch"
+printf '  Info  Architecture: %s\n' "$arch"
 if [ "$arch" != "x86_64" ] && [ "$arch" != "aarch64" ]; then
     err "Unsupported architecture: $arch (x86_64 or aarch64 expected)"
 fi
@@ -76,7 +76,7 @@ section "Rust toolchain (>= 1.99)"
 rustc_ok=0
 if have rustc; then
     rustc_version=$(rustc --version)
-    printf '  Info  rustc PATH : %s\n' "$rustc_version"
+    printf '  Info  rustc PATH: %s\n' "$rustc_version"
     version_number=$(printf '%s' "$rustc_version" | awk '{print $2}')
     major=$(printf '%s' "$version_number" | cut -d. -f1)
     minor=$(printf '%s' "$version_number" | cut -d. -f2)
@@ -88,7 +88,7 @@ if have rustc; then
 fi
 if [ -x "$HOME/.cargo/bin/rustc" ]; then
     rustup_rustc_version=$("$HOME/.cargo/bin/rustc" --version)
-    printf '  Info  rustc rustup : %s\n' "$rustup_rustc_version"
+    printf '  Info  rustc rustup: %s\n' "$rustup_rustc_version"
     version_number=$(printf '%s' "$rustup_rustc_version" | awk '{print $2}')
     major=$(printf '%s' "$version_number" | cut -d. -f1)
     minor=$(printf '%s' "$version_number" | cut -d. -f2)
@@ -103,11 +103,11 @@ if [ "$rustc_ok" -eq 0 ]; then
 fi
 cargo_ok=0
 if have cargo; then
-    printf '  Info  cargo PATH : %s\n' "$(cargo --version)"
+    printf '  Info  cargo PATH: %s\n' "$(cargo --version)"
     cargo_ok=1
 fi
 if [ -x "$HOME/.cargo/bin/cargo" ]; then
-    printf '  Info  cargo rustup : %s\n' "$("$HOME/.cargo/bin/cargo" --version)"
+    printf '  Info  cargo rustup: %s\n' "$("$HOME/.cargo/bin/cargo" --version)"
     cargo_ok=1
 fi
 if [ "$cargo_ok" -eq 0 ]; then
@@ -168,7 +168,7 @@ fi
 section "Build tools"
 for tool in cc pkg-config git; do
     if have "$tool"; then
-        ok "$tool : $(command -v "$tool")"
+        ok "$tool: $(command -v "$tool")"
     else
         err "$tool not found"
     fi
@@ -177,12 +177,12 @@ done
 section "ALSA"
 if have pkg-config; then
     if alsa_version=$(pkg-config --modversion alsa 2>/dev/null); then
-        ok "ALSA (pkg-config) : $alsa_version"
+        ok "ALSA (pkg-config): $alsa_version"
     else
         err "alsa.pc not found; install libasound2-dev"
     fi
     if pkg-config --cflags --libs alsa >/dev/null 2>&1; then
-        ok "Flags ALSA : $(pkg-config --cflags --libs alsa)"
+        ok "ALSA flags: $(pkg-config --cflags --libs alsa)"
     else
         warn "pkg-config does not provide ALSA flags"
     fi
@@ -196,7 +196,7 @@ else
 fi
 if [ -e /dev/snd ]; then
     ok "/dev/snd accessible"
-    printf '  Info  Cartes ALSA :\n'
+    printf '  Info  ALSA cards:\n'
     if have aplay; then
         aplay -l 2>&1 | sed 's/^/        /' | head -20
     else
@@ -212,8 +212,8 @@ else
 fi
 
 section "Real-time and memory"
-printf '  Info  RLIMIT_RTPRIO (soft) : %s\n' "$(ulimit -r 2>/dev/null || echo '?')"
-printf '  Info  RLIMIT_MEMLOCK (soft) : %s\n' "$(ulimit -l 2>/dev/null || echo '?')"
+printf '  Info  RLIMIT_RTPRIO (soft): %s\n' "$(ulimit -r 2>/dev/null || echo '?')"
+printf '  Info  RLIMIT_MEMLOCK (soft): %s\n' "$(ulimit -l 2>/dev/null || echo '?')"
 if [ "$(ulimit -r 2>/dev/null || echo 0)" = "0" ]; then
     warn "SCHED_FIFO will probably be refused (RLIMIT_RTPRIO=0); --no-rt remains available"
 else

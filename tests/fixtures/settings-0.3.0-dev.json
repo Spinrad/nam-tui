@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "device": "hw:CARD=U192k,DEV=0",
+  "period": 24,
+  "buffer": 48,
+  "input_channel": 0,
+  "rt_priority": 70,
+  "no_rt": false,
+  "rt_hardening": true,
+  "model": "/nonexistent/nam-tui-fixture/models/Fender Deluxe Reverb 67 Nomal.nam",
+  "model_basename": "Fender Deluxe Reverb 67 Nomal.nam",
+  "model_hash": "130212e3c92b41b8bb3ae560f15c1912be45d5cef6188f5d69d1cc499d61a359",
+  "model_search_paths": [
+    "/nonexistent/nam-tui-fixture/models"
+  ],
+  "ir": null,
+  "ir_normalize": true,
+  "cab_enabled": false,
+  "input_db": 2.0,
+  "output_db": 1.0,
+  "quality": 1.0,
+  "bypass": false,
+  "gate_enabled": true,
+  "gate_threshold_db": -58.0,
+  "gate_hysteresis_db": 10.0,
+  "gate_hold_ms": 100,
+  "gate_release_ms": 30,
+  "activation_fast": false,
+  "oversample": 2,
+  "adaptive": true,
+  "adaptive_mode": 2,
+  "slim_override": 0
+}

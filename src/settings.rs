@@ -4,6 +4,7 @@
 //! the dependency graph through the NAM engine.  Settings never contain audio
 //! buffers; they are only restored at startup or when the user asks for it.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -90,18 +91,27 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub fn path() -> Option<PathBuf> {
-        let root = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-        Some(root.join("nam-tui/settings.json"))
+    pub fn config_root() -> Option<PathBuf> {
+        Self::config_root_from(
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("HOME"),
+        )
     }
 
-    pub fn load() -> Result<Option<Self>, String> {
-        let Some(path) = Self::path() else {
+    fn config_root_from(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+        xdg.map(PathBuf::from)
+            .or_else(|| home.map(|home| PathBuf::from(home).join(".config")))
+    }
+
+    pub fn path() -> Option<PathBuf> {
+        Self::config_root().map(|root| root.join("nam-tui/settings.json"))
+    }
+
+    pub fn load(root: Option<&Path>) -> Result<Option<Self>, String> {
+        let Some(root) = root else {
             return Ok(None);
         };
-        Self::load_from(&path)
+        Self::load_from(&root.join("nam-tui/settings.json"))
     }
 
     pub fn load_from(path: &Path) -> Result<Option<Self>, String> {
@@ -123,14 +133,11 @@ impl Settings {
         Ok(Some(settings))
     }
 
-    pub fn presets_dir() -> Option<PathBuf> {
-        Self::path().and_then(|path| path.parent().map(|parent| parent.join("presets")))
+    pub fn presets_dir(root: Option<&Path>) -> Option<PathBuf> {
+        root.map(|root| root.join("nam-tui/presets"))
     }
 
-    pub fn preset_names() -> Vec<String> {
-        let Some(dir) = Self::presets_dir() else {
-            return Vec::new();
-        };
+    pub fn preset_names(dir: &Path) -> Vec<String> {
         let mut names = std::fs::read_dir(dir)
             .ok()
             .into_iter()
@@ -147,17 +154,17 @@ impl Settings {
         names
     }
 
-    pub fn save_preset(&self, name: &str) -> Result<(), String> {
-        let path = Self::preset_path(name)?;
+    pub fn save_preset(&self, dir: Option<&Path>, name: &str) -> Result<(), String> {
+        let path = Self::preset_path(dir, name)?;
         self.save_to(&path)
     }
 
-    pub fn load_preset(name: &str) -> Result<Option<Self>, String> {
-        let path = Self::preset_path(name)?;
+    pub fn load_preset(dir: Option<&Path>, name: &str) -> Result<Option<Self>, String> {
+        let path = Self::preset_path(dir, name)?;
         Self::load_from(&path)
     }
 
-    fn preset_path(name: &str) -> Result<PathBuf, String> {
+    fn preset_path(dir: Option<&Path>, name: &str) -> Result<PathBuf, String> {
         let name = name.trim();
         if name.is_empty() || name.len() > 64 {
             return Err("preset name is empty or too long (64 characters max)".to_string());
@@ -168,15 +175,15 @@ impl Settings {
         {
             return Err("preset name: letters, digits, space, '-', '_' and '.'".to_string());
         }
-        let dir = Self::presets_dir().ok_or_else(|| "preset directory not found".to_string())?;
+        let dir = dir.ok_or_else(|| "preset directory not found".to_string())?;
         Ok(dir.join(format!("{name}.json")))
     }
 
-    pub fn save(&self) -> Result<(), String> {
-        let Some(path) = Self::path() else {
+    pub fn save(&self, root: Option<&Path>) -> Result<(), String> {
+        let Some(root) = root else {
             return Err("configuration directory not found".to_string());
         };
-        self.save_to(&path)
+        self.save_to(&root.join("nam-tui/settings.json"))
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
@@ -377,11 +384,12 @@ mod tests {
 
     #[test]
     fn preset_names_are_sanitized() {
-        assert!(Settings::preset_path("ok preset").is_ok());
-        assert!(Settings::preset_path("bad/name").is_err());
-        assert!(Settings::preset_path("bad\\name").is_err());
-        assert!(Settings::preset_path("").is_err());
-        assert!(Settings::preset_path(&"x".repeat(65)).is_err());
+        let dir = Some(Path::new("presets"));
+        assert!(Settings::preset_path(dir, "ok preset").is_ok());
+        assert!(Settings::preset_path(dir, "bad/name").is_err());
+        assert!(Settings::preset_path(dir, "bad\\name").is_err());
+        assert!(Settings::preset_path(dir, "").is_err());
+        assert!(Settings::preset_path(dir, &"x".repeat(65)).is_err());
     }
 
     #[test]
@@ -442,5 +450,816 @@ mod tests {
         std::fs::write(&path, br#"{"version":999}"#).expect("write");
         assert!(Settings::load_from(&path).is_err());
         std::fs::remove_file(&path).expect("cleanup");
+    }
+}
+
+#[cfg(test)]
+mod t3_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "nam-tui-t3-{tag}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&path).expect("temp dir");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+            let path = self.0.join(name);
+            std::fs::write(&path, bytes).expect("temp file");
+            path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn fixture_path() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/settings-0.3.0-dev.json")
+    }
+
+    fn fixture_settings() -> Settings {
+        Settings {
+            version: 1,
+            device: "hw:CARD=U192k,DEV=0".to_string(),
+            period: 24,
+            buffer: 48,
+            input_channel: 0,
+            rt_priority: 70,
+            no_rt: false,
+            rt_hardening: true,
+            model: Some(PathBuf::from(
+                "/nonexistent/nam-tui-fixture/models/Fender Deluxe Reverb 67 Nomal.nam",
+            )),
+            model_basename: Some("Fender Deluxe Reverb 67 Nomal.nam".to_string()),
+            model_hash: Some(
+                "130212e3c92b41b8bb3ae560f15c1912be45d5cef6188f5d69d1cc499d61a359".to_string(),
+            ),
+            model_search_paths: vec![PathBuf::from("/nonexistent/nam-tui-fixture/models")],
+            ir: None,
+            ir_normalize: true,
+            cab_enabled: false,
+            input_db: 2.0,
+            output_db: 1.0,
+            quality: 1.0,
+            bypass: false,
+            gate_enabled: true,
+            gate_threshold_db: -58.0,
+            gate_hysteresis_db: 10.0,
+            gate_hold_ms: 100,
+            gate_release_ms: 30,
+            activation_fast: false,
+            oversample: 2,
+            adaptive: true,
+            adaptive_mode: 2,
+            slim_override: 0,
+        }
+    }
+
+    fn sample_settings(root: &Path) -> Settings {
+        Settings {
+            version: SETTINGS_VERSION,
+            device: "hw:9,0".to_string(),
+            period: 256,
+            buffer: 1024,
+            input_channel: 3,
+            rt_priority: 80,
+            no_rt: true,
+            rt_hardening: true,
+            model: Some(root.join("model.nam")),
+            model_basename: Some("model.nam".to_string()),
+            model_hash: Some("ab".repeat(32)),
+            model_search_paths: vec![root.join("models"), root.join("other")],
+            ir: Some(root.join("cab.wav")),
+            ir_normalize: false,
+            cab_enabled: true,
+            input_db: -3.5,
+            output_db: 2.5,
+            quality: 0.5,
+            bypass: true,
+            gate_enabled: true,
+            gate_threshold_db: -45.0,
+            gate_hysteresis_db: 6.0,
+            gate_hold_ms: 150,
+            gate_release_ms: 40,
+            activation_fast: true,
+            oversample: 2,
+            adaptive: true,
+            adaptive_mode: 2,
+            slim_override: 2,
+        }
+    }
+
+    fn assert_settings_eq(actual: &Settings, expected: &Settings) {
+        assert_eq!(actual.version, expected.version);
+        assert_eq!(actual.device, expected.device);
+        assert_eq!(actual.period, expected.period);
+        assert_eq!(actual.buffer, expected.buffer);
+        assert_eq!(actual.input_channel, expected.input_channel);
+        assert_eq!(actual.rt_priority, expected.rt_priority);
+        assert_eq!(actual.no_rt, expected.no_rt);
+        assert_eq!(actual.rt_hardening, expected.rt_hardening);
+        assert_eq!(actual.model, expected.model);
+        assert_eq!(actual.model_basename, expected.model_basename);
+        assert_eq!(actual.model_hash, expected.model_hash);
+        assert_eq!(actual.model_search_paths, expected.model_search_paths);
+        assert_eq!(actual.ir, expected.ir);
+        assert_eq!(actual.ir_normalize, expected.ir_normalize);
+        assert_eq!(actual.cab_enabled, expected.cab_enabled);
+        assert_eq!(actual.input_db, expected.input_db);
+        assert_eq!(actual.output_db, expected.output_db);
+        assert_eq!(actual.quality, expected.quality);
+        assert_eq!(actual.bypass, expected.bypass);
+        assert_eq!(actual.gate_enabled, expected.gate_enabled);
+        assert_eq!(actual.gate_threshold_db, expected.gate_threshold_db);
+        assert_eq!(actual.gate_hysteresis_db, expected.gate_hysteresis_db);
+        assert_eq!(actual.gate_hold_ms, expected.gate_hold_ms);
+        assert_eq!(actual.gate_release_ms, expected.gate_release_ms);
+        assert_eq!(actual.activation_fast, expected.activation_fast);
+        assert_eq!(actual.oversample, expected.oversample);
+        assert_eq!(actual.adaptive, expected.adaptive);
+        assert_eq!(actual.adaptive_mode, expected.adaptive_mode);
+        assert_eq!(actual.slim_override, expected.slim_override);
+    }
+
+    #[test]
+    fn r1_config_root_prefers_xdg_and_keeps_empty_and_relative_values() {
+        let root = Settings::config_root_from(
+            Some(std::ffi::OsString::from("/xdg")),
+            Some(std::ffi::OsString::from("/home")),
+        )
+        .expect("root");
+        assert_eq!(root, PathBuf::from("/xdg"));
+        assert_eq!(
+            root.join("nam-tui/settings.json"),
+            PathBuf::from("/xdg/nam-tui/settings.json")
+        );
+
+        // XDG set to the empty string wins over HOME and stays empty.
+        assert_eq!(
+            Settings::config_root_from(
+                Some(std::ffi::OsString::new()),
+                Some(std::ffi::OsString::from("/home")),
+            ),
+            Some(PathBuf::new())
+        );
+        // A relative XDG value stays relative.
+        assert_eq!(
+            Settings::config_root_from(
+                Some(std::ffi::OsString::from("rel")),
+                Some(std::ffi::OsString::from("/home")),
+            ),
+            Some(PathBuf::from("rel"))
+        );
+    }
+
+    #[test]
+    fn r2_config_root_falls_back_to_home_dot_config() {
+        assert_eq!(
+            Settings::config_root_from(None, Some(std::ffi::OsString::from("/home"))),
+            Some(PathBuf::from("/home/.config"))
+        );
+    }
+
+    #[test]
+    fn r3_config_root_is_none_without_xdg_or_home() {
+        assert_eq!(Settings::config_root_from(None, None), None);
+    }
+
+    #[test]
+    fn l1_missing_settings_file_is_none() {
+        let dir = TempDir::new("l1");
+        let loaded = Settings::load_from(&dir.path().join("missing.json")).expect("load");
+        assert!(loaded.is_none());
+    }
+
+    #[test]
+    fn l2_load_reads_from_the_given_root() {
+        let dir = TempDir::new("l2");
+        let config_dir = dir.path().join("nam-tui");
+        std::fs::create_dir_all(&config_dir).expect("config dir");
+        std::fs::write(
+            config_dir.join("settings.json"),
+            br#"{"version":1,"input_db":-2.0}"#,
+        )
+        .expect("settings");
+        let loaded = Settings::load(Some(dir.path()))
+            .expect("load")
+            .expect("present");
+        assert_eq!(loaded.input_db, -2.0);
+    }
+
+    #[test]
+    fn l3_corrupt_settings_file_is_an_error() {
+        let dir = TempDir::new("l3");
+        let path = dir.file("bad.json", b"not json");
+        let error = Settings::load_from(&path).expect_err("corrupt");
+        assert!(error.contains("is corrupted"), "{error}");
+    }
+
+    #[test]
+    fn l4_newer_settings_version_is_an_error() {
+        let dir = TempDir::new("l4");
+        let path = dir.file("newer.json", br#"{"version":2}"#);
+        let error = Settings::load_from(&path).expect_err("version");
+        assert!(error.contains("uses version 2 (supported: 1)"), "{error}");
+    }
+
+    #[test]
+    fn l5_partial_settings_use_field_defaults() {
+        let dir = TempDir::new("l5");
+        let path = dir.file(
+            "partial.json",
+            br#"{"version":1,"device":"hw:1,0","period":256,"buffer":512,"input_db":-3.0,"gate_enabled":true,"gate_threshold_db":-45.0,"adaptive":true}"#,
+        );
+        let loaded = Settings::load_from(&path).expect("load").expect("present");
+        let defaults = Settings::default();
+        assert_eq!(loaded.version, 1);
+        assert_eq!(loaded.device, "hw:1,0");
+        assert_eq!(loaded.period, 256);
+        assert_eq!(loaded.buffer, 512);
+        assert_eq!(loaded.input_channel, defaults.input_channel);
+        assert_eq!(loaded.rt_priority, defaults.rt_priority);
+        assert_eq!(loaded.no_rt, defaults.no_rt);
+        assert_eq!(loaded.rt_hardening, defaults.rt_hardening);
+        assert_eq!(loaded.model, defaults.model);
+        assert_eq!(loaded.model_basename, defaults.model_basename);
+        assert_eq!(loaded.model_hash, defaults.model_hash);
+        assert_eq!(loaded.model_search_paths, defaults.model_search_paths);
+        assert_eq!(loaded.ir, defaults.ir);
+        assert_eq!(loaded.ir_normalize, defaults.ir_normalize);
+        assert_eq!(loaded.cab_enabled, defaults.cab_enabled);
+        assert_eq!(loaded.input_db, -3.0);
+        assert_eq!(loaded.output_db, defaults.output_db);
+        assert_eq!(loaded.quality, defaults.quality);
+        assert_eq!(loaded.bypass, defaults.bypass);
+        assert!(loaded.gate_enabled);
+        assert_eq!(loaded.gate_threshold_db, -45.0);
+        assert_eq!(loaded.gate_hysteresis_db, defaults.gate_hysteresis_db);
+        assert_eq!(loaded.gate_hold_ms, defaults.gate_hold_ms);
+        assert_eq!(loaded.gate_release_ms, defaults.gate_release_ms);
+        assert_eq!(loaded.activation_fast, defaults.activation_fast);
+        assert_eq!(loaded.oversample, defaults.oversample);
+        assert!(loaded.adaptive);
+        assert_eq!(loaded.adaptive_mode, defaults.adaptive_mode);
+        assert_eq!(loaded.slim_override, defaults.slim_override);
+    }
+
+    #[test]
+    fn l6_read_error_other_than_not_found_is_an_error() {
+        let dir = TempDir::new("l6");
+        let error =
+            Settings::load_from(dir.path()).expect_err("a directory is not a settings file");
+        assert_eq!(
+            error,
+            format!(
+                "reading {}: Is a directory (os error 21)",
+                dir.path().display()
+            )
+        );
+    }
+
+    #[test]
+    fn s1_save_then_load_round_trips_every_field() {
+        let dir = TempDir::new("s1");
+        let settings = sample_settings(dir.path());
+        settings.save(Some(dir.path())).expect("save");
+        let loaded = Settings::load(Some(dir.path()))
+            .expect("load")
+            .expect("present");
+        assert_settings_eq(&loaded, &settings);
+    }
+
+    #[test]
+    fn s2_save_creates_parents_and_leaves_no_temp_file() {
+        let dir = TempDir::new("s2");
+        let settings = sample_settings(dir.path());
+        let path = dir.path().join("a/b/settings.json");
+        settings.save_to(&path).expect("save");
+        assert!(path.is_file());
+        assert!(!dir.path().join("a/b/settings.json.tmp").exists());
+        let loaded = Settings::load_from(&path).expect("load").expect("present");
+        assert_settings_eq(&loaded, &settings);
+    }
+
+    #[test]
+    fn s3_save_reports_a_parent_that_is_a_file() {
+        let dir = TempDir::new("s3");
+        let parent = dir.file("parent", b"x");
+        let error = Settings::default()
+            .save_to(&parent.join("settings.json"))
+            .expect_err("parent is a file");
+        assert!(error.starts_with("creating"), "{error}");
+    }
+
+    #[test]
+    fn s4_save_without_a_root_is_an_error() {
+        let error = Settings::default().save(None).expect_err("no root");
+        assert_eq!(error, "configuration directory not found");
+    }
+
+    #[test]
+    fn p1_preset_round_trips_every_field() {
+        let dir = TempDir::new("p1");
+        let settings = sample_settings(dir.path());
+        settings
+            .save_preset(Some(dir.path()), "round trip")
+            .expect("save preset");
+        assert!(dir.path().join("round trip.json").is_file());
+        let loaded = Settings::load_preset(Some(dir.path()), "round trip")
+            .expect("load preset")
+            .expect("present");
+        assert_settings_eq(&loaded, &settings);
+    }
+
+    #[test]
+    fn p2_preset_name_length_limit_is_sixty_four_bytes() {
+        let dir = TempDir::new("p2");
+        let settings = Settings::default();
+        let name = "x".repeat(64);
+        settings
+            .save_preset(Some(dir.path()), &name)
+            .expect("64 bytes");
+        assert!(dir.path().join(format!("{name}.json")).is_file());
+        let error = settings
+            .save_preset(Some(dir.path()), &"x".repeat(65))
+            .expect_err("65 bytes");
+        assert!(error.contains("64 characters max"), "{error}");
+    }
+
+    #[test]
+    fn p3_preset_names_are_validated_and_trimmed() {
+        let dir = TempDir::new("p3");
+        let settings = Settings::default();
+        for name in ["", "bad/name", "bad\\name"] {
+            assert!(
+                settings.save_preset(Some(dir.path()), name).is_err(),
+                "name {name:?} must be rejected"
+            );
+        }
+        settings
+            .save_preset(Some(dir.path()), "  ok  ")
+            .expect("trimmed name");
+        assert!(dir.path().join("ok.json").is_file());
+    }
+
+    #[test]
+    fn p4_preset_names_lists_json_files_sorted() {
+        let dir = TempDir::new("p4");
+        dir.file("b.json", b"{}");
+        dir.file("A.json", b"{}");
+        dir.file("notes.txt", b"x");
+        assert_eq!(
+            Settings::preset_names(dir.path()),
+            vec!["A".to_string(), "b".to_string()]
+        );
+    }
+
+    #[test]
+    fn p5_presets_dir_is_root_slash_nam_tui_slash_presets() {
+        assert_eq!(
+            Settings::presets_dir(Some(Path::new("/cfg"))),
+            Some(PathBuf::from("/cfg/nam-tui/presets"))
+        );
+        assert_eq!(Settings::presets_dir(None), None);
+    }
+
+    #[test]
+    fn q1_existing_preset_round_trips_every_field() {
+        let dir = TempDir::new("q1");
+        let settings = sample_settings(dir.path());
+        settings
+            .save_preset(Some(dir.path()), "round trip")
+            .expect("save preset");
+        let loaded = Settings::load_preset(Some(dir.path()), "round trip")
+            .expect("load preset")
+            .expect("present");
+        assert_settings_eq(&loaded, &settings);
+    }
+
+    #[test]
+    fn q2_missing_preset_is_none() {
+        let dir = TempDir::new("q2");
+        let loaded = Settings::load_preset(Some(dir.path()), "missing").expect("load");
+        assert!(loaded.is_none());
+    }
+
+    #[test]
+    fn q3_corrupt_preset_is_an_error() {
+        let dir = TempDir::new("q3");
+        dir.file("bad.json", b"not json");
+        let error = Settings::load_preset(Some(dir.path()), "bad").expect_err("corrupt");
+        assert!(error.contains("is corrupted"), "{error}");
+    }
+
+    #[test]
+    fn c1_apply_to_config_copies_every_config_field() {
+        let dir = TempDir::new("c1");
+        let model = dir.file("amp.nam", b"x");
+        let ir = dir.file("cab.wav", b"x");
+        let settings = Settings {
+            device: "hw:9,0".to_string(),
+            period: 256,
+            buffer: 1024,
+            input_channel: 3,
+            rt_priority: 80,
+            no_rt: true,
+            rt_hardening: true,
+            model: Some(model.clone()),
+            ir: Some(ir.clone()),
+            ir_normalize: false,
+            ..Settings::default()
+        };
+        let mut config = Config {
+            models_dirs: vec![dir.path().to_path_buf()],
+            ir_dirs: vec![dir.path().to_path_buf()],
+            ..Config::default()
+        };
+        settings.apply_to_config(&mut config);
+        assert_eq!(config.device, "hw:9,0");
+        assert_eq!(config.period, 256);
+        assert_eq!(config.buffer, 1024);
+        assert_eq!(config.input_channel, 3);
+        assert_eq!(config.rt_priority, 80);
+        assert!(config.no_rt);
+        assert!(config.rt_hardening);
+        assert_eq!(config.model.as_deref(), Some(model.as_path()));
+        assert_eq!(config.initial_ir.as_deref(), Some(ir.as_path()));
+        assert!(!config.ir_normalize);
+    }
+
+    #[test]
+    fn c2_apply_to_config_clamps_period_buffer_channel_and_priority() {
+        let dir = TempDir::new("c2");
+        let mut config = Config {
+            models_dirs: vec![dir.path().to_path_buf()],
+            ir_dirs: vec![dir.path().to_path_buf()],
+            ..Config::default()
+        };
+
+        Settings {
+            period: 4,
+            buffer: 100,
+            ..Settings::default()
+        }
+        .apply_to_config(&mut config);
+        assert_eq!(config.period, 8);
+        assert_eq!(config.buffer, 64);
+
+        Settings {
+            period: 4,
+            buffer: 10,
+            ..Settings::default()
+        }
+        .apply_to_config(&mut config);
+        assert_eq!(config.period, 8);
+        assert_eq!(config.buffer, 16);
+
+        Settings {
+            period: 5000,
+            buffer: 60000,
+            ..Settings::default()
+        }
+        .apply_to_config(&mut config);
+        assert_eq!(config.period, 1024);
+        assert_eq!(config.buffer, 8192);
+
+        Settings {
+            input_channel: 99,
+            ..Settings::default()
+        }
+        .apply_to_config(&mut config);
+        assert_eq!(config.input_channel, 31);
+
+        Settings {
+            rt_priority: 0,
+            ..Settings::default()
+        }
+        .apply_to_config(&mut config);
+        assert_eq!(config.rt_priority, 1);
+
+        Settings {
+            rt_priority: 200,
+            ..Settings::default()
+        }
+        .apply_to_config(&mut config);
+        assert_eq!(config.rt_priority, 99);
+    }
+
+    #[test]
+    fn c3_apply_to_config_guards_the_device_string() {
+        let dir = TempDir::new("c3");
+        let base = Config {
+            models_dirs: vec![dir.path().to_path_buf()],
+            ir_dirs: vec![dir.path().to_path_buf()],
+            ..Config::default()
+        };
+
+        for device in ["hw:", "plughw:0"] {
+            let mut config = base.clone();
+            Settings {
+                device: device.to_string(),
+                ..Settings::default()
+            }
+            .apply_to_config(&mut config);
+            assert_eq!(config.device, "hw:0,0", "device {device:?}");
+        }
+
+        let mut config = base;
+        Settings {
+            device: "hw:1,0".to_string(),
+            ..Settings::default()
+        }
+        .apply_to_config(&mut config);
+        assert_eq!(config.device, "hw:1,0");
+    }
+
+    #[test]
+    fn c4_apply_to_config_matches_the_hash_and_checks_candidate_order() {
+        const HASH: &str = "66915c0872933db504e7578828dd85b7e74a4e0a061f9756793b89c4151bd4b5";
+        let dir = TempDir::new("c4");
+        let non_matching = dir.path().join("a/amp.nam");
+        let matching = dir.path().join("z/amp.nam");
+        std::fs::create_dir_all(non_matching.parent().expect("a")).expect("a dir");
+        std::fs::create_dir_all(matching.parent().expect("z")).expect("z dir");
+        std::fs::write(&non_matching, b"x").expect("non matching");
+        std::fs::write(&matching, vec![b'a'; 70_000]).expect("matching");
+
+        assert_eq!(file_hash(&matching).as_deref(), Some(HASH));
+        // 276:31 `*` -> `+` uses a 1088-byte buffer; the read loop still hashes
+        // the whole file, so that mutant is equivalent and cannot be killed.
+        assert_eq!(
+            crate::models::find_all_by_basename(&[dir.path().to_path_buf()], "amp.nam"),
+            vec![non_matching.clone(), matching.clone()]
+        );
+
+        let empty = TempDir::new("c4-empty");
+        let mut config = Config {
+            models_dirs: vec![empty.path().to_path_buf()],
+            ir_dirs: vec![empty.path().to_path_buf()],
+            ..Config::default()
+        };
+        Settings {
+            model: Some(PathBuf::from("/missing/amp.nam")),
+            model_basename: Some("amp.nam".to_string()),
+            model_hash: Some(HASH.to_string()),
+            model_search_paths: vec![dir.path().to_path_buf()],
+            ..Settings::default()
+        }
+        .apply_to_config(&mut config);
+        assert_eq!(config.model.as_deref(), Some(matching.as_path()));
+    }
+
+    #[test]
+    fn c5_apply_to_config_drops_ir_files_that_are_not_wav_or_missing() {
+        let dir = TempDir::new("c5");
+        let existing_txt = dir.file("cab.txt", b"x");
+        let existing_wav = dir.file("cab.wav", b"x");
+        let mut config = Config {
+            models_dirs: vec![dir.path().to_path_buf()],
+            ir_dirs: vec![dir.path().to_path_buf()],
+            ..Config::default()
+        };
+
+        Settings {
+            ir: Some(existing_txt),
+            ..Settings::default()
+        }
+        .apply_to_config(&mut config);
+        assert_eq!(config.initial_ir, None);
+
+        Settings {
+            ir: Some(dir.path().join("missing.wav")),
+            ..Settings::default()
+        }
+        .apply_to_config(&mut config);
+        assert_eq!(config.initial_ir, None);
+
+        Settings {
+            ir: Some(existing_wav.clone()),
+            ir_normalize: false,
+            ..Settings::default()
+        }
+        .apply_to_config(&mut config);
+        assert_eq!(config.initial_ir.as_deref(), Some(existing_wav.as_path()));
+        assert!(!config.ir_normalize);
+    }
+
+    #[test]
+    fn t1_apply_to_controls_copies_every_field_in_range() {
+        let settings = Settings {
+            input_db: -3.5,
+            output_db: 2.5,
+            quality: 0.5,
+            bypass: true,
+            gate_enabled: true,
+            gate_threshold_db: -45.0,
+            gate_hysteresis_db: 6.0,
+            gate_hold_ms: 150,
+            gate_release_ms: 40,
+            activation_fast: true,
+            oversample: 2,
+            adaptive_mode: 2,
+            adaptive: false,
+            slim_override: 2,
+            cab_enabled: true,
+            ..Settings::default()
+        };
+        let controls = Controls::new();
+        settings.apply_to_controls(&controls);
+        assert_eq!(controls.input_db(), -3.5);
+        assert_eq!(controls.output_db(), 2.5);
+        assert_eq!(controls.quality(), 0.5);
+        assert!(controls.bypass());
+        assert!(controls.gate_enabled());
+        assert_eq!(controls.gate_threshold_db(), -45.0);
+        assert_eq!(controls.gate_hysteresis_db(), 6.0);
+        assert_eq!(controls.gate_hold_ms(), 150);
+        assert_eq!(controls.gate_release_ms(), 40);
+        assert!(controls.activation_fast());
+        assert_eq!(controls.oversample(), 2);
+        assert_eq!(controls.adaptive_mode(), AdaptiveComputeMode::Aggressive);
+        assert_eq!(controls.slim_override(), SlimOverride::ForceLite);
+        assert!(controls.cab_enabled());
+    }
+
+    #[test]
+    fn t2_apply_to_controls_clamps_and_keeps_non_finite_values() {
+        let settings = Settings {
+            input_db: 25.0,
+            output_db: -25.0,
+            quality: 1.5,
+            gate_threshold_db: -100.0,
+            gate_hysteresis_db: 50.0,
+            gate_hold_ms: 1_000,
+            gate_release_ms: 0,
+            oversample: 3,
+            ..Settings::default()
+        };
+        let controls = Controls::new();
+        settings.apply_to_controls(&controls);
+        assert_eq!(controls.input_db(), 20.0);
+        assert_eq!(controls.output_db(), -20.0);
+        assert_eq!(controls.quality(), 1.0);
+        assert_eq!(controls.gate_threshold_db(), -80.0);
+        assert_eq!(controls.gate_hysteresis_db(), 40.0);
+        assert_eq!(controls.gate_hold_ms(), 500);
+        assert_eq!(controls.gate_release_ms(), 1);
+        assert_eq!(controls.oversample(), 2);
+
+        let controls = Controls::new();
+        controls.set_input_db(1.5);
+        controls.set_output_db(-1.5);
+        controls.set_quality(0.25);
+        controls.set_gate_threshold_db(-45.0);
+        controls.set_gate_hysteresis_db(5.0);
+        Settings {
+            input_db: f32::NAN,
+            output_db: f32::NAN,
+            quality: f32::NAN,
+            gate_threshold_db: f32::NAN,
+            gate_hysteresis_db: f32::NAN,
+            ..Settings::default()
+        }
+        .apply_to_controls(&controls);
+        assert_eq!(controls.input_db(), 1.5);
+        assert_eq!(controls.output_db(), -1.5);
+        assert_eq!(controls.quality(), 0.25);
+        assert_eq!(controls.gate_threshold_db(), -45.0);
+        assert_eq!(controls.gate_hysteresis_db(), 5.0);
+    }
+
+    #[test]
+    fn t3_apply_to_controls_maps_adaptive_mode() {
+        for (mode, adaptive, expected) in [
+            (0u8, false, AdaptiveComputeMode::Off),
+            (0, true, AdaptiveComputeMode::Conservative),
+            (1, false, AdaptiveComputeMode::Conservative),
+            (2, true, AdaptiveComputeMode::Aggressive),
+            (3, false, AdaptiveComputeMode::Off),
+        ] {
+            let settings = Settings {
+                adaptive_mode: mode,
+                adaptive,
+                ..Settings::default()
+            };
+            let controls = Controls::new();
+            settings.apply_to_controls(&controls);
+            assert_eq!(
+                controls.adaptive_mode(),
+                expected,
+                "mode {mode}, adaptive {adaptive}"
+            );
+        }
+    }
+
+    #[test]
+    fn t4_apply_to_controls_maps_slim_override() {
+        for (value, expected) in [
+            (0u8, SlimOverride::Auto),
+            (1, SlimOverride::ForceFull),
+            (2, SlimOverride::ForceLite),
+            (3, SlimOverride::Auto),
+        ] {
+            let settings = Settings {
+                slim_override: value,
+                ..Settings::default()
+            };
+            let controls = Controls::new();
+            settings.apply_to_controls(&controls);
+            assert_eq!(controls.slim_override(), expected, "slim {value}");
+        }
+    }
+
+    #[test]
+    fn f1_fixture_loads_all_fields() {
+        let loaded = Settings::load_from(&fixture_path())
+            .expect("load fixture")
+            .expect("present");
+        assert_settings_eq(&loaded, &fixture_settings());
+    }
+
+    #[test]
+    fn f2_fixture_without_six_fields_uses_their_defaults() {
+        let bytes = std::fs::read(fixture_path()).expect("fixture");
+        let mut value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        let object = value.as_object_mut().expect("object");
+        for key in [
+            "period",
+            "input_db",
+            "gate_threshold_db",
+            "oversample",
+            "adaptive_mode",
+            "model_hash",
+        ] {
+            assert!(object.remove(key).is_some(), "fixture must contain {key}");
+        }
+        let dir = TempDir::new("f2");
+        let path = dir.file("partial.json", &serde_json::to_vec(&value).expect("json"));
+        let loaded = Settings::load_from(&path).expect("load").expect("present");
+        let mut expected = fixture_settings();
+        expected.period = 128;
+        expected.input_db = 0.0;
+        expected.gate_threshold_db = -60.0;
+        expected.oversample = 0;
+        expected.adaptive_mode = 0;
+        expected.model_hash = None;
+        assert_settings_eq(&loaded, &expected);
+    }
+
+    #[test]
+    fn f3_fixture_applies_to_config_and_controls() {
+        let loaded = Settings::load_from(&fixture_path())
+            .expect("load")
+            .expect("present");
+        let dir = TempDir::new("f3");
+        let mut config = Config {
+            models_dirs: vec![dir.path().to_path_buf()],
+            ir_dirs: vec![dir.path().to_path_buf()],
+            ..Config::default()
+        };
+        loaded.apply_to_config(&mut config);
+        assert_eq!(config.device, "hw:CARD=U192k,DEV=0");
+        assert_eq!(config.period, 24);
+        assert_eq!(config.buffer, 48);
+        assert_eq!(config.input_channel, 0);
+        assert_eq!(config.rt_priority, 70);
+        assert!(!config.no_rt);
+        assert!(config.rt_hardening);
+        assert_eq!(config.model, None);
+        assert_eq!(config.initial_ir, None);
+        assert!(config.ir_normalize);
+
+        let controls = Controls::new();
+        loaded.apply_to_controls(&controls);
+        assert_eq!(controls.input_db(), 2.0);
+        assert_eq!(controls.output_db(), 1.0);
+        assert_eq!(controls.quality(), 1.0);
+        assert!(!controls.bypass());
+        assert!(controls.gate_enabled());
+        assert_eq!(controls.gate_threshold_db(), -58.0);
+        assert_eq!(controls.gate_hysteresis_db(), 10.0);
+        assert_eq!(controls.gate_hold_ms(), 100);
+        assert_eq!(controls.gate_release_ms(), 30);
+        assert!(!controls.activation_fast());
+        assert_eq!(controls.oversample(), 2);
+        assert!(!controls.cab_enabled());
+        assert_eq!(controls.adaptive_mode(), AdaptiveComputeMode::Aggressive);
+        assert_eq!(controls.slim_override(), SlimOverride::Auto);
     }
 }

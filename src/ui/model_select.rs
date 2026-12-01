@@ -1,0 +1,117 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use crate::ipc::{AudioCommand, ModelPath};
+use crate::models;
+use crate::ui::App;
+
+impl App {
+    pub(super) fn reload_models(&mut self, announce: bool) {
+        self.models = models::scan_models(&self.models_dirs);
+        self.apply_filter();
+        if announce {
+            self.status = if self.models.is_empty() {
+                "No .nam/.namb model found.".to_string()
+            } else {
+                let noun = if self.models.len() == 1 {
+                    "model"
+                } else {
+                    "models"
+                };
+                format!("{} {noun} found.", self.models.len())
+            };
+        }
+    }
+
+    pub(super) fn apply_filter(&mut self) {
+        self.filtered = self
+            .models
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| models::matches_query(entry, &self.filter))
+            .map(|(index, _)| index)
+            .collect();
+        self.selected_model = self
+            .selected_model
+            .min(self.filtered.len().saturating_sub(1));
+    }
+
+    pub(super) fn handle_selector_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => self.selector_open = false,
+            KeyCode::Up => self.move_selection(-1),
+            KeyCode::Down => self.move_selection(1),
+            KeyCode::PageUp => self.move_selection(-10),
+            KeyCode::PageDown => self.move_selection(10),
+            KeyCode::Home => self.selected_model = 0,
+            KeyCode::End => {
+                self.selected_model = self.filtered.len().saturating_sub(1);
+            }
+            KeyCode::Enter => self.load_selected_model(),
+            KeyCode::Backspace => {
+                self.filter.pop();
+                self.apply_filter();
+            }
+            KeyCode::Delete => {
+                self.filter.clear();
+                self.apply_filter();
+            }
+            KeyCode::F(5) => self.reload_models(true),
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.filter.clear();
+                self.apply_filter();
+            }
+            KeyCode::Char(character)
+                if !key.modifiers.contains(KeyModifiers::CONTROL) && self.filter.len() < 128 =>
+            {
+                self.filter.push(character);
+                self.apply_filter();
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn move_selection(&mut self, delta: isize) {
+        if self.filtered.is_empty() {
+            self.selected_model = 0;
+            return;
+        }
+        let last = self.filtered.len() - 1;
+        let next = self.selected_model as isize + delta;
+        self.selected_model = next.clamp(0, last as isize) as usize;
+    }
+
+    pub(super) fn open_selector(&mut self) {
+        if self.models.is_empty() {
+            self.reload_models(false);
+        }
+        self.filter.clear();
+        self.selected_model = 0;
+        self.apply_filter();
+        self.selector_open = true;
+    }
+
+    pub(super) fn load_selected_model(&mut self) {
+        let Some(index) = self.filtered.get(self.selected_model) else {
+            self.status = "No model selected.".to_string();
+            return;
+        };
+        let entry = &self.models[*index];
+        let path = match models::absolute_model_path(&entry.path) {
+            Ok(path) => path,
+            Err(error) => {
+                self.status = error.to_string();
+                return;
+            }
+        };
+        let Some(model) = ModelPath::from_path(&path) else {
+            self.status = "Model path too long.".to_string();
+            return;
+        };
+        if self.commands.push(AudioCommand::LoadModel(model)).is_ok() {
+            self.status = format!("Load requested: {}", entry.name);
+            self.selector_open = false;
+        } else {
+            self.status = "Command queue full: try again.".to_string();
+        }
+    }
+}

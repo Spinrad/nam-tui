@@ -10,14 +10,14 @@ export PATH="$HOME/.cargo/bin:$PATH"
 fail() { printf 'check-release: %s\n' "$*" >&2; exit 1; }
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-[ -n "$version" ] || fail "version Cargo.toml absente"
+[ -n "$version" ] || fail "no version in Cargo.toml"
 grep -q "version = \"$version\"" Cargo.lock || fail "Cargo.lock is out of sync"
 grep -q "^## \[$version\]" CHANGELOG.md || fail "CHANGELOG has no section $version"
 codename=$(sed -n 's/.*CODENAME: &str = "\([^"]*\)".*/\1/p' src/version.rs | head -1)
 grep -q "$codename" CHANGELOG.md || fail "codename missing from CHANGELOG"
 
 tag="${1:-v$version}"
-git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null || fail "tag $tag absent"
+git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null || fail "tag $tag not found"
 git merge-base --is-ancestor "$(git rev-parse "$tag")" HEAD || fail "tag is not an ancestor of HEAD"
 
 cargo fmt --check

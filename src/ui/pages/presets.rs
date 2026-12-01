@@ -4,7 +4,6 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::ListItem;
 
-use crate::settings::Settings;
 use crate::ui::{control_item, App};
 
 pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
@@ -39,7 +38,8 @@ pub(crate) fn info(app: &App) -> Vec<Line<'static>> {
             } else {
                 "presets"
             },
-            Settings::presets_dir()
+            app.preset_dir
+                .as_ref()
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|| "—".to_string())
         )),

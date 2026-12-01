@@ -832,4 +832,205 @@ mod tests {
         let load = meter.update(1, 1_333_333, 128, 48_000);
         assert!((load - 50.0).abs() < 0.5, "load = {load}");
     }
+
+    // T1: an empty histogram returns the all-zero default, every percentile
+    // included, not only `count` and `max_us` as the older test above does.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "no unsafe or concurrency: Miri cost of Telemetry::new() with no added value"
+    )]
+    fn percentiles_of_empty_histogram_are_all_zero() {
+        let p = Telemetry::new().percentiles();
+        assert_eq!(p.count, 0);
+        assert_eq!(p.p50_us, 0.0);
+        assert_eq!(p.p95_us, 0.0);
+        assert_eq!(p.p99_us, 0.0);
+        assert_eq!(p.p999_us, 0.0);
+        assert_eq!(p.max_us, 0.0);
+    }
+
+    // Two mutants in `percentiles` are equivalent: no test can kill them.
+    // Removing `.max(1.0)` on the target changes nothing, because for
+    // `total >= 1` and every fraction used (>= 0.5) `ceil(total * fraction) >= 1`
+    // already. The fallback after the bucket loop (line 545) is unreachable:
+    // the cumulative count reaches `total` at the last bucket and
+    // `target <= total`, so the loop always returns before it. Killing them
+    // would require violating the histogram invariant.
+    // T2: reference distribution over four buckets; `p99` is the exact-ceiling
+    // case (`cumulative == target`), the only case that kills `>=` -> `>`.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "no unsafe or concurrency: Miri cost of Telemetry::new() with no added value"
+    )]
+    fn percentiles_reference_distribution() {
+        let telemetry = Telemetry::new();
+        telemetry.record_cycle(0);
+        for _ in 0..89 {
+            telemetry.record_cycle(100_000);
+        }
+        for _ in 0..9 {
+            telemetry.record_cycle(500_000);
+        }
+        telemetry.record_cycle(1_000_000);
+
+        let p = telemetry.percentiles();
+        assert_eq!(p.count, 100);
+        assert_eq!(p.p50_us, 100.0);
+        assert_eq!(p.p95_us, 500.0);
+        assert_eq!(p.p99_us, 500.0);
+        assert_eq!(p.p999_us, 1000.0);
+        assert_eq!(p.max_us, 1000.0);
+    }
+
+    // T3: a percentile is the lower bound of its bucket, not a rounded value.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "no unsafe or concurrency: Miri cost of Telemetry::new() with no added value"
+    )]
+    fn percentiles_floor_to_the_bucket_lower_bound() {
+        let at_boundary = Telemetry::new();
+        at_boundary.record_cycle(10_000);
+        let p = at_boundary.percentiles();
+        assert_eq!(p.p50_us, 10.0);
+        assert_eq!(p.max_us, 10.0);
+
+        let below_boundary = Telemetry::new();
+        below_boundary.record_cycle(9_999);
+        let p = below_boundary.percentiles();
+        assert_eq!(p.p50_us, 0.0);
+        assert_eq!(p.max_us, 9_999.0_f32 / 1000.0);
+    }
+
+    // T4: `max_us` is the exact maximum, not the bucket lower bound.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "no unsafe or concurrency: Miri cost of Telemetry::new() with no added value"
+    )]
+    fn percentiles_max_is_exact_not_floored() {
+        let telemetry = Telemetry::new();
+        telemetry.record_cycle(10_005);
+        telemetry.record_cycle(10_005);
+        let p = telemetry.percentiles();
+        assert_eq!(p.count, 2);
+        assert_eq!(p.p50_us, 10.0);
+        assert_eq!(p.max_us, 10_005.0_f32 / 1000.0);
+    }
+
+    // T5: nearest-rank with an odd total rounds the target up, never down.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "no unsafe or concurrency: Miri cost of Telemetry::new() with no added value"
+    )]
+    fn percentiles_nearest_rank_with_odd_total() {
+        let telemetry = Telemetry::new();
+        telemetry.record_cycle(0);
+        telemetry.record_cycle(0);
+        for _ in 0..3 {
+            telemetry.record_cycle(100_000);
+        }
+        let p = telemetry.percentiles();
+        assert_eq!(p.count, 5);
+        assert_eq!(p.p50_us, 100.0);
+        assert_eq!(p.p95_us, 100.0);
+        assert_eq!(p.p99_us, 100.0);
+        assert_eq!(p.p999_us, 100.0);
+        assert_eq!(p.max_us, 100.0);
+    }
+
+    // T6: durations beyond the histogram range saturate in the last bucket,
+    // and `record_cycle` clamps a u64 duration to u32::MAX.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "no unsafe or concurrency: Miri cost of Telemetry::new() with no added value"
+    )]
+    fn percentiles_saturate_the_last_bucket() {
+        let telemetry = Telemetry::new();
+        telemetry.record_cycle(u32::MAX as u64);
+        let p = telemetry.percentiles();
+        assert_eq!(p.count, 1);
+        assert_eq!(p.p50_us, 20_470.0);
+        assert_eq!(p.max_us, (u32::MAX as f32) / 1000.0);
+
+        let clamped = Telemetry::new();
+        clamped.record_cycle(u64::MAX);
+        assert_eq!(
+            clamped.last_process_ns.load(Ordering::Relaxed),
+            u32::MAX as u64
+        );
+        let p = clamped.percentiles();
+        assert_eq!(p.p50_us, 20_470.0);
+        assert_eq!(p.max_us, (u32::MAX as f32) / 1000.0);
+    }
+
+    // L1: 48 frames at 48 kHz budget exactly 1_000_000 ns, so 500_000 ns per
+    // block is exactly 50.0 %, through the return value and the accessor.
+    #[test]
+    fn load_meter_reports_exact_fifty_percent() {
+        let mut meter = LoadMeter::new();
+        assert_eq!(meter.update(0, 0, 48, 48_000), 0.0);
+        let load = meter.update(10, 5_000_000, 48, 48_000);
+        assert_eq!(load, 50.0);
+        assert_eq!(meter.load(), 50.0);
+    }
+
+    // L2: 100 % and 150 % with non-zero deltas; no clamping of over-budget load.
+    #[test]
+    fn load_meter_reports_hundred_and_one_hundred_fifty_percent() {
+        let mut meter = LoadMeter::new();
+        assert_eq!(meter.update(0, 0, 48, 48_000), 0.0);
+        assert_eq!(meter.update(10, 5_000_000, 48, 48_000), 50.0);
+        assert_eq!(meter.update(20, 15_000_000, 48, 48_000), 100.0);
+        assert_eq!(meter.update(30, 30_000_000, 48, 48_000), 150.0);
+    }
+
+    // L3: a zero period or rate returns the previous load and keeps the
+    // snapshot, as the final update proves by resuming from (10, 5e6).
+    #[test]
+    fn load_meter_zero_config_returns_previous_load() {
+        let mut meter = LoadMeter::new();
+        assert_eq!(meter.update(0, 0, 48, 48_000), 0.0);
+        assert_eq!(meter.update(10, 5_000_000, 48, 48_000), 50.0);
+        assert_eq!(meter.update(11, 9_000_000, 0, 48_000), 50.0);
+        assert_eq!(meter.update(12, 9_500_000, 48, 0), 50.0);
+        let load = meter.update(13, 10_000_000, 48, 48_000);
+        assert!((load - 166.666_67).abs() < 1e-3, "load = {load}");
+    }
+
+    // L4: every reset condition, each with counters that advance afterwards.
+    // A reset returns 0.0, not the previous load, and memorises the snapshot.
+    #[test]
+    fn load_meter_resets_when_counters_or_config_go_backwards() {
+        let mut meter = LoadMeter::new();
+        assert_eq!(meter.update(0, 0, 48, 48_000), 0.0);
+        assert_eq!(meter.update(10, 5_000_000, 48, 48_000), 50.0);
+
+        // a) block counter went backwards.
+        assert_eq!(meter.update(9, 5_000_000, 48, 48_000), 0.0);
+        // b) the reset memorised (9, 5e6), so one block over 1e6 ns is 100 %.
+        assert_eq!(meter.update(9, 5_000_000, 48, 48_000), 0.0);
+        assert_eq!(meter.update(10, 6_000_000, 48, 48_000), 100.0);
+        // c) total_ns went backwards.
+        assert_eq!(meter.update(11, 5_999_999, 48, 48_000), 0.0);
+        // d) period changed.
+        assert_eq!(meter.update(12, 6_999_999, 96, 48_000), 0.0);
+        // e) rate changed.
+        assert_eq!(meter.update(13, 8_999_999, 96, 44_100), 0.0);
+    }
+
+    // L5: unchanged counters keep the previous load instead of recomputing.
+    #[test]
+    fn load_meter_keeps_load_when_counters_do_not_advance() {
+        let mut meter = LoadMeter::new();
+        assert_eq!(meter.update(0, 0, 48, 48_000), 0.0);
+        assert_eq!(meter.update(10, 5_000_000, 48, 48_000), 50.0);
+        let load = meter.update(10, 5_000_000, 48, 48_000);
+        assert_eq!(load, 50.0);
+        assert_eq!(meter.load(), 50.0);
+    }
 }

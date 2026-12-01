@@ -1,0 +1,24 @@
+┌────────── nam-tui 0.3.0-dev "Finländaren"  •  NAM guitar processor ──────────┐|
+│ Am┌ Help ────────────────────────────────────────────────────────────────┐   │|
+│ NA│Tab/Shift-Tab: pages; ↑↓ control; ←→ adjust (Shift = end)             │   │|
+│ AL│b or Space: toggle bypass                                             │   │|
+│ In│Period/Periods/Buffer/Channel: arrows, then press a to apply          │   │|
+│ La│m: select a .nam / .namb model                                        │   │|
+│ Lo│Pages: Amp, DSP, Cabinet, Audio, Model, Presets, System               │   │|
+└───│Presets: Enter loads, s saves the current state                       │───┘|
+ Amp│r or F5: rescan model directories (System page: refresh the report)   │    |
+┌───│q or Ctrl-C: quit                                                     │───┐|
+│ > │                                                                      │   │|
+│   │Bypass: 10 ms dry/wet crossfade, click-free.                          │   │|
+│   │Quality: off-RT reload; current model keeps playing.                  │   │|
+│   │Audio/Cabinet: hw: PCM, RT priority, latency, buffer, .wav IR.        │   │|
+│   │a: apply audio settings (ALSA restarts; model and IR stay loaded).    │   │|
+│   │Estimated latency excludes ADC/DAC converters.                        │   │|
+│   │Esc or ?: close this help                                             │   │|
+│   │                                                                      │   │|
+└───│                                                                      │───┘|
+┌ St│                                                                      │───┐|
+│ > │                                                                      │   │|
+│ Mo│                                                                      │   │|
+│ Ta└──────────────────────────────────────────────────────────────────────┘   │|
+└──────────────────────────────────────────────────────────────────────────────┘|

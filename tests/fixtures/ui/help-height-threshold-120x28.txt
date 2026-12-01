@@ -1,0 +1,28 @@
+┌────────────────────────────── nam-tui 0.3.0-dev "Finländaren"  •  NAM guitar processor ──────────────────────────────┐|
+│ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality 1.00                                                 │|
+│ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked                        │|
+│ DSP 10.0%  p99 0┌ Help ────────────────────────────────────────────────────────────────────────────┐                 │|
+│ Loader active  •│Tab/Shift-Tab: pages; ↑↓ control; ←→ adjust (Shift = end)                         │                 │|
+└─────────────────│b or Space: toggle bypass                                                         │─────────────────┘|
+ Amp | DSP | Cabin│Period/Periods/Buffer/Channel: arrows, then press a to apply                      │                  |
+┌─────────────────│m: select a .nam / .namb model                                                    │─────────────────┐|
+│ █████████████Inp│Pages: Amp, DSP, Cabinet, Audio, Model, Presets, System                           │                 │|
+│ ████████████Outp│Presets: Enter loads, s saves the current state                                   │                 │|
+│ Clip 0/0  •  OS │r or F5: rescan model directories (System page: refresh the report)               │                 │|
+│ Lat 12.0 ms  •  │q or Ctrl-C: quit                                                                 │                 │|
+│ ┌ DSP load — 10.│                                                                                  │                 │|
+│ │         .     │Bypass: 10 ms dry/wet crossfade, click-free.                                      │                 │|
+│ │        -#     │Quality: off-RT reload; current model keeps playing.                              │                 │|
+│ │       +##     │Audio/Cabinet: hw: PCM, RT priority, latency, buffer, .wav IR.                    │                 │|
+│ │      =###     │a: apply audio settings (ALSA restarts; model and IR stay loaded).                │                 │|
+│ │    .#####    .│Estimated latency excludes ADC/DAC converters.                                    │                 │|
+│ │   -######   -#│Esc or ?: close this help                                                         │                 │|
+│ │  +#######  +##│                                                                                  │                 │|
+│ │ =######## =###│                                                                                  │                 │|
+│ └───────────────│                                                                                  │                 │|
+└─────────────────│                                                                                  │─────────────────┘|
+┌ Status ─────────│                                                                                  │─────────────────┐|
+│ > Ready.        └──────────────────────────────────────────────────────────────────────────────────┘                 │|
+│ Model: wavenet_small loaded                                                                                          │|
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit                                                         │|
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘|

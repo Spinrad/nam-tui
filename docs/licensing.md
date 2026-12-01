@@ -11,7 +11,7 @@
 - libasound (LGPL-2.1-or-later) is linked dynamically.
 - NAM models (`.nam`, `.namb`) and cabinet IRs are provided by the user and
   carry their own licenses; none are included. The test fixtures in
-  `tests/fixtures/models/` come from NeuralAmpModelerCore (MIT, see
+  `tests/fixtures/models/` come from Mike Oliphant's NeuralAmpModelerCore repository (MIT, see
   `tests/fixtures/README.md`) and are not shipped in the binary.
 - No code from the NAM LV2 plugin, NeuralAudio, PiPedal or Ardour has been
   copied or adapted. These projects were read to understand interfaces and

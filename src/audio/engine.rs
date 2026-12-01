@@ -573,7 +573,8 @@ fn run_loop(
         blocks += 1;
 
         if blocks.is_multiple_of(16) {
-            update_delays(engine, duplex, block, rate);
+            let (capture_delay, playback_delay) = duplex.delays();
+            update_delays(engine, capture_delay, playback_delay, block, rate);
             engine
                 .telemetry
                 .audio_allocations
@@ -1023,8 +1024,13 @@ fn db_to_linear(db: f32) -> f32 {
     10.0f32.powf(db / 20.0)
 }
 
-fn update_delays(engine: &EngineShared, duplex: &mut Duplex, block: u32, rate: u32) {
-    let (capture_delay, playback_delay) = duplex.delays();
+fn update_delays(
+    engine: &EngineShared,
+    capture_delay: Option<i32>,
+    playback_delay: Option<i32>,
+    block: u32,
+    rate: u32,
+) {
     if let Some(delay) = capture_delay {
         engine
             .telemetry
@@ -1349,3 +1355,174 @@ mod overlap_regression_tests {
 #[cfg(test)]
 #[path = "engine_tests.rs"]
 mod engine_tests;
+
+#[cfg(all(test, target_arch = "x86_64"))]
+#[allow(deprecated)]
+mod ftz_daz_tests {
+    use super::*;
+    use core::arch::x86_64::{_mm_getcsr, _mm_setcsr};
+
+    struct MxcsrGuard(u32);
+
+    impl Drop for MxcsrGuard {
+        fn drop(&mut self) {
+            // SAFETY: MXCSR is per-thread, and this restores the value captured by `set_mxcsr`.
+            unsafe { _mm_setcsr(self.0) };
+        }
+    }
+
+    fn set_mxcsr(value: u32) -> MxcsrGuard {
+        // SAFETY: MXCSR is per-thread; reading it has no side effects.
+        let original = unsafe { _mm_getcsr() };
+        // SAFETY: MXCSR is per-thread; the guard restores the previous value.
+        unsafe { _mm_setcsr(value) };
+        MxcsrGuard(original)
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "MXCSR intrinsics are unsupported by Miri")]
+    fn ensure_ftz_daz_sets_both_bits_and_counts_one_restore() {
+        let engine = EngineShared::new();
+        let _guard = set_mxcsr(0x1F80);
+        ensure_ftz_daz(&engine);
+        // SAFETY: MXCSR is per-thread; reading it has no side effects.
+        let csr = unsafe { _mm_getcsr() };
+        assert_eq!(csr & 0x8040, 0x8040);
+        assert_eq!(engine.telemetry.ftz_restores.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "MXCSR intrinsics are unsupported by Miri")]
+    fn ensure_ftz_daz_is_a_noop_when_both_bits_are_present() {
+        let engine = EngineShared::new();
+        let _guard = set_mxcsr(0x9FC0);
+        ensure_ftz_daz(&engine);
+        // SAFETY: MXCSR is per-thread; reading it has no side effects.
+        let csr = unsafe { _mm_getcsr() };
+        assert_eq!(csr & 0x8040, 0x8040);
+        assert_eq!(engine.telemetry.ftz_restores.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "MXCSR intrinsics are unsupported by Miri")]
+    fn ensure_ftz_daz_fills_a_partial_mask() {
+        let engine = EngineShared::new();
+        let _guard = set_mxcsr(0x9F80);
+        ensure_ftz_daz(&engine);
+        // SAFETY: MXCSR is per-thread; reading it has no side effects.
+        let csr = unsafe { _mm_getcsr() };
+        assert_eq!(csr & 0x8040, 0x8040);
+        assert_eq!(engine.telemetry.ftz_restores.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[cfg(test)]
+mod update_delays_tests {
+    use super::*;
+
+    fn run(
+        capture: Option<i32>,
+        playback: Option<i32>,
+        block: u32,
+        rate: u32,
+        oversample: u32,
+        resampler: u32,
+        cab: u32,
+    ) -> EngineShared {
+        let engine = EngineShared::new();
+        engine
+            .telemetry
+            .oversample_latency_frames
+            .store(oversample, Ordering::Relaxed);
+        engine
+            .telemetry
+            .resampler_latency_frames
+            .store(resampler, Ordering::Relaxed);
+        engine
+            .telemetry
+            .cab_latency_frames
+            .store(cab, Ordering::Relaxed);
+        update_delays(&engine, capture, playback, block, rate);
+        engine
+    }
+
+    fn estimate(engine: &EngineShared) -> u32 {
+        engine
+            .telemetry
+            .estimated_latency_us
+            .load(Ordering::Relaxed)
+    }
+
+    fn capture_delay(engine: &EngineShared) -> i32 {
+        engine
+            .telemetry
+            .capture_delay_frames
+            .load(Ordering::Relaxed)
+    }
+
+    fn playback_delay(engine: &EngineShared) -> i32 {
+        engine
+            .telemetry
+            .playback_delay_frames
+            .load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn u2_reference_latency() {
+        let engine = run(Some(200), Some(422), 128, 48_000, 0, 0, 0);
+        assert_eq!(capture_delay(&engine), 200);
+        assert_eq!(playback_delay(&engine), 422);
+        assert_eq!(estimate(&engine), 15_625);
+    }
+
+    #[test]
+    fn u3_negative_capture_is_published_raw_but_clamped_for_the_estimate() {
+        let engine = run(Some(-6), Some(622), 128, 48_000, 0, 0, 0);
+        assert_eq!(capture_delay(&engine), -6);
+        assert_eq!(playback_delay(&engine), 622);
+        assert_eq!(estimate(&engine), 15_625);
+    }
+
+    #[test]
+    fn u3_bis_negative_playback_is_published_raw_but_clamped_for_the_estimate() {
+        let engine = run(Some(622), Some(-6), 128, 48_000, 0, 0, 0);
+        assert_eq!(capture_delay(&engine), 622);
+        assert_eq!(playback_delay(&engine), -6);
+        assert_eq!(estimate(&engine), 15_625);
+    }
+
+    #[test]
+    fn u4_two_times_oversampling_latency() {
+        let engine = run(Some(200), Some(410), 128, 48_000, 12, 0, 0);
+        assert_eq!(estimate(&engine), 15_625);
+    }
+
+    #[test]
+    fn u5_four_times_oversampling_latency() {
+        let engine = run(Some(200), Some(404), 128, 48_000, 18, 0, 0);
+        assert_eq!(estimate(&engine), 15_625);
+    }
+
+    #[test]
+    fn u6_resampler_and_cab_latency() {
+        let engine = run(Some(200), Some(338), 128, 48_000, 0, 20, 64);
+        assert_eq!(estimate(&engine), 15_625);
+    }
+
+    #[test]
+    fn u7_missing_playback_delay_keeps_the_previous_estimate() {
+        let engine = EngineShared::new();
+        engine
+            .telemetry
+            .estimated_latency_us
+            .store(12_345, Ordering::Relaxed);
+        engine
+            .telemetry
+            .playback_delay_frames
+            .store(-1, Ordering::Relaxed);
+        update_delays(&engine, Some(200), None, 128, 48_000);
+        assert_eq!(capture_delay(&engine), 200);
+        assert_eq!(playback_delay(&engine), -1);
+        assert_eq!(estimate(&engine), 12_345);
+    }
+}

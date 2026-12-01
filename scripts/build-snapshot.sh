@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a self-contained nightly bundle under dist/. Never touches system dirs.
+# Build a self-contained snapshot bundle of the current tree under dist/. Never touches system dirs.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -10,11 +10,12 @@ export PATH="$HOME/.cargo/bin:$PATH"
 date_local=$(date +%Y%m%d)
 hash=$(git rev-parse --short HEAD)
 pkg_version=$(cargo metadata --no-deps --format-version 1 | sed -n 's/.*"version":"\([^"]*\)".*/\1/p' | head -1)
-version="${pkg_version:-0.1.0}-nightly.${date_local}+${hash}"
-name="nam-tui-nightly-${date_local}-${hash}"
+[ -n "$pkg_version" ] || { printf 'build-snapshot: cannot read the package version\n' >&2; exit 1; }
+version="${pkg_version}+${date_local}.${hash}"
+name="nam-tui-snapshot-${date_local}-${hash}"
 stage="$root/dist/$name"
 
-export NAM_TUI_NIGHTLY_VERSION="$version"
+export NAM_TUI_SNAPSHOT_VERSION="$version"
 export NAM_TUI_BUILD_COMMIT="$hash"
 export NAM_TUI_BUILD_DATE="$date_local"
 

@@ -11,7 +11,7 @@ if ! git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
     exit 1
 fi
 if [ -n "$(git status --porcelain)" ]; then
-    printf 'arbre de travail non propre ; refuse de builder\n' >&2
+    printf 'working tree is not clean; refusing to build\n' >&2
     exit 1
 fi
 
@@ -74,7 +74,7 @@ if command -v cargo-cyclonedx >/dev/null 2>&1; then
 elif command -v cargo-sbom >/dev/null 2>&1; then
     (cd "$clone" && cargo sbom > "$stage/sbom.spdx.json")
 else
-    printf 'SBOM: cargo-cyclonedx/cargo-sbom indisponible\n' > "$stage/SBOM-UNAVAILABLE.txt"
+    printf 'SBOM: neither cargo-cyclonedx nor cargo-sbom is available\n' > "$stage/SBOM-UNAVAILABLE.txt"
 fi
 
 {

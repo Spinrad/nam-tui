@@ -1,0 +1,104 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use crate::cli::Config;
+use crate::ipc::{AudioCommand, ModelPath};
+use crate::settings::Settings;
+use crate::ui::App;
+
+impl App {
+    pub(super) fn open_preset_save(&mut self) {
+        self.preset_input.clear();
+        self.preset_open = true;
+        self.status = "Preset name then Enter (Esc cancels).".to_string();
+    }
+
+    pub(super) fn handle_preset_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.preset_open = false;
+                self.preset_input.clear();
+            }
+            KeyCode::Enter => {
+                let name = self.preset_input.trim().to_string();
+                if name.is_empty() {
+                    self.status = "Preset name is empty.".to_string();
+                    return;
+                }
+                let settings = self.current_settings();
+                match settings.save_preset(self.preset_dir.as_deref(), &name) {
+                    Ok(()) => {
+                        self.preset_open = false;
+                        self.preset_input.clear();
+                        self.refresh_presets();
+                        self.status = format!("Preset saved: {name}");
+                    }
+                    Err(error) => self.status = format!("Preset: {error}"),
+                }
+            }
+            KeyCode::Backspace => {
+                self.preset_input.pop();
+            }
+            KeyCode::Char(c)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && self.preset_input.len() < 64 =>
+            {
+                self.preset_input.push(c);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn refresh_presets(&mut self) {
+        self.presets = self
+            .preset_dir
+            .as_deref()
+            .map(Settings::preset_names)
+            .unwrap_or_default();
+        self.selected_control = self
+            .selected_control
+            .min(self.presets.len().saturating_sub(1));
+    }
+
+    pub(super) fn load_preset(&mut self, index: usize) {
+        let Some(name) = self.presets.get(index).cloned() else {
+            return;
+        };
+        let settings = match Settings::load_preset(self.preset_dir.as_deref(), &name) {
+            Ok(Some(settings)) => settings,
+            Ok(None) => {
+                self.status = format!("Preset not found: {name}");
+                return;
+            }
+            Err(error) => {
+                self.status = format!("Preset: {error}");
+                return;
+            }
+        };
+        settings.apply_to_controls(&self.engine.controls);
+        self.period = settings.period;
+        self.buffer = settings.buffer;
+        self.periods = (self.buffer / self.period.max(1)).clamp(2, 8);
+        self.input_channel = settings.input_channel;
+        self.rt_priority = settings.rt_priority;
+        self.no_rt = settings.no_rt;
+        self.rt_hardening = settings.rt_hardening;
+        self.device = settings.device.clone();
+        self.audio_dirty = true;
+        let mut config = Config::default();
+        settings.apply_to_config(&mut config);
+        if let Some(path) = config.model {
+            if let Some(model) = ModelPath::from_path(&path) {
+                if self.commands.push(AudioCommand::LoadModel(model)).is_err() {
+                    self.status = "Command queue full: try again.".to_string();
+                    return;
+                }
+            }
+        }
+        if let Some(ir) = config.initial_ir {
+            self.load_ir_path(ir, config.ir_normalize);
+        } else {
+            self.clear_cab();
+        }
+        self.status = format!("Preset loaded: {name} (press a to apply the audio settings)");
+    }
+}

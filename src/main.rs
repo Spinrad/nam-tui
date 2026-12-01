@@ -40,7 +40,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<()> {
-    let settings = match Settings::load() {
+    let settings = match Settings::load(Settings::config_root().as_deref()) {
         Ok(Some(settings)) => settings,
         Ok(None) => Settings::default(),
         Err(error) => {

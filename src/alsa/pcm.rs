@@ -827,4 +827,29 @@ mod tests {
         };
         assert_eq!(config.frame_bytes(), 8);
     }
+
+    #[test]
+    fn alsa_error_predicates_match_negative_errnos() {
+        let xrun = PcmError::new("test", -libc::EPIPE);
+        assert!(xrun.is_xrun());
+        assert!(!xrun.is_again());
+        assert!(!xrun.is_suspended());
+
+        let again = PcmError::new("test", -libc::EAGAIN);
+        assert!(!again.is_xrun());
+        assert!(again.is_again());
+        assert!(!again.is_suspended());
+
+        let suspended = PcmError::new("test", -libc::ESTRPIPE);
+        assert!(!suspended.is_xrun());
+        assert!(!suspended.is_again());
+        assert!(suspended.is_suspended());
+
+        for code in [-libc::EIO, -libc::ENODEV] {
+            let other = PcmError::new("test", code);
+            assert!(!other.is_xrun());
+            assert!(!other.is_again());
+            assert!(!other.is_suspended());
+        }
+    }
 }
