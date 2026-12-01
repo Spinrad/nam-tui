@@ -9,10 +9,10 @@ fn loopback_available() -> bool {
 }
 
 #[test]
-#[ignore = "nécessite snd-aloop"]
+#[ignore = "needs snd-aloop"]
 fn loopback_open_recover_and_reopen() {
     if !loopback_available() {
-        eprintln!("snd-aloop absent: test de duplex ignoré localement");
+        eprintln!("snd-aloop missing: duplex test skipped");
         return;
     }
     let rt = RtStatusFlags::new();

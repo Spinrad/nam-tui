@@ -71,13 +71,15 @@ if [ "$version" = "0.2.0" ]; then
 else
     [ "$out" = "nam-tui $version \"$codename\"" ] || fail "--version mismatch: $out"
 fi
-slash_home="/""home/"
-cache_home=".cargo""-home"
-rustup_home=".rustup""-home"
-dev_path="Dev/""NAMTUI"
-user_name="vin""ce"
-host_name="Gil""gamesh"
-if strings "$bin" | grep -Eq "$slash_home|$dev_path|$cache_home|$rustup_home|$user_name|$host_name"; then
+# Identity strings that must not leak into the binary. They are read from the
+# build machine, so no user or host name is written in this script.
+patterns=()
+for value in "$HOME" "$root" "$(id -un)" "$(uname -n)" ".cargo-home" ".rustup-home"; do
+    if [ -n "$value" ]; then
+        patterns+=(-e "$value")
+    fi
+done
+if strings "$bin" | grep -Fq "${patterns[@]}"; then
     fail "binary contains a forbidden path or identity"
 fi
 

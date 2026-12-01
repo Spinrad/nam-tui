@@ -3,5 +3,3 @@
 *.nam binary
 *.namb binary
 *.zip binary
-
-scripts/make-public-repo.sh export-ignore

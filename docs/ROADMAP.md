@@ -69,17 +69,18 @@ each step. It is taking longer than planned, on purpose.
 - `--rt-cpu N` to choose the audio core yourself, validated instead of silently
   ignored.
 
-### Foundations — in progress
+### Foundations — mostly done
 
 - **Mutation testing.** The first full `cargo-mutants` run tried 2,434 mutants
   and killed about 55 % of them. In other words, a lot of code was covered by
   tests that would have kept passing if it had been deleted. The survivors are
-  being hunted down one module at a time: telemetry percentiles and CPU load,
-  the noise gate, FTZ/DAZ and the latency estimate are done; settings and
-  presets are next. Survivors that cannot change behaviour are documented, not
-  "killed" for the scoreboard.
-- **Splitting `ui/mod.rs`** (about 3,000 lines) into pages and widgets, with a
-  screen snapshot test as a safety net, before the UI grows any further.
+  hunted down one area at a time: telemetry percentiles and CPU load, the noise
+  gate, FTZ/DAZ, the latency estimate, settings and presets, ALSA error
+  classes, kernel preemption parsing and key handling are done. Survivors that
+  cannot change behaviour are documented, not "killed" for the scoreboard.
+- **Splitting `ui/mod.rs`** — done. From about 3,300 lines to about 600, in
+  small moves each proved identical to the original, with full-screen snapshot
+  tests as a safety net. No behaviour change.
 
 ### Complete the engine
 
@@ -126,7 +127,7 @@ song.
 - How much the interface itself costs (a terminal redrawing is noise for the
   scheduler too).
 - A fixed baseline, the worst case over the average, every result in absolute
-  and relative terms. Method and figures in `docs/performance.md`.
+  and relative terms. Method and figures will go in `docs/performance.md`.
 
 ### Tune
 

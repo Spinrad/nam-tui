@@ -2,6 +2,29 @@
 
 All dates are UTC. Format: Keep a Changelog.
 
+## [Unreleased]
+
+### Added
+
+- Full-screen snapshot tests of the interface (text only): every page, the
+  popups that do not depend on the machine, engine states, alerts and the
+  layout size thresholds.
+- Tests for telemetry percentiles and CPU load, the noise gate, FTZ/DAZ, the
+  latency estimate, settings and presets, ALSA error classes, engine messages,
+  kernel preemption parsing and key handling.
+
+### Changed
+
+- The interface code is split into small modules. No behaviour change.
+- `scripts/build-nightly.sh` is now `scripts/build-snapshot.sh`; snapshot
+  versions look like `0.3.0-dev+20261201.abcdef0`.
+- Script messages are in English.
+- `scripts/check-release.sh` reads the user, host and paths to look for in the
+  binary from the build machine instead of listing them.
+- Documentation: roadmap rewritten, build section of the README, latency
+  estimate described as implemented, credit to Mike Oliphant for the test
+  models.
+
 ## [0.3.0-dev] - 2026-11-29 "Finländaren" (pre-release)
 
 Pre-release of 0.3 "Finländaren": it works on our machine, it is not finished. Measurements and tuning are still to come; 0.2.1 remains the stable version.
@@ -116,6 +139,7 @@ Pre-release of 0.3 "Finländaren": it works on our machine, it is not finished. 
 
 - First version (unpublished).
 
-[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev...HEAD
+[0.3.0-dev]: https://github.com/Spinrad/nam-tui/compare/v0.2.1...v0.3.0-dev
 [0.2.1]: https://github.com/Spinrad/nam-tui/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Spinrad/nam-tui/releases/tag/v0.2.0

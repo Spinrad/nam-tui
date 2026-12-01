@@ -447,6 +447,8 @@ telemetry shows it.
 - `src/main.rs`: startup, thread creation, shutdown.
 - `src/cli.rs`: command-line parsing and validation.
 - `src/check.rs`: `--check`.
+- `src/system/`: the System page and the `--check` report: collectors, parsers,
+  rules and the texts shown.
 - `src/rt.rs`: real-time setup through nam-rs.
 - `src/audio/engine.rs`: session loop and `BlockProcessor`.
 - `src/audio/duplex.rs`: PCM startup, waits and recovery.

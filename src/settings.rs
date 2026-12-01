@@ -601,7 +601,7 @@ mod t3_tests {
     fn r1_config_root_prefers_xdg_and_keeps_empty_and_relative_values() {
         let root = Settings::config_root_from(
             Some(std::ffi::OsString::from("/xdg")),
-            Some(std::ffi::OsString::from("/home")),
+            Some(std::ffi::OsString::from("/nonexistent/nam-tui-home")),
         )
         .expect("root");
         assert_eq!(root, PathBuf::from("/xdg"));
@@ -614,7 +614,7 @@ mod t3_tests {
         assert_eq!(
             Settings::config_root_from(
                 Some(std::ffi::OsString::new()),
-                Some(std::ffi::OsString::from("/home")),
+                Some(std::ffi::OsString::from("/nonexistent/nam-tui-home")),
             ),
             Some(PathBuf::new())
         );
@@ -622,7 +622,7 @@ mod t3_tests {
         assert_eq!(
             Settings::config_root_from(
                 Some(std::ffi::OsString::from("rel")),
-                Some(std::ffi::OsString::from("/home")),
+                Some(std::ffi::OsString::from("/nonexistent/nam-tui-home")),
             ),
             Some(PathBuf::from("rel"))
         );
@@ -631,8 +631,11 @@ mod t3_tests {
     #[test]
     fn r2_config_root_falls_back_to_home_dot_config() {
         assert_eq!(
-            Settings::config_root_from(None, Some(std::ffi::OsString::from("/home"))),
-            Some(PathBuf::from("/home/.config"))
+            Settings::config_root_from(
+                None,
+                Some(std::ffi::OsString::from("/nonexistent/nam-tui-home"))
+            ),
+            Some(PathBuf::from("/nonexistent/nam-tui-home/.config"))
         );
     }
 
