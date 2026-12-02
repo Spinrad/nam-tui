@@ -32,11 +32,12 @@ typing; the human does the shibari and bondage.
 
 | Version | Status | Files |
 |---|---|---|
-| **0.3.0-dev** "Finländaren" | Pre-release: System page, `--check --json`, `--rt-cpu`. Works on our machine, not finished. | [notes](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0-dev) · [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev/nam-tui-0.3.0-dev-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev/nam-tui-0.3.0-dev-linux-x86_64.tar.gz.sha256) |
+| **0.3.0-dev.2** "Finländaren" | Pre-release: System page, `--check --json`, `--rt-cpu`, and no more clicks on IR, bypass and oversampling changes. Works on our machine, not finished. | [notes](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0-dev.2) · [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev.2/nam-tui-0.3.0-dev.2-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev.2/nam-tui-0.3.0-dev.2-linux-x86_64.tar.gz.sha256) |
 | **0.2.1** "El Finlandés" | Stable. | [notes](https://github.com/Spinrad/nam-tui/releases/tag/v0.2.1) · [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.2.1/nam-tui-0.2.1-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.2.1/nam-tui-0.2.1-linux-x86_64.tar.gz.sha256) |
 
-Take 0.2.1 if you want something settled, 0.3.0-dev if you want to find out
-what your kernel really thinks of you. This README describes 0.3.0-dev; the
+Take 0.2.1 if you want something settled (it still clicks when you change the
+cabinet IR), 0.3.0-dev.2 if you want to find out what your kernel really thinks
+of you. This README describes 0.3.0-dev.2; the
 0.2.1 README is [here](https://github.com/Spinrad/nam-tui/blob/v0.2.1/README.md).
 
 ## Screenshots
@@ -138,14 +139,14 @@ permissions nam-tui still runs with `--no-rt`, with a higher risk of xruns.
 
 ## Install from a release
 
-For 0.3.0-dev (for 0.2.1, replace the version in the three file names):
+For 0.3.0-dev.2 (for 0.2.1, replace the version in the three file names):
 
 ```sh
-curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev/nam-tui-0.3.0-dev-linux-x86_64.tar.gz
-curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev/nam-tui-0.3.0-dev-linux-x86_64.tar.gz.sha256
-sha256sum -c nam-tui-0.3.0-dev-linux-x86_64.tar.gz.sha256
-tar -xzf nam-tui-0.3.0-dev-linux-x86_64.tar.gz
-cd nam-tui-0.3.0-dev-linux-x86_64
+curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev.2/nam-tui-0.3.0-dev.2-linux-x86_64.tar.gz
+curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev.2/nam-tui-0.3.0-dev.2-linux-x86_64.tar.gz.sha256
+sha256sum -c nam-tui-0.3.0-dev.2-linux-x86_64.tar.gz.sha256
+tar -xzf nam-tui-0.3.0-dev.2-linux-x86_64.tar.gz
+cd nam-tui-0.3.0-dev.2-linux-x86_64
 ./nam-tui --list-devices
 ./nam-tui --check --device hw:CARD=U192k,DEV=0
 ./run.sh --device hw:CARD=U192k,DEV=0
@@ -175,20 +176,25 @@ requires.
 carries its own README and toolchain file.
 
 ```sh
-git checkout v0.2.1      # or v0.3.0-dev
+git checkout v0.2.1      # or v0.3.0-dev.2
 cargo build --release
 ```
 
-**Checking a release.** Release binaries are built twice and must match to the
-last byte. To rebuild one yourself from a clone of this repository:
+**Building or checking a release.** Each published release can be rebuilt
+from its tag. Release binaries are built twice and must match to the last
+byte, so your build should give the same binary:
 
 ```sh
-scripts/build-release.sh v0.2.1
+scripts/build-release.sh --list     # releases you can build
+scripts/build-release.sh v0.2.1     # build one; the archive lands in dist/
 ```
 
-The archive lands in `dist/`. Compare the `nam-tui` line of its `SHA256SUMS`
-with the one in the published archive. The archive as a whole only matches if
-the same SBOM tooling (`cargo-cyclonedx` and `jq`) is installed.
+The script takes the tag from the public repository, so you build the
+published commit. Use `--from <path>` to build from another clone, for
+example your own before you push a tag. Compare the `nam-tui` line of the archive's `SHA256SUMS` with the
+one in the published archive. The archive as a whole only matches if the same
+SBOM tooling is installed: `jq` and the `cargo-cyclonedx` version listed
+under `metadata.tools` in the archive's `sbom.cdx.json`.
 
 **Which script does what:**
 
@@ -196,7 +202,7 @@ the same SBOM tooling (`cargo-cyclonedx` and `jq`) is installed.
 |---|---|
 | `scripts/env-check.sh` | Checks the build environment: Rust, ALSA headers, target, real-time limits. |
 | `scripts/build-snapshot.sh` | Builds the current tree into a dated archive under `dist/`, with a version such as `0.3.0-dev+20261130.069dc05`. For testing work in progress. |
-| `scripts/build-release.sh vX.Y.Z` | Rebuilds a release archive from a clean clone of a tag, reproducibly. |
+| `scripts/build-release.sh [--list] [vX.Y.Z]` | Lists the published releases, or rebuilds one from its tag, reproducibly. |
 | `scripts/check-release.sh vX.Y.Z` | Checks versions, changelog, tag and archive contents before a release (see [RELEASING.md](RELEASING.md)). |
 | `scripts/bench.sh` | Offline benchmark, with `perf stat` when allowed. |
 
@@ -289,7 +295,7 @@ scripts/bench.sh model.nam [other.nam ...]
 ```
 
 It measures blocks of 16 to 512 frames over several passes and reports the
-median, minimum and p95 cost per sample and the share of the block budget.
+median, minimum and worst-pass cost per sample and the share of the block budget.
 `scripts/bench.sh` builds a release binary, runs `perf stat` when it is allowed
 and writes timestamped JSON files.
 

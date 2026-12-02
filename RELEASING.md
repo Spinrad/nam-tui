@@ -3,7 +3,7 @@
 1. Start from a clean `main`, with no concurrent process using the repository.
 2. Bump the version and codename in `Cargo.toml`, then `Cargo.lock`,
    `CHANGELOG.md`, release notes and documentation. Regenerate
-   `docs/screenshot.txt` with the `write_main_screen_capture` test, update the
+   `docs/screenshot.txt` with the `write_screen_captures` test, update the
    README capture, and commit it in this step.
 3. Run `cargo fmt --check`, clippy, tests, reference audio tests, allocation
    audit, `cargo doc`, `cargo deny check`, `cargo audit` and Miri as configured

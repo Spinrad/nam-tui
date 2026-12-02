@@ -4,6 +4,13 @@ All dates are UTC. Format: Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.3.0-dev.2] - 2026-12-02 "Finländaren" (pre-release)
+
+Second pre-release of 0.3 "Finländaren". It removes clicks and stale audio on
+transitions (cabinet IR changes, bypass, oversampling changes), several of
+which are also present in 0.2.1, and makes the measurements trustworthy before
+the measurement work starts. 0.2.1 remains the stable version.
+
 ### Added
 
 - Full-screen snapshot tests of the interface (text only): every page, the
@@ -12,6 +19,12 @@ All dates are UTC. Format: Keep a Changelog.
 - Tests for telemetry percentiles and CPU load, the noise gate, FTZ/DAZ, the
   latency estimate, settings and presets, ALSA error classes, engine messages,
   kernel preemption parsing and key handling.
+- `scripts/build-release.sh --list` lists the published releases, and any
+  release can be rebuilt from its tag, taken from the public repository by
+  default (`--from` for another clone). 0.2.1 rebuilds byte for byte, archive
+  included.
+- Transition tests for the cabinet, oversampling, bypass and the end of an
+  audio session; tests for every sample format conversion.
 
 ### Changed
 
@@ -19,11 +32,47 @@ All dates are UTC. Format: Keep a Changelog.
 - `scripts/build-nightly.sh` is now `scripts/build-snapshot.sh`; snapshot
   versions look like `0.3.0-dev+20261201.abcdef0`.
 - Script messages are in English.
-- `scripts/check-release.sh` reads the user, host and paths to look for in the
-  binary from the build machine instead of listing them.
+- `scripts/check-release.sh` reads the user, host and paths to look for from
+  the build machine instead of listing them, searches the raw bytes of the
+  binary and every file of the archive, and skips the search for a local
+  build.
 - Documentation: roadmap rewritten, build section of the README, latency
   estimate described as implemented, credit to Mike Oliphant for the test
   models.
+- Changing oversampling while playing goes through a short fade (10 ms down,
+  10 ms of silence, 10 ms up) instead of a click.
+- Cabinet: a new IR, or an IR switched back on, first runs for its partition
+  latency at zero weight; IR changes wait until the current transition has
+  finished.
+- Block-time statistics restart with each audio session, and `--metrics-json`
+  reports the settings of the session actually running.
+- `--bench`: the field called `ns_per_sample_p95` was the worst of five passes;
+  it is now `ns_per_sample_worst_pass` (bench schema 3).
+
+### Fixed
+
+- Cabinet: removing or replacing an IR no longer replays the old IR's tail;
+  changing the IR while the cabinet is off no longer applies it for 10 ms; an IR
+  switched back on no longer replays old audio; a second IR change within
+  10 ms no longer cuts the previous IR off.
+- Bypass: the dry delay line no longer replays stale audio.
+- Changing oversampling no longer clears the dry path, which clicked even with
+  a resampled model or no model.
+- Audio thread: building an ALSA error no longer allocates, and the end of an
+  audio session (error formatting, logging, closing ALSA) no longer runs under
+  `SCHED_FIFO`.
+- A captured NaN or infinite sample is replaced by silence and reported; it no
+  longer silences the model until it is reloaded.
+- Presets: values are bounded like the engine bounds them, an invalid device is
+  ignored, the 64-character name limit counts characters, a `.json` suffix is
+  accepted and only regular files are listed.
+- `q` closes the help, like Esc.
+- Settings: an empty or relative `XDG_CONFIG_HOME` is ignored, and settings and
+  presets are written through a unique temporary file that is synced and
+  cleaned up.
+- The audio thread gets its original CPU affinity back when RT hardening is
+  switched off.
+- The loader is the only writer of its progress message.
 
 ## [0.3.0-dev] - 2026-11-29 "Finländaren" (pre-release)
 
@@ -135,11 +184,12 @@ Pre-release of 0.3 "Finländaren": it works on our machine, it is not finished. 
 - No calibration, MusicalNoiseGate or silence detection.
 - Partial hardware ALSA tests; `snd-aloop` local only.
 
-## [0.1.0] - 2026-11-25
+## 0.1.0 - 2026-11-25
 
 - First version (unpublished).
 
-[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev...HEAD
+[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.2...HEAD
+[0.3.0-dev.2]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev...v0.3.0-dev.2
 [0.3.0-dev]: https://github.com/Spinrad/nam-tui/compare/v0.2.1...v0.3.0-dev
 [0.2.1]: https://github.com/Spinrad/nam-tui/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Spinrad/nam-tui/releases/tag/v0.2.0

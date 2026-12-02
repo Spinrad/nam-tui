@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use crate::cli::Config;
-use crate::shared::EngineShared;
+use crate::shared::{lock, EngineShared};
 
 #[derive(Serialize)]
 struct Snapshot {
@@ -120,6 +120,40 @@ impl Snapshot {
             }
         };
         let cpu = t.rt_cpu.load(Ordering::Relaxed);
+        let session_active = t.sample_rate.load(Ordering::Relaxed) != 0;
+        let period = match t.period_frames.load(Ordering::Relaxed) {
+            0 => config.period,
+            period => period,
+        };
+        let buffer = match t.buffer_frames.load(Ordering::Relaxed) {
+            0 => config.buffer,
+            buffer => buffer,
+        };
+        let rate = match t.sample_rate.load(Ordering::Relaxed) {
+            0 => config.rate,
+            rate => rate,
+        };
+        let active_device = lock(&engine.active_device).clone();
+        let device = if active_device.is_empty() {
+            config.device.clone()
+        } else {
+            active_device
+        };
+        let input_channel = if session_active {
+            t.input_channel.load(Ordering::Relaxed)
+        } else {
+            config.input_channel
+        };
+        let rt_hardening = if session_active {
+            t.rt_hardening.load(Ordering::Relaxed)
+        } else {
+            config.rt_hardening
+        };
+        let rt_priority = if session_active {
+            t.rt_priority.load(Ordering::Relaxed)
+        } else {
+            config.rt_priority
+        };
         Self {
             schema_version: 1,
             generated_unix_seconds: SystemTime::now()
@@ -128,14 +162,14 @@ impl Snapshot {
             package_version: env!("CARGO_PKG_VERSION"),
             metrics_enabled: t.metrics_enabled.load(Ordering::Relaxed),
             config: ConfigSnapshot {
-                device: config.device.clone(),
-                period: config.period,
-                buffer: config.buffer,
-                rate: config.rate,
-                input_channel: config.input_channel,
+                device,
+                period,
+                buffer,
+                rate,
+                input_channel,
                 no_rt: config.no_rt,
-                rt_hardening: config.rt_hardening,
-                rt_priority: config.rt_priority,
+                rt_hardening,
+                rt_priority,
                 model: config.model.as_ref().map(|p| p.display().to_string()),
                 ir: config.initial_ir.as_ref().map(|p| p.display().to_string()),
             },
@@ -293,5 +327,33 @@ mod tests {
         assert_eq!(json["schema_version"], 1);
         assert_eq!(json["audio"]["blocks"], 1);
         assert!(json["kernel"]["osrelease"].is_string());
+    }
+
+    #[test]
+    fn metrics_snapshot_reports_the_active_session() {
+        let config = Config {
+            period: 256,
+            buffer: 512,
+            rate: 48_000,
+            ..Config::default()
+        };
+
+        let engine = EngineShared::new();
+        engine.telemetry.period_frames.store(64, Ordering::Relaxed);
+        engine.telemetry.buffer_frames.store(128, Ordering::Relaxed);
+        engine
+            .telemetry
+            .sample_rate
+            .store(48_000, Ordering::Relaxed);
+        let json = serde_json::to_value(Snapshot::capture(&engine, &config)).expect("json");
+        assert_eq!(json["config"]["period"], 64);
+        assert_eq!(json["config"]["buffer"], 128);
+        assert_eq!(json["config"]["rate"], 48_000);
+
+        let idle = EngineShared::new();
+        let json = serde_json::to_value(Snapshot::capture(&idle, &config)).expect("json");
+        assert_eq!(json["config"]["period"], 256);
+        assert_eq!(json["config"]["buffer"], 512);
+        assert_eq!(json["config"]["rate"], 48_000);
     }
 }

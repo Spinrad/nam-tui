@@ -220,7 +220,7 @@ fn loader_thread_delivers_a_model_and_failure_is_reported() {
     };
     assert!(!loaded.architecture.is_empty());
     assert!(loaded.cost_ns_per_sample > 0.0);
-    assert!(!engine.telemetry.loader_message.read().is_empty());
+    assert!(engine.telemetry.loader_message.read().is_empty());
     assert!(engine.telemetry.model_message.read().is_empty());
     assert_eq!(lock(&engine.desired_model).as_deref(), Some(path.as_path()));
     assert!(audio.model_retired.push(loaded).is_ok());
@@ -254,6 +254,35 @@ fn loader_thread_delivers_a_model_and_failure_is_reported() {
     assert!(!engine
         .loader_alive
         .load(std::sync::atomic::Ordering::Acquire));
+}
+
+#[test]
+fn loader_clears_its_message_after_delivering() {
+    let path = test_model();
+    let engine = Arc::new(EngineShared::new());
+    let (loader, mut audio) = start_loader(&engine, 48_000, 1024);
+    assert!(audio
+        .model_requests
+        .push(LoadRequest {
+            path: ModelPath::from_path(&path).expect("path fits"),
+            quality: 1.0,
+            kind: LoadKind::User,
+        })
+        .is_ok());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let loaded = loop {
+        if let Some(outcome) = audio.model_outcomes.pop() {
+            match outcome {
+                LoadOutcome::Loaded(model) => break model,
+                LoadOutcome::Failed { message, .. } => panic!("load failed: {}", message.display()),
+            }
+        }
+        assert!(Instant::now() < deadline, "timeout waiting for model");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(engine.telemetry.loader_message.read().is_empty());
+    assert!(audio.model_retired.push(loaded).is_ok());
+    stop_loader(&engine, loader);
 }
 
 #[test]

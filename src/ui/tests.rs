@@ -118,8 +118,9 @@ fn dsp_sparkline_keeps_a_fixed_scale() {
 
 #[test]
 #[ignore = "regenerates docs/screenshot.txt"]
-fn write_main_screen_capture() {
+fn write_screen_captures() {
     let mut app = test_app();
+    app.set_system_collector(snapshot_system_report);
     app.engine
         .telemetry
         .model_path
@@ -233,16 +234,29 @@ fn write_main_screen_capture() {
         .store(10_450_213_000, Ordering::Relaxed);
     app.engine.telemetry.record_cycle(270_000);
     app.engine.telemetry.set_engine_state(EngineState::Running);
-    let backend = TestBackend::new(100, 30);
-    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
-    terminal.draw(|frame| app.draw(frame)).expect("draw");
-    let buffer = terminal.backend().buffer();
-    let width = buffer.area.width as usize;
     let mut text = String::new();
-    for (index, cell) in buffer.content().iter().enumerate() {
-        text.push_str(cell.symbol());
-        if (index + 1) % width == 0 {
+    for (index, page) in Page::ALL.iter().copied().enumerate() {
+        app.page = page;
+        app.selected_control = if page == Page::Audio { 1 } else { 0 };
+        if page == Page::System {
+            app.collect_system();
+        }
+        if index > 0 {
             text.push('\n');
+        }
+        text.push_str("== ");
+        text.push_str(page.label());
+        text.push_str(" ==\n");
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        terminal.draw(|frame| app.draw(frame)).expect("draw");
+        let buffer = terminal.backend().buffer();
+        let width = buffer.area.width as usize;
+        for (cell_index, cell) in buffer.content().iter().enumerate() {
+            text.push_str(cell.symbol());
+            if (cell_index + 1) % width == 0 {
+                text.push('\n');
+            }
         }
     }
     std::fs::write(
@@ -654,6 +668,11 @@ fn rollback_sync_clears_the_flag_and_refreshes_audio_fields() {
     assert!(!app.audio_dirty);
 }
 
+// dialogs.rs:10-32: emptying draw_preset_name keeps `preset_open` true but
+// draws nothing.  A test that polls the screen until "Preset name" shows up
+// would then wait for ever, so cargo-mutants reports TIMEOUT instead of a
+// failed assertion; the single-draw text check below catches the mutant at
+// once, which is why no polling loop is used here.
 #[test]
 fn presets_page_opens_the_save_popup() {
     let mut app = test_app();
@@ -1044,7 +1063,19 @@ const SNAPSHOTS: &[(&str, &[(u16, u16)])] = &[
     ("help", &[(120, 40), (80, 24)]),
     // States that the baseline snapshots never rendered.
     ("amp-clip", &[(120, 40)]),
+    ("amp-clip-in", &[(80, 24), (120, 40)]),
+    ("amp-clip-out", &[(80, 24), (120, 40)]),
     ("amp-peak-boundary", &[(120, 40)]),
+    ("footer-model-notice", &[(120, 40)]),
+    ("footer-loader-alsa", &[(120, 40)]),
+    ("model-selector-long", &[(120, 40)]),
+    ("signal-empty-histogram", &[(168, 28)]),
+    ("header-zero-period", &[(80, 24)]),
+    ("header-rt-zero", &[(120, 40)]),
+    // header.rs:281-285 chooses the header border colour from the engine state
+    // (Red on Error, Yellow on Starting/Recovering, Cyan otherwise).  That is a
+    // style-only effect: the text snapshots below render the same characters in
+    // every state, so those mutants stay uncovered without a cell-style check.
     ("engine-starting", &[(80, 24)]),
     ("engine-recovering", &[(80, 24)]),
     ("engine-stopped", &[(80, 24)]),
@@ -1251,6 +1282,18 @@ fn fill_ir_selector(app: &mut App) {
     app.ir_open = true;
 }
 
+fn fill_long_model_selector(app: &mut App) {
+    let dir = TempDir::new("ui-long-model-list");
+    for index in 0..30 {
+        std::fs::write(dir.path().join(format!("model-{index:02}.nam")), b"model")
+            .expect("model fixture");
+    }
+    app.models_dirs = vec![dir.path().to_path_buf()];
+    app.reload_models(false);
+    app.open_selector();
+    app.selected_model = app.filtered.len() - 1;
+}
+
 fn fill_device_selector(app: &mut App) {
     app.devices = vec![test_device(0, "Test card A"), test_device(1, "Test card B")];
     app.selected_device = 0;
@@ -1345,6 +1388,29 @@ fn screen_app(screen: &str) -> App {
         | "threshold-not-narrow"
         | "threshold-page-info" => {}
         "help-width-threshold" | "help-height-threshold" => app.help_open = true,
+        "amp-clip-in" => app.engine.telemetry.set_levels(1.0, 3, 0.37, 0),
+        "amp-clip-out" => app.engine.telemetry.set_levels(0.37, 0, 1.0, 5),
+        "footer-model-notice" => {
+            let telemetry = &app.engine.telemetry;
+            telemetry.notice.write(b"engine notice");
+        }
+        "footer-loader-alsa" => {
+            let telemetry = &app.engine.telemetry;
+            telemetry.model_message.write(b"");
+            telemetry.loader_message.write(b"loader note");
+            telemetry.alsa_message.write(b"alsa note");
+        }
+        "model-selector-long" => fill_long_model_selector(&mut app),
+        "signal-empty-histogram" => {}
+        "header-zero-period" => {
+            app.engine
+                .telemetry
+                .period_frames
+                .store(0, Ordering::Relaxed);
+        }
+        "header-rt-zero" => {
+            app.engine.telemetry.rt_priority.store(0, Ordering::Relaxed);
+        }
         "model-selector-width-threshold" => fill_model_selector(&mut app),
         "ir-selector-width-threshold" => fill_ir_selector(&mut app),
         "device-selector-compact" | "device-selector-wide" => fill_device_selector(&mut app),
@@ -1454,6 +1520,23 @@ fn quit_from_q_and_ctrl_c() {
     app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
     assert!(!app.quit);
     assert!(audio.commands.pop().is_none());
+}
+
+// mod.rs:379-384: with the help open, `q` closes it like Esc/Enter/? and must
+// not quit; once the help is closed, `q` quits as usual (mod.rs:406, 477-480).
+#[test]
+fn help_q_closes_help_without_quitting() {
+    let (mut app, mut audio) = test_app_with_queues();
+    app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
+    assert!(app.help_open);
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+    assert!(!app.help_open, "q closes the help");
+    assert!(!app.quit, "q must not quit while the help is open");
+    assert!(audio.commands.pop().is_none());
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+    assert!(app.quit, "q quits once the help is closed");
 }
 
 // mod.rs:379-383 (help closes on Esc/Enter/?), 414 (? opens).
@@ -1584,6 +1667,18 @@ fn ir_selector_key_handling() {
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     assert_eq!(app.selected_ir, 1);
 
+    // Three files: +1 and -1 are no longer equal modulo 3, so the Up wrap at
+    // cabinet.rs:35 must land on 2 and the Down wrap at cabinet.rs:40 on 0.
+    app.ir_files = (0..3)
+        .map(|index| PathBuf::from(format!("/ir/{index}.wav")))
+        .collect();
+    app.selected_ir = 0;
+    app.ir_open = true;
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.selected_ir, 2);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.selected_ir, 0);
+
     app.ir_files.clear();
     app.selected_ir = 0;
     app.ir_open = true;
@@ -1641,6 +1736,20 @@ fn device_selector_key_handling() {
     assert_eq!(app.selected_device, 0);
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     assert_eq!(app.selected_device, 1);
+
+    // Three devices: Up from 0 wraps to 2 and Down from 2 wraps to 0
+    // (devices.rs:39-49).  With two entries both wraps give the same index.
+    app.devices = vec![
+        test_device(0, "A"),
+        test_device(1, "B"),
+        test_device(2, "C"),
+    ];
+    app.selected_device = 0;
+    app.device_open = true;
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.selected_device, 2);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.selected_device, 0);
 
     app.devices.clear();
     app.selected_device = 0;
@@ -1749,10 +1858,235 @@ fn active_tab_style_is_cyan_with_bold_and_underline() {
 
 // centered_rect(120x40, 60, 30): margins (100-60)/2 = 20% and
 // (100-30)/2 = 35%, so the popup is Rect(24, 14, 72, 12) (widgets.rs:50-64).
+//
+// widgets.rs:54 and 60 are the END margins.  In ratatui 0.29.0 a
+// `Percentage(p)` constraint is an independent strong equality
+// `segment.size == area.size * p / 100`
+// (ratatui-0.29.0/src/layout/layout.rs:836-838); the default flex is
+// `Flex::Start` (ratatui-0.29.0/src/layout/flex.rs:88-89), which pins the
+// first spacer to zero and lets the *last spacer* absorb the leftover
+// (ratatui-0.29.0/src/layout/layout.rs:899-907).  The rect returned here is
+// the middle segment, so it depends only on the first two constraints.  A
+// mutant that merely shrinks the END margin (`/` -> `%` gives 0, `-` -> `/`
+// gives 0 or 1 for the percentages actually passed) leaves the total at or
+// below 100 % and therefore does not move the popup: equivalent, no case can
+// see it.  Mutants that enlarge it (e.g. `/` -> `*`, `-` -> `+`) push the
+// middle segment up/left and are already killed by this assertion.
 #[test]
 fn centered_rect_places_the_preset_popup() {
     assert_eq!(
         centered_rect(Rect::new(0, 0, 120, 40), 60, 30),
         Rect::new(24, 14, 72, 12)
     );
+}
+
+// mod.rs:422-445: Up/Down walk the page control list and wrap at both ends;
+// mod.rs:409 guards `s` with `self.page == Page::Presets`.
+#[test]
+fn main_control_list_wraps_and_preset_save_is_page_scoped() {
+    let mut app = test_app();
+    app.page = Page::Amp;
+    assert_eq!(app.page_len(), 4);
+
+    app.selected_control = 0;
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(
+        app.selected_control, 3,
+        "Up from the first row wraps to the last"
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(
+        app.selected_control, 0,
+        "Down from the last row wraps to the first"
+    );
+    app.selected_control = 2;
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.selected_control, 3);
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.selected_control, 2);
+
+    app.page = Page::Presets;
+    app.selected_control = 0;
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+    assert!(
+        app.preset_open,
+        "'s' opens the preset popup on the Presets page"
+    );
+
+    app.preset_open = false;
+    app.page = Page::Amp;
+    let status = app.status.clone();
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+    assert!(
+        !app.preset_open,
+        "'s' must do nothing outside the Presets page"
+    );
+    assert_eq!(app.status, status);
+}
+
+// cabinet.rs:43: `r` calls open_ir_selector (cabinet.rs:15-26), which rescans
+// ir_dirs and refills ir_files.
+#[test]
+fn ir_selector_r_rescans_the_ir_directories() {
+    let dir = TempDir::new("ir-rescan");
+    let wav = dir.path().join("cab.wav");
+    write_test_wav(&wav);
+    std::fs::write(dir.path().join("notes.txt"), b"not an IR").expect("non-wav fixture");
+
+    let mut app = test_app();
+    app.ir_dirs = vec![dir.path().to_path_buf()];
+    app.ir_files.clear();
+    app.selected_ir = 0;
+    app.ir_open = true;
+    app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+
+    assert!(app.ir_open);
+    assert_eq!(app.ir_files, vec![wav]);
+}
+
+// model_select.rs:54 (Delete clears the filter), 58 (F5 rescans models_dirs)
+// and 59-68 (`u` without Ctrl is a filter character, not the Ctrl-U clear).
+#[test]
+fn selector_delete_f5_and_plain_u() {
+    let (mut app, _audio, dir) = selector_app();
+    app.filter = "amp".to_string();
+    app.apply_filter();
+    assert_eq!(app.filtered.len(), 1);
+
+    app.handle_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE));
+    assert_eq!(app.filter, "");
+    assert_eq!(app.filtered.len(), 3);
+
+    std::fs::write(dir.path().join("delta.nam"), b"model").expect("new model fixture");
+    app.handle_key(KeyEvent::new(KeyCode::F(5), KeyModifiers::NONE));
+    assert_eq!(app.models.len(), 4);
+    assert!(app.models.iter().any(|entry| entry.name == "delta"));
+    assert_eq!(app.status, "4 models found.");
+
+    app.filter.clear();
+    app.apply_filter();
+    app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE));
+    assert_eq!(app.filter, "u", "plain 'u' must be appended to the filter");
+    assert_eq!(app.filtered.len(), 0);
+}
+
+// header.rs:181: the compact In/Out line is Yellow when EITHER channel clips
+// (`input_peak >= 1.0 || output_peak >= 1.0`).  Only the style changes, so the
+// assertion reads cell colours: at 80x24 the compact header draws the line, at
+// 120x40 it is not drawn at all (show_levels = compact, mod.rs:527).
+#[test]
+fn header_clip_line_is_yellow_when_one_channel_clips() {
+    for &(input, output, input_clips, output_clips, clipped) in &[
+        (1.0_f32, 0.37_f32, 3_u32, 0_u32, true),
+        (0.37, 1.0, 0, 5, true),
+        (0.37, 0.37, 0, 0, false),
+    ] {
+        let mut app = snapshot_app();
+        app.engine
+            .telemetry
+            .set_levels(input, input_clips, output, output_clips);
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        terminal.draw(|frame| app.draw(frame)).expect("draw");
+        let buffer = terminal.backend().buffer();
+        let width = buffer.area.width as usize;
+        let row = buffer
+            .content()
+            .chunks(width)
+            .position(|cells| {
+                let text: String = cells.iter().map(|cell| cell.symbol()).collect();
+                text.contains("In ") && text.contains("Out ")
+            })
+            .expect("In/Out level line");
+        let yellow = (0..buffer.area.width)
+            .any(|x| buffer[(x, row as u16)].style().fg == Some(Color::Yellow));
+        assert_eq!(
+            yellow, clipped,
+            "row {row}: input={input} output={output} clip in/out={input_clips}/{output_clips}"
+        );
+    }
+}
+
+// presets.rs:62-103: load_preset must take period, buffer, input_channel and
+// rt_priority from the Config built by Settings::apply_to_config
+// (settings.rs:207-216), so the UI shows what the engine will apply.
+#[test]
+fn a4_load_preset_bounds_values_too_high() {
+    let preset_dir = TempDir::new("a4-preset");
+    Settings {
+        period: 4096,
+        buffer: 1,
+        input_channel: 99,
+        rt_priority: 150,
+        model: None,
+        ir: None,
+        ..Settings::default()
+    }
+    .save_preset(Some(preset_dir.path()), "high")
+    .expect("save preset");
+
+    let (mut app, _audio, _ir_dir) = app_with_presets(preset_dir.path());
+    app.load_preset(0);
+
+    assert_eq!(app.period, 1024);
+    assert_eq!(app.buffer, 2048);
+    assert_eq!(app.periods, 2);
+    assert_eq!(app.input_channel, 31);
+    assert_eq!(app.rt_priority, 99);
+}
+
+#[test]
+fn a5_load_preset_bounds_values_too_low() {
+    let preset_dir = TempDir::new("a5-preset");
+    Settings {
+        period: 4,
+        buffer: 1000,
+        input_channel: 5,
+        rt_priority: 0,
+        model: None,
+        ir: None,
+        ..Settings::default()
+    }
+    .save_preset(Some(preset_dir.path()), "low")
+    .expect("save preset");
+
+    let (mut app, _audio, _ir_dir) = app_with_presets(preset_dir.path());
+    app.load_preset(0);
+
+    assert_eq!(app.period, 8);
+    assert_eq!(app.buffer, 64);
+    assert_eq!(app.periods, 8);
+    assert_eq!(app.input_channel, 5);
+    assert_eq!(app.rt_priority, 1);
+}
+
+#[test]
+fn a6_load_preset_keeps_the_device_when_the_preset_one_is_invalid() {
+    let preset_dir = TempDir::new("a6-preset");
+    Settings {
+        device: "default".to_string(),
+        model: None,
+        ir: None,
+        ..Settings::default()
+    }
+    .save_preset(Some(preset_dir.path()), "bad")
+    .expect("save preset");
+    Settings {
+        device: "hw:2,0".to_string(),
+        model: None,
+        ir: None,
+        ..Settings::default()
+    }
+    .save_preset(Some(preset_dir.path()), "good")
+    .expect("save preset");
+
+    let (mut app, _audio, _ir_dir) = app_with_presets(preset_dir.path());
+    assert_eq!(app.presets, vec!["bad".to_string(), "good".to_string()]);
+    app.device = "hw:5,0".to_string();
+
+    app.load_preset(0);
+    assert_eq!(app.device, "hw:5,0");
+
+    app.load_preset(1);
+    assert_eq!(app.device, "hw:2,0");
 }

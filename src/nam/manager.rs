@@ -359,6 +359,19 @@ impl<'a> ModelManager<'a> {
             .any(|model| model.resampler.is_some())
     }
 
+    /// True when at least one model is rendered and every rendered model uses
+    /// the resampler, so oversampling cannot change the output.
+    pub fn all_resampled(&self) -> bool {
+        let mut any = false;
+        for model in self.slot.current.iter().chain(self.slot.fading.iter()) {
+            any = true;
+            if model.resampler.is_none() {
+                return false;
+            }
+        }
+        any
+    }
+
     pub fn request_user_load(&mut self, engine: &EngineShared, path: ModelPath) {
         if self.request(engine, path, engine.controls.quality(), LoadKind::User) {
             self.quality_disabled = false;
@@ -679,7 +692,6 @@ impl<'a> ModelManager<'a> {
         engine.telemetry.set_model_cost_ns(model.cost_ns_per_sample);
         engine.telemetry.set_model_state(ModelState::Active);
         engine.telemetry.model_message.clear();
-        engine.telemetry.loader_message.clear();
     }
 }
 
@@ -911,6 +923,31 @@ mod tests {
         assert!(retired_rx.is_empty());
         drop(manager);
         drop(retired_rx.pop().expect("current model retired"));
+    }
+
+    #[test]
+    fn installing_a_model_leaves_loader_message_alone() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (mut outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+        engine.telemetry.loader_message.write(b"note");
+        assert!(outcomes_tx
+            .push(LoadOutcome::Loaded(synthetic_model("/tmp/a.nam")))
+            .is_ok());
+        manager.poll(&engine, 128);
+        assert_eq!(engine.telemetry.loader_message.read(), "note");
     }
 
     #[test]

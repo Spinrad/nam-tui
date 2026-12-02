@@ -162,9 +162,12 @@ the output gain, then retires the previous adapter to the loader.
 
 The partition latency is added to the dry-path delay to keep the bypass
 aligned. Replacing an IR crossfades over 10 ms; removing it crossfades to the
-dry signal. The previous IR's convolution tail is then drained with
-`drain_tail`, with a 10 ms fade-in, until its budget is spent. No IR is loaded
-or freed on the audio thread.
+dry signal. A new IR, or an IR switched back on, first runs for its partition
+latency at zero weight, so its first output is never mixed in mid-ramp. IR
+changes wait until the current transition has finished. The previous IR is
+retired at the end of the crossfade and its tail is not replayed; an IR that is
+switched off is reset, so it never replays old audio when switched back on. No
+IR is loaded or freed on the audio thread.
 
 `RtStatusFlags` are shared with oversampling and the cabinet. Contract
 violations, non-finite input and sub-block errors are read once per block and
@@ -187,7 +190,7 @@ after the engine stops.
 `--bench` loads a model without ALSA and uses a deterministic signal that is
 continuous across blocks. It warms up, then measures blocks of 16 to 512
 frames in ns/sample, TSC ticks/sample and percentage of the block budget, over
-5 passes of at least 1 s of audio (median, minimum, p95). It also compares a
+5 passes of at least 1 s of audio (median, minimum, worst pass). It also compares a
 Container sub-model switch with a prewarmed reference, over 10 ms windows. A
 "note then silence" case covers the gate, the IR and the model state, with
 FTZ/DAZ disabled as a positive control. The dispatch profile (`specialized` or
@@ -219,8 +222,10 @@ Audio buffers, the dry delay line and the ALSA duplex are prepared per session.
 Each model owns its own 2× and 4× oversampling engines, allocated by the loader
 together with the model; the cabinet and the models survive session restarts.
 ALSA arming and the loader thread are set up before switching to `SCHED_FIFO`.
-The audio thread drops back to `SCHED_OTHER` at the start of each session and
-around `Duplex::recover_rt()`, so ALSA configuration never runs under FIFO.
+The audio thread drops back to `SCHED_OTHER` as soon as the session loop ends,
+before any error is formatted or logged and before ALSA is closed, at the start
+of each session and around `Duplex::recover_rt()`, so ALSA configuration never
+runs under FIFO.
 THP, PM QoS and affinity settings are opt-in and documented as process-wide or
 system-wide.
 
@@ -424,8 +429,10 @@ telemetry shows it.
 ## Telemetry
 
 - Processing time: conversions, gains and `process()`.
-- Cycle time: read, processing, wait and write.
 - 2048 × 10 µs histogram for p50, p95, p99 and p99.9, plus a separate maximum.
+  The histogram, the maximum and the stage timers restart with each audio
+  session (start or reconfiguration); event counters such as xruns, discarded
+  frames and allocations cover the whole run.
 - Average DSP load: processing time divided by the period budget.
 - ALSA capture and playback delays, and a software latency estimate in
   microseconds: `(capture delay + playback delay + block + oversampling +

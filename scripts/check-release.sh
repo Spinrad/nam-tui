@@ -17,7 +17,17 @@ codename=$(sed -n 's/.*CODENAME: &str = "\([^"]*\)".*/\1/p' src/version.rs | hea
 grep -q "$codename" CHANGELOG.md || fail "codename missing from CHANGELOG"
 
 tag="${1:-v$version}"
-git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null || fail "tag $tag not found"
+if ! git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
+    printf 'check-release: tag %s not found. This script checks a release before it is published, in the repository where its tag lives.\n' "$tag" >&2
+    release_tags=$(git tag --list 'v*' | sort -V)
+    if [ -n "$release_tags" ]; then
+        printf 'Release tags here:\n%s\n' "$release_tags" >&2
+    else
+        printf 'Release tags here: none\n' >&2
+    fi
+    printf 'To build the current tree, use scripts/build-snapshot.sh. To rebuild a published release, use scripts/build-release.sh <tag>.\n' >&2
+    exit 1
+fi
 git merge-base --is-ancestor "$(git rev-parse "$tag")" HEAD || fail "tag is not an ancestor of HEAD"
 
 cargo fmt --check
@@ -71,7 +81,7 @@ if [ "$version" = "0.2.0" ]; then
 else
     [ "$out" = "nam-tui $version \"$codename\"" ] || fail "--version mismatch: $out"
 fi
-# Identity strings that must not leak into the binary. They are read from the
+# Identity strings that must not leak into the release. They are read from the
 # build machine, so no user or host name is written in this script.
 patterns=()
 for value in "$HOME" "$root" "$(id -un)" "$(uname -n)" ".cargo-home" ".rustup-home"; do
@@ -79,8 +89,15 @@ for value in "$HOME" "$root" "$(id -un)" "$(uname -n)" ".cargo-home" ".rustup-ho
         patterns+=(-e "$value")
     fi
 done
-if strings "$bin" | grep -Fq "${patterns[@]}"; then
-    fail "binary contains a forbidden path or identity"
+if [ -f "$archive" ]; then
+    if grep -aqF "${patterns[@]}" "$bin"; then
+        fail "binary contains a forbidden path or identity"
+    fi
+    if grep -raqF "${patterns[@]}" "$rootdir"; then
+        fail "archive file contains a forbidden path or identity"
+    fi
+else
+    printf 'check-release: identity check skipped: no release archive in dist/\n'
 fi
 
 printf 'check-release: OK (%s)\n' "$version"

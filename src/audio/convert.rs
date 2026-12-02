@@ -17,7 +17,7 @@ pub fn capture_to_mono(
     format: SampleFormat,
     channel: u32,
     output: &mut [f32],
-) -> Result<(), ConvertError> {
+) -> Result<usize, ConvertError> {
     if channel >= channels {
         return Err(ConvertError::InvalidChannel);
     }
@@ -30,12 +30,19 @@ pub fn capture_to_mono(
         return Err(ConvertError::BufferTooSmall);
     }
 
+    let mut replaced = 0;
     for (frame, output_sample) in output.iter_mut().take(frames as usize).enumerate() {
         let offset = frame * frame_bytes + channel as usize * sample_bytes;
         let value = match format {
             SampleFormat::FloatLe => {
                 let bytes = &raw[offset..offset + 4];
-                f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+                let value = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                if value.is_finite() {
+                    value
+                } else {
+                    replaced += 1;
+                    0.0
+                }
             }
             SampleFormat::S32Le => {
                 let bytes = &raw[offset..offset + 4];
@@ -50,7 +57,7 @@ pub fn capture_to_mono(
         };
         *output_sample = value;
     }
-    Ok(())
+    Ok(replaced)
 }
 
 pub fn mono_to_playback(
@@ -154,6 +161,38 @@ mod tests {
     }
 
     #[test]
+    fn capture_replaces_non_finite_samples_with_silence() {
+        let samples = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5];
+        let mut raw = Vec::new();
+        for sample in samples {
+            raw.extend_from_slice(&sample.to_le_bytes());
+        }
+        let mut output = [1.0f32; 4];
+        let replaced =
+            capture_to_mono(&raw, 4, 1, SampleFormat::FloatLe, 0, &mut output).expect("capture");
+        assert_eq!(output, [0.0, 0.0, 0.0, 0.5]);
+        assert_eq!(replaced, 3);
+
+        // Only the selected channel is inspected: a non-finite value in the
+        // channel that is not read is neither replaced nor counted.
+        let mut raw = Vec::new();
+        for (left, right) in [
+            (f32::NAN, 0.5f32),
+            (f32::NAN, 0.25),
+            (f32::NAN, -0.5),
+            (f32::NAN, 1.0),
+        ] {
+            raw.extend_from_slice(&left.to_le_bytes());
+            raw.extend_from_slice(&right.to_le_bytes());
+        }
+        let mut output = [1.0f32; 4];
+        let replaced =
+            capture_to_mono(&raw, 4, 2, SampleFormat::FloatLe, 1, &mut output).expect("capture");
+        assert_eq!(output, [0.5, 0.25, -0.5, 1.0]);
+        assert_eq!(replaced, 0);
+    }
+
+    #[test]
     fn rejects_invalid_channel_and_small_buffers() {
         let mut output = [0.0f32; 1];
         assert_eq!(
@@ -164,5 +203,149 @@ mod tests {
             mono_to_playback(&[0.0], &mut [0u8; 2], 1, 2, SampleFormat::FloatLe),
             Err(ConvertError::BufferTooSmall)
         );
+    }
+
+    #[test]
+    fn capture_reads_each_frame_of_the_requested_channel() {
+        let mut output = [0.0f32; 3];
+
+        let float_frames = [(0.1f32, -0.1f32), (0.2, -0.2), (0.3, -0.3)];
+        let mut raw = Vec::new();
+        for (left, right) in float_frames {
+            raw.extend_from_slice(&left.to_le_bytes());
+            raw.extend_from_slice(&right.to_le_bytes());
+        }
+        capture_to_mono(&raw, 3, 2, SampleFormat::FloatLe, 1, &mut output).expect("float ch1");
+        assert_eq!(output, [-0.1, -0.2, -0.3]);
+        capture_to_mono(&raw, 3, 2, SampleFormat::FloatLe, 0, &mut output).expect("float ch0");
+        assert_eq!(output, [0.1, 0.2, 0.3]);
+
+        let s32_frames = [(0i32, 1i32 << 30), (0, -(1i32 << 30)), (0, 1i32 << 29)];
+        let mut raw = Vec::new();
+        for (left, right) in s32_frames {
+            raw.extend_from_slice(&left.to_le_bytes());
+            raw.extend_from_slice(&right.to_le_bytes());
+        }
+        capture_to_mono(&raw, 3, 2, SampleFormat::S32Le, 1, &mut output).expect("s32 ch1");
+        assert_eq!(output, [0.5, -0.5, 0.25]);
+        capture_to_mono(&raw, 3, 2, SampleFormat::S32Le, 0, &mut output).expect("s32 ch0");
+        assert_eq!(output, [0.0, 0.0, 0.0]);
+
+        let s16_frames = [(0i16, 16_384i16), (0, -16_384), (0, 8_192)];
+        let mut raw = Vec::new();
+        for (left, right) in s16_frames {
+            raw.extend_from_slice(&left.to_le_bytes());
+            raw.extend_from_slice(&right.to_le_bytes());
+        }
+        capture_to_mono(&raw, 3, 2, SampleFormat::S16Le, 1, &mut output).expect("s16 ch1");
+        assert_eq!(output, [0.5, -0.5, 0.25]);
+        capture_to_mono(&raw, 3, 2, SampleFormat::S16Le, 0, &mut output).expect("s16 ch0");
+        assert_eq!(output, [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn capture_rejects_a_raw_buffer_one_byte_short() {
+        for format in [
+            SampleFormat::FloatLe,
+            SampleFormat::S32Le,
+            SampleFormat::S16Le,
+        ] {
+            let width = format.bytes_per_sample();
+            let short = vec![0u8; 3 * 2 * width - 1];
+            let exact = vec![0u8; 3 * 2 * width];
+            let mut output = [0.0f32; 3];
+            assert_eq!(
+                capture_to_mono(&short, 3, 2, format, 0, &mut output),
+                Err(ConvertError::BufferTooSmall),
+                "{format:?}"
+            );
+            assert_eq!(
+                capture_to_mono(&exact, 3, 2, format, 1, &mut output),
+                Ok(0),
+                "{format:?}"
+            );
+            let four_frames = vec![0u8; 4 * 2 * width];
+            let mut too_small = [0.0f32; 3];
+            assert_eq!(
+                capture_to_mono(&four_frames, 4, 2, format, 0, &mut too_small),
+                Err(ConvertError::BufferTooSmall),
+                "{format:?}, frames=4 with a 3-sample output"
+            );
+        }
+    }
+
+    #[test]
+    fn playback_scales_each_frame_to_every_channel() {
+        let input = [0.5f32, -0.25, 0.0];
+
+        let mut raw = vec![0u8; 3 * 2 * 2];
+        mono_to_playback(&input, &mut raw, 3, 2, SampleFormat::S16Le).expect("s16");
+        let expected = [16_383i16, -8_191, 0];
+        for (frame, value) in expected.iter().enumerate() {
+            for channel in 0..2 {
+                let offset = frame * 4 + channel * 2;
+                let actual = i16::from_le_bytes([raw[offset], raw[offset + 1]]);
+                assert_eq!(actual, *value, "s16 frame {frame} channel {channel}");
+            }
+        }
+
+        let mut raw = vec![0u8; 3 * 2 * 4];
+        mono_to_playback(&input, &mut raw, 3, 2, SampleFormat::S32Le).expect("s32");
+        let expected = [1_073_741_824i32, -536_870_912, 0];
+        for (frame, value) in expected.iter().enumerate() {
+            for channel in 0..2 {
+                let offset = frame * 8 + channel * 4;
+                let actual = i32::from_le_bytes([
+                    raw[offset],
+                    raw[offset + 1],
+                    raw[offset + 2],
+                    raw[offset + 3],
+                ]);
+                assert_eq!(actual, *value, "s32 frame {frame} channel {channel}");
+            }
+        }
+
+        let mut raw = vec![0u8; 3 * 2 * 4];
+        mono_to_playback(&input, &mut raw, 3, 2, SampleFormat::FloatLe).expect("float");
+        for (frame, value) in input.iter().enumerate() {
+            for channel in 0..2 {
+                let offset = frame * 8 + channel * 4;
+                let actual = f32::from_le_bytes([
+                    raw[offset],
+                    raw[offset + 1],
+                    raw[offset + 2],
+                    raw[offset + 3],
+                ]);
+                assert_eq!(
+                    actual.to_le_bytes(),
+                    value.to_le_bytes(),
+                    "float frame {frame} channel {channel}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn playback_rejects_a_raw_buffer_one_byte_short() {
+        let input = [0.5f32, -0.25, 0.0];
+        for format in [
+            SampleFormat::FloatLe,
+            SampleFormat::S32Le,
+            SampleFormat::S16Le,
+        ] {
+            let width = format.bytes_per_sample();
+            let mut exact = vec![0u8; 3 * 2 * width];
+            let mut short = vec![0u8; 3 * 2 * width - 1];
+            assert_eq!(
+                mono_to_playback(&input, &mut short, 3, 2, format),
+                Err(ConvertError::BufferTooSmall),
+                "{format:?}"
+            );
+            assert_eq!(
+                mono_to_playback(&input, &mut exact, 3, 2, format),
+                Ok(()),
+                "{format:?}"
+            );
+        }
     }
 }

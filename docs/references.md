@@ -98,6 +98,19 @@ and a failure is reported. CPU latency PM QoS, CPU affinity and transparent huge
 pages are only changed with `--rt-hardening`. IRQ priorities, the CPU governor
 and kernel parameters are never changed by nam-tui.
 
+- [A Preliminary Assessment of the Real-Time Capabilities of Real-Time Linux on Raspberry Pi 5](https://antonio.paolillo.be/publications/workshops/ecrtsOspert2024_dewit_rtlinux_paper.pdf)
+  (Dewit, Paolillo, Goossens, OSPERT 2024) and its
+  [reproducible setup](https://github.com/apaolillo/rtlinux)
+
+On a Raspberry Pi 5 under full load for one hour (stress-ng and iperf3,
+cyclictest at a 100 µs interval and priority 99), the worst scheduling latency
+was 36.8 ms with the stock 6.6 kernel and 124 µs with PREEMPT_RT, neither of
+them tuned. 36.8 ms would underrun any buffer shorter than about 1,770 frames
+at 48 kHz; 124 µs is about a tenth of a 64-frame period. For an embedded
+target, PREEMPT_RT is a requirement. On any machine, a cyclictest run at
+nam-tui's own priority, idle and under load, gives the scheduling floor that
+nam-tui's worst block times are compared against.
+
 ## Terminal interface
 
 - [Ratatui 0.29](https://docs.rs/ratatui/0.29.0/ratatui/)

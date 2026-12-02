@@ -20,6 +20,7 @@ use crate::models;
 
 const BLOCKS: [usize; 6] = [16, 32, 64, 128, 256, 512];
 const PASSES: usize = 5;
+const SCHEMA_VERSION: u32 = 3;
 const WARMUP_BLOCKS: usize = 8;
 const MIN_AUDIO_SECONDS: f64 = 1.0;
 const CONTAINER_TARGET: f32 = 0.25;
@@ -54,7 +55,7 @@ struct Case {
     audio_seconds: f64,
     ns_per_sample_median: f64,
     ns_per_sample_min: f64,
-    ns_per_sample_p95: f64,
+    ns_per_sample_worst_pass: f64,
     tsc_ticks_per_sample_median: f64,
     budget_percent_median: f64,
     ns_per_block_median: f64,
@@ -137,7 +138,7 @@ pub fn run(config: &Config) -> Result<()> {
     };
     let (cpu_governor, cpu_cur_freq_khz) = cpu_state(config.bench_cpu.unwrap_or(0));
     let report = Report {
-        schema_version: 2,
+        schema_version: SCHEMA_VERSION,
         host_arch: std::env::consts::ARCH,
         pointer_bits: usize::BITS,
         model: model_label,
@@ -259,7 +260,7 @@ fn measure_process(model: &mut StaticModel, rate: u32, block: usize) -> Result<C
         audio_seconds,
         ns_per_sample_median: median(&mut ns_samples),
         ns_per_sample_min: ns_samples.iter().copied().fold(f64::INFINITY, f64::min),
-        ns_per_sample_p95: percentile(&mut ns_samples, 0.95),
+        ns_per_sample_worst_pass: ns_samples.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         tsc_ticks_per_sample_median: median(&mut ticks_samples),
         budget_percent_median: median(&mut budget_samples),
         ns_per_block_median: median(&mut block_ns_samples),
@@ -577,6 +578,7 @@ fn median(values: &mut [f64]) -> f64 {
     }
 }
 
+#[cfg(test)]
 fn percentile(values: &mut [f64], fraction: f64) -> f64 {
     values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     if values.is_empty() {
@@ -686,5 +688,39 @@ mod tests {
     #[test]
     fn max_error_uses_reference_rms() {
         assert!(rms(&[0.5, -0.5]) > 0.49);
+    }
+
+    #[test]
+    fn bench_median_takes_the_upper_middle_value() {
+        assert_eq!(median(&mut [1.0, 2.0, 3.0, 4.0]), 3.0);
+        let mut empty: [f64; 0] = [];
+        assert_eq!(median(&mut empty), 0.0);
+    }
+
+    #[test]
+    fn bench_percentile_rounds_to_the_nearest_index() {
+        assert_eq!(percentile(&mut [1.0, 2.0, 3.0, 4.0, 100.0], 0.95), 100.0);
+        assert_eq!(percentile(&mut [1.0, 2.0, 3.0, 4.0, 100.0], 0.5), 3.0);
+        let mut empty: [f64; 0] = [];
+        assert_eq!(percentile(&mut empty, 0.95), 0.0);
+    }
+
+    #[test]
+    fn bench_worst_pass_is_the_maximum() {
+        let case = Case {
+            block: 128,
+            passes: PASSES,
+            audio_seconds: 1.0,
+            ns_per_sample_median: 2.0,
+            ns_per_sample_min: 1.0,
+            ns_per_sample_worst_pass: 3.0,
+            tsc_ticks_per_sample_median: 1.0,
+            budget_percent_median: 50.0,
+            ns_per_block_median: 256.0,
+        };
+        let json = serde_json::to_value(case).expect("json");
+        assert_eq!(json["ns_per_sample_worst_pass"], 3.0);
+        assert!(json.get("ns_per_sample_p95").is_none());
+        assert_eq!(SCHEMA_VERSION, 3);
     }
 }

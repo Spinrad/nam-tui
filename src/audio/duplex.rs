@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::alsa::pcm::{Pcm, PcmError, Request, Stream, StreamConfig};
 use crate::audio::buffers::Buffers;
-use crate::audio::MAX_BLOCK;
+use crate::audio::{LoopError, MAX_BLOCK};
 use crate::error::{AppError, Result};
 use crate::shared::EngineShared;
 use crate::telemetry::EngineState;
@@ -287,9 +287,9 @@ pub fn handle_stream_error(
     no_rt: bool,
     rt_priority: i32,
     rt_status: &RtStatusFlags,
-) -> Result<bool> {
+) -> std::result::Result<bool, LoopError> {
     if error.is_disconnected() {
-        return Err(AppError::Audio("audio device disconnected".to_string()));
+        return Err(LoopError::Disconnected);
     }
     if error.is_xrun() {
         if capture {
@@ -306,7 +306,7 @@ pub fn handle_stream_error(
         engine.telemetry.set_engine_state(EngineState::Recovering);
         duplex
             .recover_rt(buffers.silence.as_slice(), no_rt, rt_priority, rt_status)
-            .map_err(AppError::from)?;
+            .map_err(LoopError::Pcm)?;
         engine.telemetry.set_engine_state(EngineState::Running);
         return Ok(true);
     }
@@ -316,7 +316,7 @@ pub fn handle_stream_error(
         engine.telemetry.set_engine_state(EngineState::Recovering);
         duplex
             .recover_rt(buffers.silence.as_slice(), no_rt, rt_priority, rt_status)
-            .map_err(AppError::from)?;
+            .map_err(LoopError::Pcm)?;
         engine.telemetry.set_engine_state(EngineState::Running);
         return Ok(true);
     }

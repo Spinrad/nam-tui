@@ -926,3 +926,577 @@ mod block_processor_tests {
         assert!(output.iter().all(|sample| sample.is_finite()));
     }
 }
+
+#[cfg(test)]
+mod transitions_tests {
+    use super::*;
+    use crate::alloc_audit;
+    use crate::alsa::pcm::SampleFormat;
+    use crate::ipc::{ModelPath, Producer, SpscQueue};
+    use crate::nam::{LoadOutcome, LoadRequest};
+    use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
+    use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
+    use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
+    use neural_amp_modeler_rs::dsp::resampler::NamResampler;
+    use neural_amp_modeler_rs::prelude::*;
+
+    const RATE: u32 = 48_000;
+    const BLOCK: u32 = 128;
+
+    fn identity() -> Box<LoadedNam> {
+        let system = SystemSnapshot::capture();
+        let json = br#"{"version":"0.7.0","architecture":"Linear",
+            "config":{"receptive_field":1,"bias":false},"weights":[1.0],
+            "sample_rate":48000}"#;
+        let mut pair =
+            load_and_build_model_from_bytes(json, &system, false, LoadOptions::default())
+                .expect("synthetic model");
+        let mut model = pair.model_l.take().expect("mono");
+        model.set_max_buffer_size(4096).expect("max");
+        model.reset(RATE, 4096).expect("reset");
+        Box::new(LoadedNam {
+            model,
+            sample_rate: RATE,
+            resampler: None,
+            os_x2: Box::new(OversampleEngine::new(OversampleFactor::X2, 1024).expect("x2")),
+            os_x4: Box::new(OversampleEngine::new(OversampleFactor::X4, 1024).expect("x4")),
+            os_factor: 0,
+            resample_carry: Vec::new(),
+            resample_carry_len: 0,
+            path: ModelPath::from_path(std::path::Path::new("/tmp/audit.nam")).expect("path"),
+            quality: 1.0,
+            input_mult_adj: 1.0,
+            output_mult_adj: 1.0,
+            architecture: "Linear".to_string(),
+            topology: "audit".to_string(),
+            dispatch_profile: "specialized",
+            supports_quality: false,
+            cost_ns_per_sample: 0.0,
+            details: String::new(),
+        })
+    }
+
+    fn cabinet() -> Box<CabSimAdapter> {
+        let mut ir = vec![0.0f32; 128];
+        ir[0] = 1.0;
+        let conv = ConvEngine::new(&ir, 64).expect("conv");
+        Box::new(CabSimAdapter::new(Box::new(conv)).expect("adapter"))
+    }
+
+    /// Same order as `run_loop`: cab poll and latency, then `process`.
+    /// Returns the left playback channel.
+    fn run<C, I>(blocks: usize, controls: C, input: I) -> Vec<f32>
+    where
+        C: Fn(usize, &EngineShared, &mut Producer<CabCommand, 2>),
+        I: Fn(usize, &mut [f32]),
+    {
+        run_with_model(identity(), blocks, controls, input)
+    }
+
+    /// Same as [`run`] with an explicit model.
+    fn run_with_model<C, I>(model: Box<LoadedNam>, blocks: usize, controls: C, input: I) -> Vec<f32>
+    where
+        C: Fn(usize, &EngineShared, &mut Producer<CabCommand, 2>),
+        I: Fn(usize, &mut [f32]),
+    {
+        run_with_model_inner(model, blocks, controls, input, false, |_, _, _| {})
+    }
+
+    /// Same as [`run_with_model`], calling `observe` after each block.
+    fn run_with_model_observed<C, I, O>(
+        model: Box<LoadedNam>,
+        blocks: usize,
+        controls: C,
+        input: I,
+        observe: O,
+    ) -> Vec<f32>
+    where
+        C: Fn(usize, &EngineShared, &mut Producer<CabCommand, 2>),
+        I: Fn(usize, &mut [f32]),
+        O: FnMut(usize, &EngineShared, &[f32]),
+    {
+        run_with_model_inner(model, blocks, controls, input, false, observe)
+    }
+
+    /// Runs the identity model with the audio allocation detector armed.
+    fn run_without_allocating<C, I>(blocks: usize, controls: C, input: I) -> Vec<f32>
+    where
+        C: Fn(usize, &EngineShared, &mut Producer<CabCommand, 2>),
+        I: Fn(usize, &mut [f32]),
+    {
+        run_with_model_inner(identity(), blocks, controls, input, true, |_, _, _| {})
+    }
+
+    fn run_with_model_inner<C, I, O>(
+        model: Box<LoadedNam>,
+        blocks: usize,
+        controls: C,
+        input: I,
+        audit: bool,
+        mut observe: O,
+    ) -> Vec<f32>
+    where
+        C: Fn(usize, &EngineShared, &mut Producer<CabCommand, 2>),
+        I: Fn(usize, &mut [f32]),
+        O: FnMut(usize, &EngineShared, &[f32]),
+    {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let rt_status = RtStatusFlags::new();
+        let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (mut outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let (mut cab_tx, mut cab_rx) = SpscQueue::<CabCommand, 2>::new().split();
+        let (mut cab_retired_tx, _cab_retired_rx) =
+            SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
+        let mut models = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+        let mut cab = CabSlot::new(&mut cab_retired_tx);
+        assert!(outcomes_tx.push(LoadOutcome::Loaded(model)).is_ok());
+        models.poll(&engine, BLOCK as usize);
+        controls(0, &engine, &mut cab_tx);
+        let mut processor = BlockProcessor::new(&engine, RATE);
+        let mut buffers = Buffers::new();
+        let mut dry_delay = DelayLine::with_capacity(4096, 0);
+        let playback = StreamConfig {
+            rate: RATE,
+            channels: 2,
+            format: SampleFormat::FloatLe,
+            period: BLOCK,
+            buffer: BLOCK * 2,
+            periods: 2,
+        };
+        let needed = BLOCK as usize * 8;
+        let mut left = Vec::with_capacity(blocks * BLOCK as usize);
+        if audit {
+            alloc_audit::enter_audio();
+        }
+        for index in 0..blocks {
+            controls(index, &engine, &mut cab_tx);
+            cab.poll(&mut cab_rx);
+            let cab_enabled = engine.controls.cab_enabled();
+            let cab_latency = cab.latency(cab_enabled);
+            input(index, &mut buffers.input[..BLOCK as usize]);
+            processor.process(
+                &engine,
+                BLOCK,
+                playback,
+                cab_enabled,
+                cab_latency,
+                &mut buffers,
+                &mut models,
+                &mut cab,
+                &mut dry_delay,
+                &rt_status,
+                None,
+            );
+            let start = left.len();
+            for chunk in buffers.playback_raw[..needed].as_chunks::<8>().0 {
+                left.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+            }
+            observe(index, &engine, &left[start..]);
+        }
+        if audit {
+            alloc_audit::leave_audio();
+        }
+        left
+    }
+
+    fn sine(index: usize, buffer: &mut [f32]) {
+        for (offset, sample) in buffer.iter_mut().enumerate() {
+            let n = (index * BLOCK as usize + offset) as f32;
+            *sample = 0.5 * (2.0 * std::f32::consts::PI * 200.0 * n / RATE as f32).sin();
+        }
+    }
+
+    /// AUDIT-5: in bypass, silence in must give silence out, even after the
+    /// cabinet latency (dry delay) goes 64 -> 0 -> 64.
+    #[test]
+    fn bypass_dry_delay_does_not_replay_stale_audio() {
+        let out = run(
+            60,
+            |index, engine, cab_tx| {
+                engine.controls.set_bypass(true);
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    let _ = cab_tx.push(CabCommand::Set(cabinet()));
+                }
+                engine.controls.set_cab_enabled(!(10..50).contains(&index));
+            },
+            |index, buffer| {
+                if index < 10 {
+                    sine(index, buffer);
+                } else {
+                    buffer.fill(0.0);
+                }
+            },
+        );
+        let block = BLOCK as usize;
+        let peak = out[50 * block..]
+            .iter()
+            .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        assert!(
+            peak < 1.0e-6,
+            "bypassed silence replays {peak:.3} of audio from 40 blocks earlier"
+        );
+    }
+
+    fn resampled_model() -> Box<LoadedNam> {
+        let system = SystemSnapshot::capture();
+        let json = br#"{"version":"0.7.0","architecture":"Linear",
+            "config":{"receptive_field":1,"bias":false},"weights":[1.0],
+            "sample_rate":44100}"#;
+        let mut pair =
+            load_and_build_model_from_bytes(json, &system, false, LoadOptions::default())
+                .expect("synthetic 44.1 kHz model");
+        let mut model = pair.model_l.take().expect("mono model");
+        let max_block = crate::audio::MAX_MODEL_BLOCK as usize;
+        model.set_max_buffer_size(max_block).expect("max buffer");
+        model.reset(44_100, max_block).expect("reset");
+        let dispatch_profile = crate::nam::model::dispatch_profile(&model);
+        Box::new(LoadedNam {
+            model,
+            sample_rate: 44_100,
+            resampler: Some(NamResampler::new_simple(RATE, 44_100).expect("resampler")),
+            os_x2: Box::new(OversampleEngine::new(OversampleFactor::X2, max_block).expect("x2")),
+            os_x4: Box::new(OversampleEngine::new(OversampleFactor::X4, max_block).expect("x4")),
+            os_factor: 0,
+            resample_carry: vec![0.0; max_block + 512],
+            resample_carry_len: 0,
+            path: ModelPath::from_path(std::path::Path::new("/tmp/resampled-44100.nam"))
+                .expect("path"),
+            quality: 1.0,
+            input_mult_adj: pair.input_mult_adj,
+            output_mult_adj: pair.output_mult_adj,
+            architecture: pair.architecture,
+            topology: "resampled".to_string(),
+            dispatch_profile,
+            supports_quality: false,
+            cost_ns_per_sample: 0.0,
+            details: String::new(),
+        })
+    }
+
+    /// D3/D6: a resampled model ignores oversampling, so changing the factor
+    /// with bypass active (the dry path is the output) must not alter a bit.
+    #[test]
+    fn oversampling_change_is_silent_for_a_resampled_model() {
+        fn controls(changed: bool) -> impl Fn(usize, &EngineShared, &mut Producer<CabCommand, 2>) {
+            move |index, engine, _| {
+                engine.controls.set_bypass(true);
+                engine
+                    .controls
+                    .set_oversample(u8::from(changed && index >= 5));
+            }
+        }
+        let reference = run_with_model(resampled_model(), 20, controls(false), sine);
+        let changed = run_with_model(resampled_model(), 20, controls(true), sine);
+        assert_eq!(reference.len(), changed.len());
+        for (index, (left, right)) in reference.iter().zip(&changed).enumerate() {
+            assert_eq!(
+                left.to_bits(),
+                right.to_bits(),
+                "resampled oversampling change altered sample {index}: {left:?} != {right:?}"
+            );
+        }
+    }
+
+    fn max_step(samples: &[f32]) -> f32 {
+        samples
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).abs())
+            .fold(0.0, f32::max)
+    }
+
+    /// AUDIT-4: switching oversampling while playing a 200 Hz sine must not
+    /// produce a step larger than the sine's own largest step.
+    #[test]
+    fn audit_oversampling_switch_is_click_free() {
+        let out = run(
+            40,
+            |index, engine, _| engine.controls.set_oversample(u8::from(index >= 20)),
+            sine,
+        );
+        let block = BLOCK as usize;
+        // Steady 2x region, after the filter has settled.
+        let steady = max_step(&out[24 * block..40 * block]);
+        let seam = max_step(&out[19 * block..23 * block]);
+        assert!(
+            seam <= steady * 1.5,
+            "oversampling switch: step {seam:.4} vs steady {steady:.4}"
+        );
+    }
+
+    /// D1: the three factor changes must stay below 1.5x the steady step.
+    #[test]
+    fn oversampling_switch_is_click_free() {
+        for (from, to) in [(0u8, 1u8), (1, 2), (2, 0)] {
+            let out = run(
+                48,
+                move |index, engine, _| {
+                    engine
+                        .controls
+                        .set_oversample(if index >= 20 { to } else { from });
+                },
+                sine,
+            );
+            let block = BLOCK as usize;
+            let steady = max_step(&out[36 * block..48 * block]);
+            let seam = max_step(&out[19 * block..36 * block]);
+            assert!(
+                steady <= 0.0135,
+                "{from}->{to}: steady step {steady:.6} exceeds 0.0135"
+            );
+            assert!(
+                seam <= 1.5 * steady,
+                "{from}->{to}: seam step {seam:.6} vs steady {steady:.6}"
+            );
+        }
+    }
+
+    /// D7: the applied factor changes at the switch (block b + 4), and the
+    /// transition is over after 12 blocks.
+    #[test]
+    fn oversampling_transition_lasts_twelve_blocks() {
+        let mut factors = Vec::new();
+        let out = run_with_model_observed(
+            identity(),
+            20,
+            |index, engine, _| engine.controls.set_oversample(u8::from(index >= 5)),
+            |_, buffer| buffer.fill(1.0),
+            |_, engine, _| factors.push(engine.telemetry.oversample_factor()),
+        );
+        assert!(
+            factors[..9].iter().all(|factor| *factor == 0),
+            "applied factor changed before block 9: {factors:?}"
+        );
+        assert_eq!(factors[9], 1, "applied factor at block 9: {factors:?}");
+        let block = BLOCK as usize;
+        let tail = &out[17 * block..20 * block];
+        let first = tail[0];
+        assert!(
+            tail.iter().all(|sample| (sample - first).abs() < 1.0e-6),
+            "transition still running after 12 blocks"
+        );
+    }
+
+    /// D1: the hold phase is exactly 512 frames at 48 kHz / 128.
+    #[test]
+    fn oversampling_transition_holds_exactly_512_zero_frames() {
+        let out = run(
+            20,
+            |index, engine, _| engine.controls.set_oversample(u8::from(index >= 5)),
+            |_, buffer| buffer.fill(1.0),
+        );
+        let block = BLOCK as usize;
+        let start = 9 * block;
+        let count = out[start..]
+            .iter()
+            .take_while(|sample| **sample == 0.0)
+            .count();
+        assert_eq!(count, 512, "hold lasted {count} frames");
+        assert!(
+            out[start + 512] != 0.0,
+            "fade-in did not resume after the hold"
+        );
+    }
+
+    /// Silence in must stay silence out through the whole transition.
+    #[test]
+    fn oversampling_transition_silence_stays_silent() {
+        let out = run(
+            20,
+            |index, engine, _| engine.controls.set_oversample(u8::from(index >= 5)),
+            |_, buffer| buffer.fill(0.0),
+        );
+        assert!(
+            out.iter().all(|sample| *sample == 0.0),
+            "transition injected a non-zero sample"
+        );
+    }
+
+    /// The transition adds no allocation on the audio path.
+    #[test]
+    fn oversampling_transition_does_not_allocate() {
+        let before_allocations = alloc_audit::allocations();
+        let before_deallocations = alloc_audit::deallocations();
+        let out = run_without_allocating(
+            20,
+            |index, engine, _| engine.controls.set_oversample(u8::from(index >= 5)),
+            sine,
+        );
+        assert_eq!(
+            alloc_audit::allocations(),
+            before_allocations,
+            "transition allocated {} time(s)",
+            alloc_audit::allocations() - before_allocations
+        );
+        assert_eq!(
+            alloc_audit::deallocations(),
+            before_deallocations,
+            "transition deallocated {} time(s)",
+            alloc_audit::deallocations() - before_deallocations
+        );
+        assert!(out.iter().all(|sample| sample.is_finite()));
+    }
+
+    /// D6: no deferral during a cabinet ramp; the final gain covers both.
+    #[test]
+    fn oversampling_switch_during_a_cab_ramp_has_no_click() {
+        let out = run(
+            20,
+            |index, engine, cab_tx| {
+                if index == 2 {
+                    engine.controls.set_cab_enabled(true);
+                    let _ = cab_tx.push(CabCommand::Set(cabinet()));
+                }
+                engine.controls.set_oversample(u8::from(index >= 3));
+            },
+            sine,
+        );
+        let step = max_step(&out);
+        assert!(
+            step <= 1.5 * 0.013089595,
+            "cab ramp + oversampling switch: step {step:.6}"
+        );
+    }
+
+    /// D3: the dry delay keeps its history when the oversampling factor
+    /// changes.  The transition mutes the switch for 12 blocks, so the impulse
+    /// must be read after the fade-in: the cabinet partition is 2048 (dry
+    /// delay 2048 + 12 = 2060), and an impulse 100 frames before the switch
+    /// emerges 2060 frames later, 425 frames after the fade-in ends, at full
+    /// level.  A dry-delay reset at the switch would erase the impulse.
+    #[test]
+    fn oversampling_switch_keeps_the_dry_history() {
+        let out = run(
+            40,
+            |index, engine, cab_tx| {
+                engine.controls.set_bypass(true);
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    let mut ir = vec![0.0f32; 128];
+                    ir[0] = 1.0;
+                    let conv = ConvEngine::new(&ir, 2048).expect("conv");
+                    let cab = CabSimAdapter::new(Box::new(conv)).expect("adapter");
+                    let _ = cab_tx.push(CabCommand::Set(Box::new(cab)));
+                }
+                engine.controls.set_oversample(u8::from(index >= 20));
+            },
+            |index, buffer| {
+                buffer.fill(0.0);
+                if index == 19 {
+                    buffer[28] = 1.0;
+                }
+            },
+        );
+        let impulse = 19 * BLOCK as usize + 28;
+        let expected = impulse + 2048 + 12;
+        assert!(
+            out[expected].abs() > 0.5,
+            "dry history lost at the switch: impulse {impulse}, output {} at {expected}",
+            out[expected]
+        );
+    }
+
+    /// `render_model` accepts a stage exactly at capacity instead of zeroing
+    /// the block.  Build that state directly: the model writes `model_len`
+    /// samples, so the carry is `capacity - model_len`.
+    #[test]
+    fn render_model_accepts_a_full_resample_stage() {
+        let mut model = resampled_model();
+        let block = 512usize;
+        let max_block = crate::audio::MAX_MODEL_BLOCK as usize;
+        let capacity = max_block + 512;
+        let input = vec![0.25f32; block];
+        let mut probe = NamResampler::new_simple(RATE, 44_100).expect("probe resampler");
+        let mut probe_l = vec![0.0f32; max_block];
+        let mut probe_r = vec![0.0f32; max_block];
+        let model_len = probe
+            .process_input_mono(&input, &mut probe_l, &mut probe_r)
+            .samples_written;
+        model.resample_carry_len = capacity - model_len;
+        model.resample_carry.fill(0.25);
+        assert_eq!(model.resample_carry_len + model_len, capacity);
+
+        let mut output = vec![0.0f32; block];
+        let mut resample_l = vec![0.0f32; max_block];
+        let mut resample_r = vec![0.0f32; max_block];
+        let mut resample_stage = vec![0.0f32; capacity];
+        let mut resample_host_r = vec![0.0f32; block];
+        let rt_status = RtStatusFlags::new();
+        render_model(
+            &mut model,
+            &input,
+            &mut output,
+            0,
+            &mut [],
+            &mut [],
+            &mut resample_l,
+            &mut resample_r,
+            &mut resample_stage,
+            &mut resample_host_r,
+            &rt_status,
+        );
+        assert!(
+            output.iter().any(|sample| sample.abs() > 1.0e-6),
+            "a full resample stage was zeroed"
+        );
+    }
+
+    #[test]
+    fn check_rt_status_reports_and_clears_the_non_finite_flag() {
+        let engine = EngineShared::new();
+        let rt_status = RtStatusFlags::new();
+        rt_status
+            .set_flag(neural_amp_modeler_rs::common::spsc::RT_STATUS_NON_FINITE_INPUT_DETECTED);
+        check_rt_status(&engine, &rt_status);
+        assert!(
+            !rt_status.check_flag(
+                neural_amp_modeler_rs::common::spsc::RT_STATUS_NON_FINITE_INPUT_DETECTED
+            ),
+            "the non-finite flag was not cleared"
+        );
+        let notice = engine.telemetry.notice.read();
+        assert!(
+            notice.contains("DSP contract violation detected and contained."),
+            "notice was {notice:?}"
+        );
+    }
+
+    #[test]
+    fn render_model_records_the_active_factor() {
+        let mut model = identity();
+        let input = vec![0.1f32; BLOCK as usize];
+        let mut output = vec![0.0f32; BLOCK as usize];
+        let mut os_input = vec![0.0f32; BLOCK as usize * 4];
+        let mut os_output = vec![0.0f32; BLOCK as usize * 4];
+        let rt_status = RtStatusFlags::new();
+        for factor in [1u8, 2, 0, 1] {
+            render_model(
+                &mut model,
+                &input,
+                &mut output,
+                factor,
+                &mut os_input,
+                &mut os_output,
+                &mut [],
+                &mut [],
+                &mut [],
+                &mut [],
+                &rt_status,
+            );
+            assert_eq!(
+                model.os_factor, factor,
+                "render_model did not record factor {factor}"
+            );
+        }
+    }
+}

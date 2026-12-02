@@ -521,6 +521,31 @@ impl Telemetry {
         max.fetch_max(ns, Ordering::Relaxed);
     }
 
+    /// Restarts the block-time statistics for a new audio session.  Event
+    /// counters (xruns, discarded frames, allocations, ...) cover the whole
+    /// run and are left untouched.
+    pub fn reset_session(&self) {
+        self.blocks.store(0, Ordering::Relaxed);
+        self.process_total_ns.store(0, Ordering::Relaxed);
+        self.last_process_ns.store(0, Ordering::Relaxed);
+        self.process_max_ns.store(0, Ordering::Relaxed);
+        for counter in [
+            &self.stage_input_ns,
+            &self.stage_inference_ns,
+            &self.stage_cab_ns,
+            &self.stage_output_ns,
+            &self.stage_input_max_ns,
+            &self.stage_inference_max_ns,
+            &self.stage_cab_max_ns,
+            &self.stage_output_max_ns,
+        ] {
+            counter.store(0, Ordering::Relaxed);
+        }
+        for bucket in &self.histogram {
+            bucket.store(0, Ordering::Relaxed);
+        }
+    }
+
     pub fn percentiles(&self) -> Percentiles {
         let mut counts = [0u32; HIST_BUCKETS];
         let mut total = 0u64;
@@ -1032,5 +1057,41 @@ mod tests {
         let load = meter.update(10, 5_000_000, 48, 48_000);
         assert_eq!(load, 50.0);
         assert_eq!(meter.load(), 50.0);
+    }
+
+    // A new audio session must not mix its block times with the previous one.
+    #[test]
+    fn telemetry_reset_session_restarts_the_distribution() {
+        let telemetry = Telemetry::new();
+        for _ in 0..1_000 {
+            telemetry.record_cycle(2_000_000);
+        }
+        telemetry.record_stage(
+            &telemetry.stage_input_ns,
+            &telemetry.stage_input_max_ns,
+            7_000,
+        );
+        telemetry.capture_xruns.store(3, Ordering::Relaxed);
+        telemetry.discarded_frames.store(80, Ordering::Relaxed);
+
+        telemetry.reset_session();
+
+        for _ in 0..10 {
+            telemetry.record_cycle(500_000);
+        }
+        let percentiles = telemetry.percentiles();
+        assert_eq!(percentiles.count, 10);
+        assert_eq!(percentiles.p50_us, 500.0);
+        assert_eq!(percentiles.p99_us, 500.0);
+        assert_eq!(percentiles.max_us, 500.0);
+        assert_eq!(telemetry.blocks.load(Ordering::Relaxed), 10);
+        assert_eq!(
+            telemetry.process_total_ns.load(Ordering::Relaxed),
+            5_000_000
+        );
+        assert_eq!(telemetry.stage_input_ns.load(Ordering::Relaxed), 0);
+        assert_eq!(telemetry.stage_input_max_ns.load(Ordering::Relaxed), 0);
+        assert_eq!(telemetry.capture_xruns.load(Ordering::Relaxed), 3);
+        assert_eq!(telemetry.discarded_frames.load(Ordering::Relaxed), 80);
     }
 }

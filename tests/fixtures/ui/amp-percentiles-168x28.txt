@@ -1,4 +1,4 @@
-┌────────────────────────────────────────────────────── nam-tui 0.3.0-dev "Finländaren"  •  NAM guitar processor ──────────────────────────────────────────────────────┐|
+┌───────────────────────────────────────────────────── nam-tui 0.3.0-dev.2 "Finländaren"  •  NAM guitar processor ─────────────────────────────────────────────────────┐|
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality 1.00                                                                                                 │|
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked                                                                        │|
 │ DSP 3.5%  p99 3.4%  max 90 µs  •  OS 4x  •  CAB on  •  lat 12.0 ms  •  xr 0/0                                                                                        │|

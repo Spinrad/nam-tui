@@ -2,7 +2,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::cli::Config;
 use crate::ipc::{AudioCommand, ModelPath};
-use crate::settings::Settings;
+use crate::settings::{valid_device, Settings};
 use crate::ui::App;
 
 impl App {
@@ -75,17 +75,19 @@ impl App {
             }
         };
         settings.apply_to_controls(&self.engine.controls);
-        self.period = settings.period;
-        self.buffer = settings.buffer;
-        self.periods = (self.buffer / self.period.max(1)).clamp(2, 8);
-        self.input_channel = settings.input_channel;
-        self.rt_priority = settings.rt_priority;
-        self.no_rt = settings.no_rt;
-        self.rt_hardening = settings.rt_hardening;
-        self.device = settings.device.clone();
-        self.audio_dirty = true;
         let mut config = Config::default();
         settings.apply_to_config(&mut config);
+        self.period = config.period;
+        self.buffer = config.buffer;
+        self.periods = (self.buffer / self.period.max(1)).clamp(2, 8);
+        self.input_channel = config.input_channel;
+        self.rt_priority = config.rt_priority;
+        self.no_rt = settings.no_rt;
+        self.rt_hardening = settings.rt_hardening;
+        if valid_device(&settings.device) {
+            self.device = settings.device.clone();
+        }
+        self.audio_dirty = true;
         if let Some(path) = config.model {
             if let Some(model) = ModelPath::from_path(&path) {
                 if self.commands.push(AudioCommand::LoadModel(model)).is_err() {

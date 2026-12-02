@@ -377,7 +377,10 @@ impl App {
             return;
         }
         if self.help_open {
-            if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?')) {
+            if matches!(
+                key.code,
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?') | KeyCode::Char('q')
+            ) {
                 self.help_open = false;
             }
             return;

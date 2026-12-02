@@ -30,6 +30,7 @@ use nam_tui::telemetry::EngineState;
 use nam_tui::ui;
 
 fn main() -> ExitCode {
+    rt::remember_original_affinity();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

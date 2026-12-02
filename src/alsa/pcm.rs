@@ -85,16 +85,11 @@ impl SampleFormat {
 pub struct PcmError {
     pub operation: &'static str,
     pub code: i32,
-    pub message: String,
 }
 
 impl PcmError {
     pub fn new(operation: &'static str, code: i32) -> Self {
-        Self {
-            operation,
-            code,
-            message: error_text(code),
-        }
+        Self { operation, code }
     }
 
     pub fn is_again(&self) -> bool {
@@ -119,7 +114,9 @@ impl fmt::Display for PcmError {
         write!(
             formatter,
             "{}: {} (code {})",
-            self.operation, self.message, self.code
+            self.operation,
+            error_text(self.code),
+            self.code
         )
     }
 }
@@ -128,7 +125,7 @@ impl std::error::Error for PcmError {}
 
 impl From<PcmError> for AppError {
     fn from(error: PcmError) -> Self {
-        AppError::alsa(error.operation, error.code, error.message)
+        AppError::alsa(error.operation, error.code, error_text(error.code))
     }
 }
 
@@ -797,6 +794,36 @@ mod tests {
         assert_eq!(SampleFormat::S16Le.bytes_per_sample(), 2);
         assert_eq!(SampleFormat::FloatLe.code(), FormatCode::FloatLe);
         assert_eq!(SampleFormat::S16Le.code(), FormatCode::S16Le);
+    }
+
+    /// AUDIT-3: building a `PcmError` on the audio thread (EPIPE, EAGAIN...)
+    /// must not allocate; the message is only produced when it is displayed.
+    #[test]
+    fn pcm_error_new_does_not_allocate() {
+        crate::alloc_audit::enter_audio();
+        let before = crate::alloc_audit::allocations();
+        let error = PcmError::new("reading PCM", -libc::EPIPE);
+        let after = crate::alloc_audit::allocations();
+        std::hint::black_box(&error);
+        crate::alloc_audit::leave_audio();
+        assert_eq!(
+            after,
+            before,
+            "PcmError::new allocated {} time(s)",
+            after - before
+        );
+    }
+
+    #[test]
+    fn pcm_error_display_keeps_its_format() {
+        assert_eq!(
+            format!("{}", PcmError::new("reading PCM", -libc::EPIPE)),
+            format!(
+                "reading PCM: {} (code {})",
+                error_text(-libc::EPIPE),
+                -libc::EPIPE
+            )
+        );
     }
 
     #[test]

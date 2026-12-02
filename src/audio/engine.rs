@@ -24,8 +24,8 @@ use crate::audio::convert;
 use crate::audio::dsp::{block_peak, BypassCrossfade, SmoothedValue};
 use crate::audio::duplex::{handle_stream_error, Duplex};
 use crate::audio::gate::{Gate, GateSettings};
-use crate::audio::MAX_MODEL_BLOCK;
-use crate::error::{AppError, Result};
+use crate::audio::{LoopError, MAX_MODEL_BLOCK};
+use crate::error::AppError;
 use crate::ipc::{AudioCommand, Consumer};
 use crate::nam::{spawn_loader, stop_loader, LoadedNam, ModelManager};
 use crate::rt;
@@ -178,6 +178,7 @@ fn run_inner(
     engine.telemetry.input_clips.store(0, Ordering::Relaxed);
     engine.telemetry.output_clips.store(0, Ordering::Relaxed);
     engine.telemetry.set_cab(false, 0);
+    engine.telemetry.reset_session();
 
     let mut duplex = Duplex::open(
         &config.device,
@@ -251,6 +252,7 @@ fn run_inner(
         config.rt_cpu,
         rt_status,
     );
+    let _normal_scheduling = rt::NormalSchedulingGuard::new();
     let _pm_qos = report.pm_qos.take();
     engine
         .telemetry
@@ -324,7 +326,9 @@ fn run_inner(
         cab_requests,
         rt_status,
     );
-    loop_result.map_err(SessionFailure::runtime)
+    // Leave SCHED_FIFO before the error is converted, logged, or ALSA is closed.
+    crate::rt::set_normal_scheduling();
+    loop_result.map_err(|error| SessionFailure::runtime(AppError::from(error)))
 }
 
 fn restore_after_refusal(
@@ -363,7 +367,7 @@ fn run_loop(
     commands: &mut crate::ipc::Consumer<AudioCommand, 32>,
     cab_requests: &mut Consumer<CabCommand, 2>,
     rt_status: &RtStatusFlags,
-) -> Result<SessionEnd> {
+) -> std::result::Result<SessionEnd, LoopError> {
     // SAFETY: the audio thread owns its MXCSR; only DAZ/FTZ bits are changed.
     unsafe {
         neural_amp_modeler_rs::math::common::set_daz_ftz();
@@ -380,7 +384,7 @@ fn run_loop(
         * playback_config.channels as usize
         * playback_config.format.bytes_per_sample();
     if capture_needed > buffers.capture_raw.len() || playback_needed > buffers.playback_raw.len() {
-        return Err(AppError::Audio("conversion buffer too small".to_string()));
+        return Err(LoopError::BufferTooSmall);
     }
 
     let mut processor = BlockProcessor::new(engine, rate);
@@ -428,7 +432,7 @@ fn run_loop(
                 )? {
                     continue;
                 }
-                return Err(error.into());
+                return Err(LoopError::Pcm(error));
             }
         };
         if available > block {
@@ -454,7 +458,7 @@ fn run_loop(
                         )? {
                             continue;
                         }
-                        return Err(error.into());
+                        return Err(LoopError::Pcm(error));
                     }
                 }
             }
@@ -477,7 +481,7 @@ fn run_loop(
             )? {
                 continue;
             }
-            return Err(error.into());
+            return Err(LoopError::Pcm(error));
         }
 
         let process_start = Instant::now();
@@ -487,7 +491,7 @@ fn run_loop(
             .load(Ordering::Relaxed)
             .then(Instant::now);
 
-        convert::capture_to_mono(
+        let replaced = convert::capture_to_mono(
             &buffers.capture_raw[..capture_needed],
             block,
             capture_config.channels,
@@ -495,7 +499,13 @@ fn run_loop(
             config.input_channel,
             &mut buffers.input[..block as usize],
         )
-        .unwrap_or_else(|_| buffers.input[..block as usize].fill(0.0));
+        .unwrap_or_else(|_| {
+            buffers.input[..block as usize].fill(0.0);
+            0
+        });
+        if replaced > 0 {
+            rt_status.set_flag(RT_STATUS_NON_FINITE_INPUT_DETECTED);
+        }
 
         processor.process(
             engine,
@@ -529,7 +539,7 @@ fn run_loop(
                         config.rt_priority,
                         rt_status,
                     )
-                    .map_err(AppError::from)?;
+                    .map_err(LoopError::Pcm)?;
                 continue;
             }
             Err(error) => {
@@ -545,7 +555,7 @@ fn run_loop(
                 )? {
                     continue;
                 }
-                return Err(error.into());
+                return Err(LoopError::Pcm(error));
             }
         }
 
@@ -566,7 +576,7 @@ fn run_loop(
             )? {
                 continue;
             }
-            return Err(error.into());
+            return Err(LoopError::Pcm(error));
         }
 
         engine.telemetry.record_cycle(process_ns);
@@ -598,6 +608,17 @@ fn run_loop(
     Ok(end)
 }
 
+/// Duration of each phase of the oversampling switch, in seconds.
+const OVERSAMPLE_FADE_SECONDS: f32 = 0.010;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OversamplePhase {
+    Idle,
+    FadeOut,
+    Hold,
+    FadeIn,
+}
+
 /// Persistent DSP state and the per-block processing path extracted from
 /// `run_loop`.
 ///
@@ -607,6 +628,9 @@ fn run_loop(
 struct BlockProcessor {
     gate: Gate,
     oversample_factor: u8,
+    oversample_phase: OversamplePhase,
+    oversample_frames: usize,
+    oversample_position: usize,
     input_smoother: SmoothedValue,
     output_smoother: SmoothedValue,
     bypass: BypassCrossfade,
@@ -638,10 +662,78 @@ impl BlockProcessor {
         Self {
             gate: Gate::new(),
             oversample_factor: engine.controls.oversample(),
+            oversample_phase: OversamplePhase::Idle,
+            oversample_frames: 0,
+            oversample_position: 0,
             input_smoother: SmoothedValue::new(engine.controls.input_db(), 0.010, rate),
             output_smoother: SmoothedValue::new(engine.controls.output_db(), 0.010, rate),
             bypass: BypassCrossfade::new(engine.controls.bypass(), rate, 0.010),
             rate,
+        }
+    }
+
+    /// Advances the oversampling switch at a block boundary.
+    ///
+    /// A request that arrives while a transition is running waits for the end
+    /// of the fade-in; the factor applied at the switch is the value requested
+    /// at that instant.
+    fn advance_oversample(
+        &mut self,
+        requested: u8,
+        block: u32,
+        has_model: bool,
+        all_resampled: bool,
+    ) {
+        let block_frames = block as usize;
+        match self.oversample_phase {
+            OversamplePhase::FadeOut if self.oversample_position >= self.oversample_frames => {
+                self.oversample_factor = requested;
+                self.oversample_phase = OversamplePhase::Hold;
+                self.oversample_position = 0;
+            }
+            OversamplePhase::Hold if self.oversample_position >= self.oversample_frames => {
+                self.oversample_phase = OversamplePhase::FadeIn;
+                self.oversample_position = 0;
+            }
+            OversamplePhase::FadeIn if self.oversample_position >= self.oversample_frames => {
+                self.oversample_phase = OversamplePhase::Idle;
+                self.oversample_position = 0;
+            }
+            _ => {}
+        }
+
+        if self.oversample_phase == OversamplePhase::Idle && requested != self.oversample_factor {
+            if has_model && !all_resampled {
+                let fade_frames = (self.rate as f32 * OVERSAMPLE_FADE_SECONDS).ceil() as usize;
+                let blocks = fade_frames.div_ceil(block_frames).max(1);
+                self.oversample_frames = blocks * block_frames;
+                self.oversample_phase = OversamplePhase::FadeOut;
+                self.oversample_position = 0;
+            } else {
+                self.oversample_factor = requested;
+            }
+        }
+    }
+
+    /// Applies the switch envelope to the final output, after the bypass mix.
+    fn apply_oversample_gain(&self, samples: &mut [f32]) {
+        match self.oversample_phase {
+            OversamplePhase::Idle => {}
+            OversamplePhase::Hold => samples.fill(0.0),
+            OversamplePhase::FadeOut => {
+                let total = self.oversample_frames as f32;
+                for (index, sample) in samples.iter_mut().enumerate() {
+                    let position = (self.oversample_position + index) as f32;
+                    *sample *= (total - position) / total;
+                }
+            }
+            OversamplePhase::FadeIn => {
+                let total = self.oversample_frames as f32;
+                for (index, sample) in samples.iter_mut().enumerate() {
+                    let position = (self.oversample_position + index + 1) as f32;
+                    *sample *= position / total;
+                }
+            }
         }
     }
 
@@ -684,18 +776,14 @@ impl BlockProcessor {
             neural_amp_modeler_rs::ActivationPrecision::Standard
         };
         neural_amp_modeler_rs::math::activations::set_activation_tls(precision);
-        let factor = engine.controls.oversample();
-        if factor != self.oversample_factor {
-            self.oversample_factor = factor;
-            dry_delay.set_delay(0);
-            dry_delay.reset();
-        }
+        let requested = engine.controls.oversample();
+        let fade_state = models.fade_state();
+        let has_model = models.current().is_some() || fade_state.is_some();
+        self.advance_oversample(requested, block, has_model, models.all_resampled());
         let input_target = engine.controls.input_db();
         let output_target = engine.controls.output_db();
         let input_adjust = models.current().map_or(1.0, |model| model.input_mult_adj);
         let input_user_gain = db_to_linear(input_target);
-        let fade_state = models.fade_state();
-        let has_model = models.current().is_some() || fade_state.is_some();
         let input_settled = self.input_smoother.is_settled(input_target);
         let output_settled = self.output_smoother.is_settled(output_target);
         self.gate.process(
@@ -767,15 +855,11 @@ impl BlockProcessor {
             0
         }) + cab_latency as usize;
         dry_delay.set_delay(dry_delay_frames);
-        let dry: &[f32] = if dry_delay_frames == 0 {
-            &buffers.input[..block as usize]
-        } else {
-            dry_delay.process_block(
-                &buffers.input[..block as usize],
-                &mut buffers.bypass_dry[..block as usize],
-            );
-            &buffers.bypass_dry[..block as usize]
-        };
+        dry_delay.process_block(
+            &buffers.input[..block as usize],
+            &mut buffers.bypass_dry[..block as usize],
+        );
+        let dry: &[f32] = &buffers.bypass_dry[..block as usize];
 
         let inference_start = stage_metrics.then(Instant::now);
         let len = block as usize;
@@ -883,6 +967,10 @@ impl BlockProcessor {
         check_rt_status(engine, rt_status);
         self.bypass
             .mix(engine.controls.bypass(), dry, processed, block);
+        self.apply_oversample_gain(processed);
+        if self.oversample_phase != OversamplePhase::Idle {
+            self.oversample_position += block as usize;
+        }
 
         let (output_peak, output_clips) = block_peak(processed);
         engine

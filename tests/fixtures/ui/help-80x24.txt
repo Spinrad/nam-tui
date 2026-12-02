@@ -1,4 +1,4 @@
-┌────────── nam-tui 0.3.0-dev "Finländaren"  •  NAM guitar processor ──────────┐|
+┌───────── nam-tui 0.3.0-dev.2 "Finländaren"  •  NAM guitar processor ─────────┐|
 │ Am┌ Help ────────────────────────────────────────────────────────────────┐   │|
 │ NA│Tab/Shift-Tab: pages; ↑↓ control; ←→ adjust (Shift = end)             │   │|
 │ AL│b or Space: toggle bypass                                             │   │|

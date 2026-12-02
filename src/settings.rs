@@ -5,7 +5,9 @@
 //! buffers; they are only restored at startup or when the user asks for it.
 
 use std::ffi::OsString;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -16,6 +18,15 @@ use crate::shared::Controls;
 use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
 
 pub const SETTINGS_VERSION: u32 = 1;
+
+/// Per-process sequence that keeps concurrent temporary file names distinct.
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Whether `device` is an ALSA hardware name, the only form settings and
+/// presets may select: a `hw:` prefix followed by a non-empty device.
+pub fn valid_device(device: &str) -> bool {
+    device.starts_with("hw:") && device.len() > 3
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -99,12 +110,12 @@ impl Settings {
     }
 
     fn config_root_from(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
-        xdg.map(PathBuf::from)
-            .or_else(|| home.map(|home| PathBuf::from(home).join(".config")))
-    }
-
-    pub fn path() -> Option<PathBuf> {
-        Self::config_root().map(|root| root.join("nam-tui/settings.json"))
+        fn absolute(value: OsString) -> Option<PathBuf> {
+            let path = PathBuf::from(value);
+            (!path.as_os_str().is_empty() && path.is_absolute()).then_some(path)
+        }
+        xdg.and_then(absolute)
+            .or_else(|| home.and_then(absolute).map(|home| home.join(".config")))
     }
 
     pub fn load(root: Option<&Path>) -> Result<Option<Self>, String> {
@@ -145,7 +156,7 @@ impl Settings {
             .flatten()
             .filter_map(|entry| {
                 let path = entry.path();
-                (path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+                (path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("json"))
                     .then(|| path.file_stem()?.to_str().map(ToOwned::to_owned))
                     .flatten()
             })
@@ -166,7 +177,8 @@ impl Settings {
 
     fn preset_path(dir: Option<&Path>, name: &str) -> Result<PathBuf, String> {
         let name = name.trim();
-        if name.is_empty() || name.len() > 64 {
+        let name = name.strip_suffix(".json").unwrap_or(name);
+        if name.is_empty() || name.chars().count() > 64 {
             return Err("preset name is empty or too long (64 characters max)".to_string());
         }
         if !name
@@ -194,18 +206,45 @@ impl Settings {
             .map_err(|error| format!("creating {}: {error}", parent.display()))?;
         let bytes = serde_json::to_vec_pretty(self)
             .map_err(|error| format!("serializing settings: {error}"))?;
-        let temp = path.with_extension("json.tmp");
-        std::fs::write(&temp, bytes)
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| format!("invalid path: {}", path.display()))?;
+        let sequence = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp = parent.join(format!(".{name}.{}-{sequence}.tmp", std::process::id()));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
             .map_err(|error| format!("writing {}: {error}", temp.display()))?;
-        std::fs::rename(&temp, path)
-            .map_err(|error| format!("renaming {}: {error}", temp.display()))?;
+        let written = (|| -> Result<(), String> {
+            file.write_all(&bytes)
+                .map_err(|error| format!("writing {}: {error}", temp.display()))?;
+            file.sync_all()
+                .map_err(|error| format!("writing {}: {error}", temp.display()))?;
+            Ok(())
+        })();
+        drop(file);
+        let result = written.and_then(|()| {
+            std::fs::rename(&temp, path)
+                .map_err(|error| format!("renaming {}: {error}", temp.display()))
+        });
+        if let Err(error) = result {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
+        let directory = std::fs::File::open(parent)
+            .map_err(|error| format!("syncing {}: {error}", parent.display()))?;
+        directory
+            .sync_all()
+            .map_err(|error| format!("syncing {}: {error}", parent.display()))?;
         Ok(())
     }
 
     /// Applies only values that are syntactically valid.  CLI arguments are
     /// parsed after this base, so they always win.
     pub fn apply_to_config(&self, config: &mut Config) {
-        if self.device.starts_with("hw:") && self.device.len() > 3 {
+        if valid_device(&self.device) {
             config.device = self.device.clone();
         }
         let period = self.period.clamp(8, crate::cli::MAX_BLOCK_LENGTH);
@@ -598,7 +637,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn r1_config_root_prefers_xdg_and_keeps_empty_and_relative_values() {
+    fn r1_config_root_prefers_xdg_and_ignores_empty_and_relative_values() {
         let root = Settings::config_root_from(
             Some(std::ffi::OsString::from("/xdg")),
             Some(std::ffi::OsString::from("/nonexistent/nam-tui-home")),
@@ -610,21 +649,37 @@ mod t3_tests {
             PathBuf::from("/xdg/nam-tui/settings.json")
         );
 
-        // XDG set to the empty string wins over HOME and stays empty.
+        // An empty XDG value is ignored: HOME/.config wins.
         assert_eq!(
             Settings::config_root_from(
                 Some(std::ffi::OsString::new()),
                 Some(std::ffi::OsString::from("/nonexistent/nam-tui-home")),
             ),
-            Some(PathBuf::new())
+            Some(PathBuf::from("/nonexistent/nam-tui-home/.config"))
         );
-        // A relative XDG value stays relative.
+        // A relative XDG value is ignored too.
         assert_eq!(
             Settings::config_root_from(
                 Some(std::ffi::OsString::from("rel")),
                 Some(std::ffi::OsString::from("/nonexistent/nam-tui-home")),
             ),
-            Some(PathBuf::from("rel"))
+            Some(PathBuf::from("/nonexistent/nam-tui-home/.config"))
+        );
+    }
+
+    #[test]
+    fn r2_config_root_needs_an_absolute_home() {
+        assert_eq!(
+            Settings::config_root_from(None, Some(std::ffi::OsString::new())),
+            None
+        );
+        assert_eq!(
+            Settings::config_root_from(None, Some(std::ffi::OsString::from("rel"))),
+            None
+        );
+        assert_eq!(
+            Settings::config_root_from(None, Some(std::ffi::OsString::from("/h"))),
+            Some(PathBuf::from("/h/.config"))
         );
     }
 
@@ -777,6 +832,69 @@ mod t3_tests {
     }
 
     #[test]
+    fn s3_save_leaves_only_the_target_file() {
+        let dir = TempDir::new("s3-only");
+        let path = dir.path().join("settings.json");
+        Settings::default().save_to(&path).expect("save");
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("settings.json")]);
+    }
+
+    #[test]
+    fn s4_failed_rename_leaves_no_temporary_file() {
+        let dir = TempDir::new("s4-rename");
+        let target = dir.path().join("settings.json");
+        std::fs::create_dir(&target).expect("target dir");
+        let error = Settings::default()
+            .save_to(&target)
+            .expect_err("rename onto a directory fails");
+        assert!(error.starts_with("renaming "), "{error}");
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("settings.json")]);
+    }
+
+    #[test]
+    fn s5_concurrent_saves_do_not_collide() {
+        let dir = TempDir::new("s5-concurrent");
+        let target = dir.path().join("settings.json");
+        let first_target = target.clone();
+        let second_target = target.clone();
+        let first = std::thread::spawn(move || {
+            for _ in 0..50 {
+                Settings::default()
+                    .save_to(&first_target)
+                    .expect("first save");
+            }
+        });
+        let second = std::thread::spawn(move || {
+            for _ in 0..50 {
+                Settings::default()
+                    .save_to(&second_target)
+                    .expect("second save");
+            }
+        });
+        first.join().expect("first thread");
+        second.join().expect("second thread");
+        Settings::load_from(&target)
+            .expect("load")
+            .expect("present");
+        let temporaries = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(temporaries, 0, "temporary files left behind");
+    }
+
+    #[test]
     fn p1_preset_round_trips_every_field() {
         let dir = TempDir::new("p1");
         let settings = sample_settings(dir.path());
@@ -791,7 +909,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn p2_preset_name_length_limit_is_sixty_four_bytes() {
+    fn p2_preset_name_length_limit_is_sixty_four_characters() {
         let dir = TempDir::new("p2");
         let settings = Settings::default();
         let name = "x".repeat(64);
@@ -831,6 +949,52 @@ mod t3_tests {
             Settings::preset_names(dir.path()),
             vec!["A".to_string(), "b".to_string()]
         );
+    }
+
+    // p8: the 64 limit counts characters, not bytes (settings.rs:167-170).
+    #[test]
+    fn p8_preset_name_limit_counts_characters() {
+        let dir = TempDir::new("p8");
+        let settings = Settings::default();
+        let name = "é".repeat(64);
+        settings
+            .save_preset(Some(dir.path()), &name)
+            .expect("64 characters");
+        assert!(dir.path().join(format!("{name}.json")).is_file());
+        let error = settings
+            .save_preset(Some(dir.path()), &"é".repeat(65))
+            .expect_err("65 characters");
+        assert!(error.contains("64 characters max"), "{error}");
+    }
+
+    // p9: one trailing ".json" is stripped before building the path
+    // (settings.rs:167-178), so "x.json" is neither doubled nor missing.
+    #[test]
+    fn p9_json_suffix_is_not_doubled() {
+        let dir = TempDir::new("p9");
+        let settings = Settings::default();
+        settings.save_preset(Some(dir.path()), "x").expect("save x");
+        assert!(dir.path().join("x.json").is_file());
+        assert!(Settings::load_preset(Some(dir.path()), "x.json")
+            .expect("load x.json")
+            .is_some());
+        settings
+            .save_preset(Some(dir.path()), "y.json")
+            .expect("save y.json");
+        assert!(dir.path().join("y.json").is_file());
+        assert!(!dir.path().join("y.json.json").exists());
+    }
+
+    // p10: preset_names keeps regular files only (settings.rs:140-153);
+    // the extension check stays case-sensitive, so "U.JSON" is not listed.
+    #[test]
+    fn p10_preset_names_lists_regular_files_only() {
+        let dir = TempDir::new("p10");
+        dir.file("a.json", b"{}");
+        std::fs::create_dir(dir.path().join("d.json")).expect("directory");
+        dir.file("U.JSON", b"{}");
+        dir.file("notes.txt", b"x");
+        assert_eq!(Settings::preset_names(dir.path()), vec!["a".to_string()]);
     }
 
     #[test]

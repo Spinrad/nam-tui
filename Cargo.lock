@@ -412,7 +412,7 @@ dependencies = [
 
 [[package]]
 name = "nam-tui"
-version = "0.3.0-dev"
+version = "0.3.0-dev.2"
 dependencies = [
  "NeuralAmpModeler-rs",
  "alsa-sys",

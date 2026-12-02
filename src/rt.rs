@@ -5,6 +5,8 @@
 //! TUI's fixed priority/no-RT policy and keeps the optional hardening behind a
 //! runtime flag.
 
+use std::sync::OnceLock;
+
 use neural_amp_modeler_rs::common::spsc::RtStatusFlags;
 use neural_amp_modeler_rs::rt_hardening::{
     apply_housekeeping_affinity, disable_thp, mlockall_current, promote_sched_fifo,
@@ -60,6 +62,38 @@ pub fn allowed_cpus() -> Vec<usize> {
         })
         .collect()
 }
+
+/// Remembers the calling thread's CPU affinity so it can be restored later.
+///
+/// Called once from `main` before any thread is created.  The first call wins.
+pub fn remember_original_affinity() {
+    let cpus = allowed_cpus();
+    if !cpus.is_empty() {
+        let _ = ORIGINAL_AFFINITY.set(cpus);
+    }
+}
+
+/// Restores the remembered affinity on the calling thread.
+///
+/// No-op when nothing was remembered or when the kernel refuses the change.
+pub fn restore_original_affinity() {
+    let Some(cpus) = ORIGINAL_AFFINITY.get() else {
+        return;
+    };
+    // SAFETY: cpu_set_t is a plain C bit set; zeroing gives a valid empty set.
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    for &cpu in cpus {
+        if cpu < libc::CPU_SETSIZE as usize {
+            // SAFETY: cpu is within CPU_SETSIZE and set is a valid local mask.
+            unsafe { libc::CPU_SET(cpu, &mut set) };
+        }
+    }
+    // SAFETY: pid 0 targets the calling thread, the buffer is sized for
+    // cpu_set_t, and the mask was built from CPUs validated against CPU_SETSIZE.
+    let _ = unsafe { libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) };
+}
+
+static ORIGINAL_AFFINITY: OnceLock<Vec<usize>> = OnceLock::new();
 
 /// The validated CLI value, in the form nam-rs expects.
 fn selection_cpu(requested: Option<usize>) -> Option<usize> {
@@ -143,6 +177,8 @@ pub fn configure(
             }
             None => messages.push("no eligible CPU for affinity".to_string()),
         }
+    } else {
+        restore_original_affinity();
     }
 
     if no_rt {
@@ -184,6 +220,7 @@ pub fn configure(
 pub fn pin_housekeeping(engine: &EngineShared) -> bool {
     let cpus = lock(&engine.housekeeping_cpus).clone();
     if cpus.is_empty() {
+        restore_original_affinity();
         return false;
     }
     apply_housekeeping_affinity(&cpus).is_ok()
@@ -221,6 +258,25 @@ pub fn set_normal_scheduling() {
     // SAFETY: pid 0 means the calling thread; parameter is a valid local sched_param.
     unsafe {
         libc::sched_setscheduler(0, libc::SCHED_OTHER, &parameter);
+    }
+}
+
+/// Restores `SCHED_OTHER` when dropped.
+///
+/// Declared after the duplex streams so it is destroyed before them: no ALSA
+/// close can run under FIFO, including on an early return or a panic.
+#[derive(Default)]
+pub struct NormalSchedulingGuard;
+
+impl NormalSchedulingGuard {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Drop for NormalSchedulingGuard {
+    fn drop(&mut self) {
+        set_normal_scheduling();
     }
 }
 
@@ -313,5 +369,49 @@ mod tests {
     fn rt_cpu_option_is_forwarded_to_the_selection() {
         assert_eq!(selection_cpu(Some(3)), Some(3));
         assert_eq!(selection_cpu(None), None);
+    }
+
+    #[test]
+    fn restore_original_affinity_undoes_a_pin() {
+        std::thread::spawn(|| {
+            remember_original_affinity();
+            let original = allowed_cpus();
+            let allowed = allowed_cpus();
+            if allowed.len() < 2 {
+                eprintln!("only one CPU is allowed; skipping the pin");
+                restore_original_affinity();
+                assert_eq!(allowed_cpus(), original);
+                return;
+            }
+            let rt_status = RtStatusFlags::new();
+            set_cpu_affinity(&[allowed[0]], &rt_status).expect("pin the test thread");
+            assert_ne!(allowed_cpus(), original);
+            restore_original_affinity();
+            assert_eq!(allowed_cpus(), original);
+        })
+        .join()
+        .expect("affinity test thread");
+    }
+
+    #[test]
+    fn pin_housekeeping_without_cpus_restores_the_original_affinity() {
+        std::thread::spawn(|| {
+            remember_original_affinity();
+            let original = allowed_cpus();
+            let allowed = allowed_cpus();
+            if allowed.len() >= 2 {
+                let rt_status = RtStatusFlags::new();
+                set_cpu_affinity(&[allowed[0]], &rt_status).expect("pin the test thread");
+                assert_ne!(allowed_cpus(), original);
+            } else {
+                eprintln!("only one CPU is allowed; skipping the pin");
+            }
+            let engine = EngineShared::new();
+            *lock(&engine.housekeeping_cpus) = Vec::new();
+            assert!(!pin_housekeeping(&engine));
+            assert_eq!(allowed_cpus(), original);
+        })
+        .join()
+        .expect("housekeeping affinity test thread");
     }
 }

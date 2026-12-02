@@ -128,6 +128,7 @@ fn deliver(
     if let LoadOutcome::Loaded(model) = &outcome {
         *lock(&engine.desired_model) = Some(model.path.to_path_buf());
     }
+    engine.telemetry.loader_message.clear();
     loop {
         match outcomes.push(outcome) {
             Ok(()) => return,
