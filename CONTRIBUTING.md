@@ -16,8 +16,10 @@ cargo test --locked
 cargo doc --no-deps
 cargo deny check
 cargo audit
-scripts/check-release.sh
 ```
+
+`scripts/check-release.sh` is for releases only: it needs the release tag (see
+RELEASING.md).
 
 Audio reference tests compare samples with a **max and RMS tolerance of 1e-6**.
 This covers CPU/FMA and reduction-order differences without hiding a DSP change.

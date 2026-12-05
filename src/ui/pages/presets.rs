@@ -1,28 +1,20 @@
 //! Presets page: load and save the current state.
 
-use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::ListItem;
 
-use crate::ui::{control_item, App};
+use crate::ui::{control_item, theme, App};
 
 pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
     let mut items = app
         .presets
         .iter()
-        .map(|name| {
-            control_item(
-                name,
-                "Enter".to_string(),
-                Style::new().add_modifier(Modifier::BOLD),
-                None,
-            )
-        })
+        .map(|name| control_item(name, "Enter".to_string(), theme::VALUE, None))
         .collect::<Vec<_>>();
     items.push(control_item(
         "Save",
         "s / Enter".to_string(),
-        Style::new().fg(Color::Yellow),
+        theme::WARNING,
         None,
     ));
     items

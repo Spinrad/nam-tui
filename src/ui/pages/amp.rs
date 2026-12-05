@@ -2,11 +2,10 @@
 
 use std::sync::atomic::Ordering;
 
-use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::ListItem;
 
-use crate::ui::{control_item, meter_bar, App};
+use crate::ui::{control_item, meter_bar, theme, App};
 
 use super::PageData;
 
@@ -16,13 +15,13 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
         control_item(
             "Input",
             format!("{:+.1} dB", controls.input_db()),
-            Style::new().add_modifier(Modifier::BOLD),
+            theme::VALUE,
             None,
         ),
         control_item(
             "Output",
             format!("{:+.1} dB", controls.output_db()),
-            Style::new().add_modifier(Modifier::BOLD),
+            theme::VALUE,
             None,
         ),
         control_item(
@@ -37,7 +36,7 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
             } else {
                 "fixed".to_string()
             },
-            Style::new().add_modifier(Modifier::BOLD),
+            theme::VALUE,
             if app
                 .engine
                 .telemetry
@@ -52,13 +51,11 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
         control_item(
             "Bypass",
             if controls.bypass() { "ON" } else { "OFF" }.to_string(),
-            Style::new()
-                .fg(if controls.bypass() {
-                    Color::Green
-                } else {
-                    Color::DarkGray
-                })
-                .add_modifier(Modifier::BOLD),
+            if controls.bypass() {
+                theme::ON
+            } else {
+                theme::OFF
+            },
             None,
         ),
     ]

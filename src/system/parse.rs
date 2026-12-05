@@ -1,6 +1,5 @@
 //! Pure parsers for kernel and ALSA text. No filesystem access.
 
-/// Parse a Linux CPU list such as `0-3,8,10-11`.
 /// Format a CPU list such as `0-3,8,10-11`.
 pub fn format_cpu_list(cpus: &[usize]) -> String {
     let mut sorted = cpus.to_vec();
@@ -25,28 +24,63 @@ pub fn format_cpu_list(cpus: &[usize]) -> String {
     parts.join(",")
 }
 
-/// Parse a Linux CPU list such as `0-3,8,10-11`.
-pub fn parse_cpu_list(text: &str) -> Vec<usize> {
+/// Longest accepted CPU-list input (64 KiB), matching nam-rs.
+const MAX_CPU_LIST_INPUT_BYTES: usize = 64 * 1024;
+
+/// Largest accepted CPU index, matching `CPU_SETSIZE` in nam-rs.
+const MAX_CPU_LIST_ENTRIES: usize = libc::CPU_SETSIZE as usize;
+
+/// Why a CPU list could not be expanded within its budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CpuListError {
+    InputTooLong,
+    CpuIndexOutOfRange,
+    TooManyCpus,
+}
+
+/// Parses a Linux CPU list such as `0-3,8,10-11` under nam-rs's bounds.
+///
+/// Malformed parts are skipped. A budget violation returns an error and never
+/// a partial expansion.
+pub fn try_parse_cpu_list(text: &str) -> Result<Vec<usize>, CpuListError> {
+    if text.len() > MAX_CPU_LIST_INPUT_BYTES {
+        return Err(CpuListError::InputTooLong);
+    }
     let mut result = Vec::new();
-    for part in text.trim().split(',') {
+    for part in text.split(',') {
         let part = part.trim();
         if part.is_empty() {
             continue;
         }
         if let Some((start, end)) = part.split_once('-') {
-            let (Ok(start), Ok(end)) = (start.parse::<usize>(), end.parse::<usize>()) else {
+            let (Ok(start), Ok(end)) = (start.trim().parse::<usize>(), end.trim().parse::<usize>())
+            else {
                 continue;
             };
-            if start <= end {
-                result.extend(start..=end);
+            if start > end {
+                continue;
             }
+            if end >= MAX_CPU_LIST_ENTRIES {
+                return Err(CpuListError::CpuIndexOutOfRange);
+            }
+            let span = end - start + 1;
+            if span > MAX_CPU_LIST_ENTRIES - result.len() {
+                return Err(CpuListError::TooManyCpus);
+            }
+            result.extend(start..=end);
         } else if let Ok(cpu) = part.parse::<usize>() {
+            if cpu >= MAX_CPU_LIST_ENTRIES {
+                return Err(CpuListError::CpuIndexOutOfRange);
+            }
+            if result.len() >= MAX_CPU_LIST_ENTRIES {
+                return Err(CpuListError::TooManyCpus);
+            }
             result.push(cpu);
         }
     }
     result.sort_unstable();
     result.dedup();
-    result
+    Ok(result)
 }
 
 /// Parse the `Tgid:` line of `/proc/<pid>/status`.
@@ -228,14 +262,51 @@ mod tests {
 
     #[test]
     fn cpu_lists_and_malformed_input() {
-        assert_eq!(parse_cpu_list("0-3,8,10-11"), vec![0, 1, 2, 3, 8, 10, 11]);
-        assert_eq!(parse_cpu_list(""), Vec::<usize>::new());
-        assert_eq!(parse_cpu_list("x,9-7,,3"), vec![3]);
+        assert_eq!(
+            try_parse_cpu_list("0-3,8,10-11").expect("valid list"),
+            vec![0, 1, 2, 3, 8, 10, 11]
+        );
+        assert_eq!(
+            try_parse_cpu_list("").expect("valid list"),
+            Vec::<usize>::new()
+        );
+        assert_eq!(try_parse_cpu_list("x,9-7,,3").expect("valid list"), vec![3]);
         assert_eq!(format_cpu_list(&[0, 1, 2, 3, 8, 10, 11]), "0-3,8,10-11");
         assert_eq!(
-            format_cpu_list(&parse_cpu_list("0-3,8,10-11")),
+            format_cpu_list(&try_parse_cpu_list("0-3,8,10-11").expect("valid list")),
             "0-3,8,10-11"
         );
+    }
+
+    #[test]
+    fn cpu_list_parser_is_bounded() {
+        assert_eq!(
+            try_parse_cpu_list("0-10000000000"),
+            Err(CpuListError::CpuIndexOutOfRange)
+        );
+        assert_eq!(
+            try_parse_cpu_list("0-1024"),
+            Err(CpuListError::CpuIndexOutOfRange)
+        );
+        assert_eq!(try_parse_cpu_list("1023"), Ok(vec![1023]));
+        assert_eq!(try_parse_cpu_list("0-1023"), Ok((0..1024).collect()));
+        assert_eq!(
+            try_parse_cpu_list("0-1023,0-1023"),
+            Err(CpuListError::TooManyCpus)
+        );
+        let oversized = "1,".repeat(64 * 1024);
+        assert_eq!(
+            try_parse_cpu_list(&oversized),
+            Err(CpuListError::InputTooLong)
+        );
+        assert_eq!(try_parse_cpu_list("3,2,1,0"), Ok(vec![0, 1, 2, 3]));
+        for (valid, expected) in [
+            ("0-3,8,10-11", vec![0, 1, 2, 3, 8, 10, 11]),
+            ("", Vec::new()),
+            ("x,9-7,,3", vec![3]),
+        ] {
+            assert_eq!(try_parse_cpu_list(valid), Ok(expected));
+        }
     }
 
     #[test]

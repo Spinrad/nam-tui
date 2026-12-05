@@ -1,13 +1,13 @@
-┌─────────────────── nam-tui 0.3.0-dev.2 "Finländaren"  •  NAM guitar processor ───────────────────┐|
+┌───────────────────── nam-tui 0.0.0-test "Snapshot"  •  NAM guitar processor ─────────────────────┐|
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality 1.00                             │|
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │|
-│ DSP 10.0%  p99 0.0%  max 0 µs  •  OS 4x  •  CAB on  •  lat 12.0 ms  •  xr 0/0                    │|
+│ DSP 10.0%  p99 0.0%  max 0 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0                 │|
 │ Loader a┌ Models — Enter: load  Esc: close ────────────────────────────────────────────┐         │|
 └─────────│Filter: Type to filter…    (3 models)                                         │─────────┘|
  Amp | DSP│                                                                              │          |
 ┌─────────│  Model                         Path                                          │─────────┐|
-│ ████████│> amp                           amp.nam                                       │         │|
-│ ████████│  bass                          bass.nam                                      │         │|
+│ Input   │> amp                           amp.nam                                       │         │|
+│ Output  │  bass                          bass.nam                                      │         │|
 │ Clip 0/0│  clean                         clean.namb                                    │         │|
 │ Lat 12.0│                                                                              │         │|
 │ ┌ DSP lo│                                                                              │         │|
@@ -18,23 +18,23 @@
 │ │       │                                                                              │         │|
 │ │       │                                                                              │         │|
 │ │       │                                                                              │         │|
-│ │       │                                                                              │         │|
-│ │      #│                                                                              │         │|
-│ │      #│                                                                              │         │|
-│ │     ##│                                                                              │         │|
-│ │     ##│                                                                              │         │|
-│ │    ###│                                                                              │         │|
-│ │    ###│                                                                              │         │|
-│ │   ####│                                                                              │         │|
-│ │   ####│                                                                              │         │|
+│ │       │Declared by the creator                                                       │         │|
+│ │      #│  Name          Fixture Full                                                  │         │|
+│ │      #│  Author        nam-tui tests                                                 │         │|
+│ │     ##│  Gear          Test Make Test Model 1                                        │         │|
+│ │     ##│  Type          amp, clean                                                    │         │|
+│ │    ###│  Date          2026-12-03                                                    │         │|
+│ │    ###│  Levels        in 12.0 dBu, out 8.0 dBu                                      │         │|
+│ │   ####│  Loudness      -18.5 dB                                                      │         │|
+│ │   ####│  Validation ESR 0.1250                                                       │         │|
 │ │  #####│                                                                              │         │|
 │ │  #####│                                                                              │         │|
 │ │ ######│                                                                              │         │|
 │ │ ######│                                                                              │         │|
-│ └───────│↑↓ select  •  Enter load  •  Backspace clear  •  F5 rescan                    │         │|
+│ └───────│↑↓ select  •  Enter load  •  Ctrl-U clear  •  F5 rescan                       │         │|
 └─────────│                                                                              │─────────┘|
 ┌ Status ─└──────────────────────────────────────────────────────────────────────────────┘─────────┐|
 │ > Ready.                                                                                         │|
 │ Model: wavenet_small loaded                                                                      │|
-│ Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit                                     │|
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  l log  ? help  q quit                              │|
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘|

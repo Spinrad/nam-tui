@@ -7,7 +7,7 @@
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -15,13 +15,18 @@ use std::time::Duration;
 
 use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
 use neural_amp_modeler_rs::dsp::resampler::NamResampler;
+use neural_amp_modeler_rs::loader::nam_json::NamMetadata;
+use neural_amp_modeler_rs::loader::{peek_metadata, DEFAULT_METADATA_PEEK_BYTES};
 use neural_amp_modeler_rs::models::slimmable::slicing::try_slimmable_rebuild_from_pending;
 use neural_amp_modeler_rs::models::{NamModel, StaticModel};
 use neural_amp_modeler_rs::prelude::*;
 
 use crate::models;
-use crate::nam::model::{LoadOutcome, LoadRequest, LoadedNam};
+use crate::nam::model::{
+    DeclaredFacts, FixedText, LoadOutcome, LoadRequest, LoadedNam, ModelFacts,
+};
 use crate::shared::{lock, EngineShared, LoaderQueues};
+use crate::text::clean_text;
 
 const LOADER_IDLE_SLEEP: Duration = Duration::from_millis(10);
 const LOADER_RETRY_SLEEP: Duration = Duration::from_millis(10);
@@ -144,31 +149,133 @@ fn deliver(
     }
 }
 
-fn metadata_text(
-    rate: u32,
-    memory_bytes: Option<usize>,
-    loudness: Option<f32>,
-    input_level_dbu: Option<f32>,
-    output_level_dbu: Option<f32>,
-    weights_layout: &str,
-) -> String {
-    let mut parts = vec![format!("{rate} Hz")];
-    if let Some(bytes) = memory_bytes {
-        parts.push(format!("{:.1} MiB", bytes as f32 / 1_000_000.0));
+fn clean_field(value: &str) -> FixedText {
+    FixedText::from_text(&clean_text(value, 64))
+}
+
+pub(crate) fn declared_facts(metadata: Option<&NamMetadata>) -> DeclaredFacts {
+    let has_metadata = metadata.is_some();
+    let clean = |value: Option<&String>| {
+        value
+            .map(|value| clean_field(value))
+            .unwrap_or_else(|| FixedText::from_text(""))
+    };
+    let make = clean(metadata.and_then(|metadata| metadata.gear_make.as_ref()));
+    let model = clean(metadata.and_then(|metadata| metadata.gear_model.as_ref()));
+    let mut gear = String::new();
+    for part in [&make, &model] {
+        let value = part.display();
+        if value.is_empty() {
+            continue;
+        }
+        if !gear.is_empty() {
+            gear.push(' ');
+        }
+        gear.push_str(&value);
     }
-    if let Some(value) = loudness {
-        parts.push(format!("loudness {value:.1}"));
+    let mut kind = String::new();
+    for part in [
+        metadata.and_then(|metadata| metadata.gear_type.as_deref()),
+        metadata.and_then(|metadata| metadata.tone_type.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let value = clean_text(part, 64);
+        if value.is_empty() {
+            continue;
+        }
+        if !kind.is_empty() {
+            kind.push_str(", ");
+        }
+        kind.push_str(&value);
     }
-    if let Some(value) = input_level_dbu {
-        parts.push(format!("input {value:.1} dBu"));
+    let date = metadata
+        .and_then(|metadata| metadata.date.as_ref())
+        .and_then(|date| match (date.year, date.month, date.day) {
+            (Some(year), Some(month), Some(day)) => {
+                Some(clean_field(&format!("{year:04}-{month:02}-{day:02}")))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| FixedText::from_text(""));
+    let training_esr = metadata
+        .and_then(|metadata| metadata.training.as_ref())
+        .and_then(|training| training.get("validation_esr"))
+        .and_then(serde_json::Value::as_f64)
+        .map(|value| value as f32);
+
+    DeclaredFacts {
+        has_metadata,
+        name: clean(metadata.and_then(|metadata| metadata.name.as_ref())),
+        author: clean(metadata.and_then(|metadata| metadata.modeled_by.as_ref())),
+        gear: FixedText::from_text(&gear),
+        kind: FixedText::from_text(&kind),
+        date,
+        input_dbu: metadata.and_then(|metadata| metadata.input_level_dbu),
+        output_dbu: metadata.and_then(|metadata| metadata.output_level_dbu),
+        loudness: metadata.and_then(|metadata| metadata.loudness),
+        training_esr,
     }
-    if let Some(value) = output_level_dbu {
-        parts.push(format!("output {value:.1} dBu"));
+}
+
+pub(crate) fn build_model_facts(
+    pair: &LoadedModelPair,
+    path: &Path,
+    quality_steps: usize,
+) -> ModelFacts {
+    let is_namb = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("namb"));
+    let has_metadata = if is_namb {
+        peek_metadata(path, DEFAULT_METADATA_PEEK_BYTES).is_ok()
+    } else {
+        pair.metadata.is_some()
+    };
+    let declared = declared_facts(if has_metadata {
+        pair.metadata.as_ref()
+    } else {
+        None
+    });
+    let file_name = path
+        .file_name()
+        .map(|name| clean_field(&name.to_string_lossy()))
+        .unwrap_or_else(|| FixedText::from_text(""));
+    let format = if is_namb {
+        FixedText::from_text(".namb")
+    } else if path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("nam"))
+    {
+        FixedText::from_text(".nam")
+    } else {
+        FixedText::from_text("")
+    };
+    ModelFacts {
+        has_metadata: declared.has_metadata,
+        name: declared.name,
+        author: declared.author,
+        gear: declared.gear,
+        kind: declared.kind,
+        date: declared.date,
+        input_dbu: declared.input_dbu,
+        output_dbu: declared.output_dbu,
+        loudness: declared.loudness,
+        training_esr: declared.training_esr,
+        file_name,
+        format,
+        quality_steps: quality_steps.min(u8::MAX as usize) as u8,
+        quality_count: if quality_steps == 0 {
+            0
+        } else {
+            (quality_steps + 1).min(u8::MAX as usize) as u8
+        },
+        memory_bytes: pair.model_memory_bytes().unwrap_or(0) as u64,
+        input_mult_adj: pair.input_mult_adj,
+        output_mult_adj: pair.output_mult_adj,
     }
-    if !weights_layout.is_empty() {
-        parts.push(weights_layout.to_string());
-    }
-    parts.join("  •  ")
 }
 
 fn split_prewarm(
@@ -220,6 +327,7 @@ fn split_prewarm(
     Ok(())
 }
 
+#[expect(clippy::too_many_lines, reason = "long function, split planned")]
 fn load_one(
     system: &SystemSnapshot,
     engine: &EngineShared,
@@ -278,11 +386,6 @@ fn load_one(
         );
     }
 
-    let memory_bytes = pair.model_memory_bytes();
-    let loudness = pair.loudness();
-    let input_level_dbu = pair.input_level_dbu();
-    let output_level_dbu = pair.output_level_dbu();
-    let weights_layout = pair.weights_layout.clone();
     let max_block = max_block as usize;
     if let Err(error) = model.set_max_buffer_size(max_block) {
         return LoadOutcome::failed(
@@ -327,6 +430,7 @@ fn load_one(
             model.as_ref(),
             StaticModel::Container(_) | StaticModel::WavenetDyn(_)
         );
+    let quality_steps = breakpoints.len();
     let quality = request.quality.clamp(0.0, 1.0);
     if supports_quality {
         model.set_slimmable_size(quality, None);
@@ -376,6 +480,7 @@ fn load_one(
         }
     };
     let dispatch_profile = crate::nam::model::dispatch_profile(&model);
+    let facts = build_model_facts(&pair, &path, quality_steps);
     LoadOutcome::Loaded(Box::new(LoadedNam {
         model,
         sample_rate: pair.sample_rate,
@@ -389,18 +494,160 @@ fn load_one(
         quality: if supports_quality { quality } else { 1.0 },
         input_mult_adj: pair.input_mult_adj,
         output_mult_adj: pair.output_mult_adj,
-        architecture: pair.architecture,
-        topology: pair.topology,
+        architecture: clean_text(&pair.architecture, 32),
+        topology: clean_text(&pair.topology, 32),
         dispatch_profile,
         supports_quality,
         cost_ns_per_sample,
-        details: metadata_text(
-            pair.sample_rate,
-            memory_bytes,
-            loudness,
-            input_level_dbu,
-            output_level_dbu,
-            &weights_layout,
-        ),
+        facts,
     }))
+}
+
+#[cfg(test)]
+mod facts_tests {
+    use super::*;
+    use neural_amp_modeler_rs::loader::nam_json::{parse_nam_json, WeightsLayout};
+    use neural_amp_modeler_rs::loader::namb_encoder::encode_namb;
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/models")
+            .join(name)
+    }
+
+    fn load_pair(name: &str) -> (LoadedModelPair, PathBuf) {
+        let path = fixture(name);
+        let system = SystemSnapshot::capture();
+        let pair = load_and_build_model(&path, &system, false, LoadOptions::default())
+            .unwrap_or_else(|error| panic!("{name}: {error:#}"));
+        (pair, path)
+    }
+
+    fn facts_for(name: &str) -> (LoadedModelPair, ModelFacts) {
+        let (pair, path) = load_pair(name);
+        let quality_steps = pair
+            .model_l
+            .as_ref()
+            .map(|model| model.slimmable_breakpoints().len())
+            .unwrap_or(0);
+        let facts = build_model_facts(&pair, &path, quality_steps);
+        (pair, facts)
+    }
+
+    fn text(value: &FixedText) -> String {
+        value.display()
+    }
+
+    #[test]
+    fn metadata_full_facts_are_exact() {
+        let (pair, facts) = facts_for("metadata_full.nam");
+        assert!(facts.has_metadata);
+        assert_eq!(text(&facts.name), "Fixture Full");
+        assert_eq!(text(&facts.author), "nam-tui tests");
+        assert_eq!(text(&facts.gear), "Test Make Test Model 1");
+        assert_eq!(text(&facts.kind), "amp, clean");
+        assert_eq!(text(&facts.date), "2026-12-03");
+        assert_eq!(facts.input_dbu, Some(12.0));
+        assert_eq!(facts.output_dbu, Some(8.0));
+        assert_eq!(facts.loudness, Some(-18.5));
+        assert_eq!(facts.training_esr, Some(0.125));
+        assert_eq!(text(&facts.file_name), "metadata_full.nam");
+        assert_eq!(text(&facts.format), ".nam");
+        assert_eq!(facts.quality_steps, 0);
+        assert_eq!(facts.quality_count, 0);
+        assert!(facts.memory_bytes > 0);
+        assert_eq!(facts.input_mult_adj, pair.input_mult_adj);
+        assert_eq!(facts.output_mult_adj, pair.output_mult_adj);
+    }
+
+    #[test]
+    fn metadata_control_facts_are_cleaned() {
+        let (_, facts) = facts_for("metadata_control.nam");
+        assert!(facts.has_metadata);
+        let name = text(&facts.name);
+        assert!(name.chars().count() <= 64);
+        assert!(!name.chars().any(char::is_control));
+        assert!(!name.contains("[31m"));
+        assert!(!name.contains('\u{202e}'));
+        assert!(!name.contains('\u{200b}'));
+        assert_eq!(text(&facts.author), "author");
+        assert_eq!(text(&facts.gear), "make model");
+        assert_eq!(text(&facts.kind), "amp, clean");
+        assert_eq!(text(&facts.date), "2026-12-03");
+        assert_eq!(facts.input_dbu, Some(12.0));
+        assert_eq!(facts.output_dbu, Some(8.0));
+        assert_eq!(facts.loudness, Some(-18.5));
+        assert_eq!(facts.training_esr, Some(0.25));
+        assert_eq!(text(&facts.file_name), "metadata_control.nam");
+        assert_eq!(text(&facts.format), ".nam");
+    }
+
+    #[test]
+    fn models_without_metadata_have_no_declared_facts() {
+        for (name, steps) in [("linear.nam", 0), ("slimmable_container.nam", 2)] {
+            let (_, facts) = facts_for(name);
+            assert!(!facts.has_metadata, "{name}");
+            assert_eq!(text(&facts.name), "", "{name}");
+            assert_eq!(text(&facts.author), "", "{name}");
+            assert_eq!(text(&facts.gear), "", "{name}");
+            assert_eq!(text(&facts.kind), "", "{name}");
+            assert_eq!(text(&facts.date), "", "{name}");
+            assert_eq!(facts.input_dbu, None, "{name}");
+            assert_eq!(facts.output_dbu, None, "{name}");
+            assert_eq!(facts.loudness, None, "{name}");
+            assert_eq!(facts.training_esr, None, "{name}");
+            assert_eq!(facts.quality_steps, steps, "{name}");
+        }
+    }
+
+    #[test]
+    fn container_has_three_qualities_from_two_breakpoints() {
+        let (_, facts) = facts_for("slimmable_container.nam");
+        assert_eq!(facts.quality_steps, 2);
+        assert_eq!(facts.quality_count, 3);
+    }
+
+    #[test]
+    fn namb_facts_use_the_json_metadata_section_not_the_synthesized_fallback() {
+        let dir = std::env::temp_dir().join(format!("nam-tui-facts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        for (source, target) in [
+            ("metadata_full.nam", "metadata_full.namb"),
+            ("linear.nam", "linear.namb"),
+        ] {
+            let json = std::fs::read_to_string(fixture(source)).expect("fixture json");
+            let data = parse_nam_json(&json).expect("parse fixture");
+            let bytes = encode_namb(&data, 2, WeightsLayout::Original).expect("encode namb");
+            std::fs::write(dir.join(target), bytes).expect("write namb");
+        }
+
+        let system = SystemSnapshot::capture();
+        let full_path = dir.join("metadata_full.namb");
+        let full_pair = load_and_build_model(&full_path, &system, false, LoadOptions::default())
+            .expect("load full namb");
+        let full = build_model_facts(&full_pair, &full_path, 0);
+        assert!(full.has_metadata);
+        assert_eq!(text(&full.name), "Fixture Full");
+        assert_eq!(text(&full.format), ".namb");
+        assert_eq!(full.loudness, Some(-18.5));
+
+        let linear_path = dir.join("linear.namb");
+        let linear_pair =
+            load_and_build_model(&linear_path, &system, false, LoadOptions::default())
+                .expect("load linear namb");
+        assert!(
+            linear_pair.metadata.is_some(),
+            "nam-rs synthesizes metadata"
+        );
+        let linear = build_model_facts(&linear_pair, &linear_path, 0);
+        assert!(!linear.has_metadata);
+        assert_eq!(text(&linear.name), "");
+        assert_eq!(
+            linear.loudness, None,
+            "the -18 dB fallback must stay undeclared"
+        );
+        assert_eq!(text(&linear.format), ".namb");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

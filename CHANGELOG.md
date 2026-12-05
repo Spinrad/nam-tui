@@ -4,6 +4,53 @@ All dates are UTC. Format: Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.3.0-dev.3] - 2026-12-05 "Finländaren" (pre-release)
+
+### Added
+
+- Model page: what the file declares (name, author, gear, levels, loudness, training error), what was read from it, its measured cost as a share of the block, and the calibration applied, in a Details view that scrolls.
+- Model selector: the selected file's declared metadata is shown before you load it.
+- `--metrics-json` also reports the p50, p95 and p99.9 block times.
+- Log view: press `l` to read back the last 64 messages of the session, including the start-up messages that only flash by in the status bar.
+- `--device` takes short forms: a card name (`U192k`), a card number (`4`), or either one followed by a device number (`U192k,1`). Settings and presets always store the full `hw:` form, which 0.2.1 also reads.
+- When the sound card cannot be opened, the log lists the cards that can both play and record, by name.
+- Every script in `scripts/` has a `--help` and refuses arguments it does not use.
+
+### Changed
+
+- Header: each counter has the same name in every layout that shows it (`Lat`, `Xruns`, `Clip`, `Loads`, `Audio alloc`), and the help explains each pair of numbers.
+- Signal panel: the level label sits left of the bar instead of in the middle of it.
+- The audio loop, the functions it calls, and the functions called between the start of the audio streams and the loop are checked at build time: clippy refuses a list of calls that allocate, format, lock or block, including ALSA's own allocation functions. A list cannot name everything (cloning a `String`, `to_vec`, code inside NeuralAmpModeler-rs or libasound); at run time, the allocation counter still sees every Rust allocation on the audio thread, dependencies included.
+- Audio page: the card picker saves the card by name (`hw:CARD=U192k,DEV=0`) instead of its number, which changes when another audio device appears, and highlights the card in use.
+- Setting labels have a column as wide as the longest one; `Adaptive quality` no longer runs into its value.
+- `--check` and the System page: any finite memlock limit is a warning, since nam-tui locks memory only when the limit is unlimited; with `--no-rt`, memory locking and the scheduling policy are reported as off on purpose, not as problems.
+- Help, footers and selectors name the keys that really work (`Backspace`, `Enter`, `F5`, `Shift`), and the status bar keeps its help line when several messages arrive.
+- `--help`: the period keeps the buffer's number of periods, saved settings replace the defaults, and every line fits in 80 columns.
+
+### Fixed
+
+- Bypass: switching the cabinet on or off, loading an IR with a different latency or changing oversampling while bypassed no longer makes the bypassed signal jump or drop out for a moment. The dry delay now follows the chain only while the dry signal cannot be heard.
+- Oversampling: the switch is now faded before the cabinet. The new oversampling filters start from silence, and the cabinet's impulse response could carry that start-up past the end of the fade.
+- Cabinet: a new IR, or an IR switched back on, first runs silently for its own length, up to 8192 samples (about 170 ms), before it is faded in; before, the fade could mix in the start-up of its convolution. For a longer IR, the end of its tail is still building up when the fade starts.
+- Start of a session: everything that allocates, locks or logs now happens before the audio streams start (only a refused `SCHED_FIFO` is logged afterwards, from normal scheduling), and the audio thread switches to `SCHED_FIFO` last, just before its loop. This work used to run in real time after the streams had started, eating into the two periods of silence that cover the start.
+- Memory is locked only when real time is requested and the memlock limit is unlimited. With a finite limit, locking all future memory could make a later allocation fail and abort nam-tui, for example when loading a large model; the log now says why memory was not locked.
+- After recovering from an xrun, the scheduling policy on screen is the one the audio thread really has, and a notice appears if `SCHED_FIFO` could not be restored.
+- `check-release.sh`: a `grep` that cannot read its input now fails the check instead of passing, and the manifest path check no longer misses a bad path in a long manifest.
+- Audio page: the RT selection line shows `none` when no core was selected (hardening off, before the first session, or after a failed selection) instead of empty fields.
+- With `NO_COLOR` set, the selected row of a list is shown in reverse video; it was invisible because background colors are not drawn.
+- On the Linux console, which has no alternate screen, text left on screen before nam-tui started no longer shows through the interface, and the interface no longer stays on screen after exit.
+- Audio page: the hardening and RT selection lines are no longer cut off when hardening is on, and the hardening line, now labelled `Applied`, lists the steps the session actually got and those that failed, instead of repeating the setting.
+- Model page: the metadata line was never visible; the page now shows a summary that fits.
+- Recovery after an xrun no longer allocates memory inside ALSA: the software parameters are allocated once, when the device is opened.
+- System page and `--check`: a CPU list in sysfs that cannot be read is reported as unknown instead of empty, and CPU lists are bounded (1024 CPUs, 64 KiB) as in NeuralAmpModeler-rs.
+- Only a card that really ran is saved at exit or in a preset: a card that failed to open no longer replaces the saved one.
+- `nam-tui --help=1` no longer panics, `--help` and `--version` no longer read `settings.json`, and combining `--check`, `--list-devices` and `--bench`, or giving `--bench-cpu` without `--bench`, is refused instead of silently ignored.
+- Exit codes: nam-tui exits with 1 after a fatal audio engine error, when `--metrics-json` could not be written, when `--check` finds no usable card, and when `--list-devices` finds no card. A settings file that cannot be written is reported once the terminal is restored.
+- `--check`: an unreadable kernel version is unknown, not a failure. System page: unreadable interrupts say so instead of claiming there is no PCI controller, and the summary counts the checks that could not be read.
+- Scripts: the snapshot's `run.sh` passes your arguments to `--check` too, both `run.sh` check the whole x86-64-v3 instruction set, `check-release.sh` refuses a tag that does not match `Cargo.toml`, and `build-release.sh` checks the SBOM tools before building and says where its default tag comes from.
+- Model page: the validation ESR was labelled `Training ESR`.
+- `docs/screenshot.txt`: the System page shows labels instead of internal identifiers.
+
 ## [0.3.0-dev.2] - 2026-12-02 "Finländaren" (pre-release)
 
 Second pre-release of 0.3 "Finländaren". It removes clicks and stale audio on
@@ -188,7 +235,8 @@ Pre-release of 0.3 "Finländaren": it works on our machine, it is not finished. 
 
 - First version (unpublished).
 
-[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.2...HEAD
+[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.3...HEAD
+[0.3.0-dev.3]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.2...v0.3.0-dev.3
 [0.3.0-dev.2]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev...v0.3.0-dev.2
 [0.3.0-dev]: https://github.com/Spinrad/nam-tui/compare/v0.2.1...v0.3.0-dev
 [0.2.1]: https://github.com/Spinrad/nam-tui/compare/v0.2.0...v0.2.1

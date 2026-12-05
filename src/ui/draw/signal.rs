@@ -1,12 +1,11 @@
 use std::sync::atomic::Ordering;
 
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Color, Style};
-use ratatui::text::{Line, Text};
-use ratatui::widgets::{Block, Borders, Gauge, Padding, Paragraph, Sparkline, Wrap};
+use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::{Block, Borders, Padding, Paragraph, Sparkline, Wrap};
 use ratatui::Frame;
 
-use crate::ui::{level_color, level_db, os_label, peak_ratio, App, ASCII_BARS};
+use crate::ui::{level_db, os_label, peak_ratio, theme, App, ASCII_BARS};
 
 impl App {
     pub(in crate::ui) fn draw_signal(&self, frame: &mut Frame<'_>, area: Rect) {
@@ -25,7 +24,7 @@ impl App {
 
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::new().fg(Color::Cyan))
+            .border_style(theme::LABEL)
             .padding(Padding::horizontal(1))
             .title_alignment(Alignment::Center)
             .title(" Signal ");
@@ -39,18 +38,14 @@ impl App {
         ])
         .split(inner);
 
-        let input_gauge = Gauge::default()
-            .ratio(peak_ratio(input_peak))
-            .label(format!("Input  {:>6} dB", level_db(input_peak)))
-            .use_unicode(false)
-            .gauge_style(Style::new().fg(level_color(input_peak)));
-        frame.render_widget(input_gauge, chunks[0]);
-        let output_gauge = Gauge::default()
-            .ratio(peak_ratio(output_peak))
-            .label(format!("Output  {:>6} dB", level_db(output_peak)))
-            .use_unicode(false)
-            .gauge_style(Style::new().fg(level_color(output_peak)));
-        frame.render_widget(output_gauge, chunks[1]);
+        frame.render_widget(
+            Paragraph::new(level_line("Input", input_peak, chunks[0].width)),
+            chunks[0],
+        );
+        frame.render_widget(
+            Paragraph::new(level_line("Output", output_peak, chunks[1].width)),
+            chunks[1],
+        );
 
         let info = Text::from(vec![
             Line::from(format!(
@@ -72,13 +67,13 @@ impl App {
 
         let spark_block = Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::new().fg(Color::DarkGray))
+            .border_style(theme::MUTED)
             .title(format!(" DSP load — {:.1}% avg ", dsp_load));
         let sparkline = Sparkline::default()
             .data(self.dsp_history.iter().copied())
             .max(100)
             .bar_set(ASCII_BARS)
-            .style(Style::new().fg(Color::Cyan));
+            .style(theme::LABEL);
         frame.render_widget(sparkline.block(spark_block), chunks[3]);
         if percentiles.count > 0 && chunks[3].width >= 60 {
             let label = format!(
@@ -95,9 +90,21 @@ impl App {
             frame.render_widget(
                 Paragraph::new(label)
                     .alignment(Alignment::Right)
-                    .style(Style::new().fg(Color::DarkGray)),
+                    .style(theme::MUTED),
                 label_area,
             );
         }
     }
+}
+
+fn level_line(label: &str, peak: f32, width: u16) -> Line<'static> {
+    let prefix = format!("{label:<6} {:>6} dB  ", level_db(peak));
+    let bar_width = (width as usize).saturating_sub(prefix.chars().count());
+    let filled = (peak_ratio(peak) * bar_width as f64).round() as usize;
+    let empty = bar_width.saturating_sub(filled);
+    Line::from(vec![
+        Span::raw(prefix),
+        Span::styled("█".repeat(filled), theme::level_style(peak)),
+        Span::styled("░".repeat(empty), theme::MUTED),
+    ])
 }

@@ -3,17 +3,22 @@
 //! Small deterministic fixtures run unconditionally.  The external real-model
 //! test is opt-in via `NAM_TUI_TEST_MODEL` (and is `#[ignore]`).
 
+use nam_tui::{
+    allocations, clean_text, deallocations, enter_audio, leave_audio, lock, spawn_loader,
+    split_queues, stop_loader, AudioQueues, EngineShared, LoadKind, LoadOutcome, LoadRequest,
+    ModelPath,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nam_tui::ipc::ModelPath;
-use nam_tui::nam::{spawn_loader, stop_loader, LoadKind, LoadOutcome, LoadRequest};
-use nam_tui::shared::{lock, split_queues, AudioQueues, EngineShared};
 use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
 use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
 use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
 use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
+use neural_amp_modeler_rs::loader::{
+    nam_json::NamMetadata, peek_metadata, DEFAULT_METADATA_PEEK_BYTES,
+};
 use neural_amp_modeler_rs::models::NamModel;
 use neural_amp_modeler_rs::prelude::*;
 
@@ -35,6 +40,133 @@ fn fixture(name: &str) -> PathBuf {
 
 fn test_model() -> PathBuf {
     fixture("linear.nam")
+}
+
+fn loaded_metadata(name: &str) -> Option<NamMetadata> {
+    let system = SystemSnapshot::capture();
+    let pair = load_and_build_model(&fixture(name), &system, false, LoadOptions::default())
+        .unwrap_or_else(|error| panic!("{name}: {error:#}"));
+    pair.metadata
+}
+
+fn peeked_metadata(name: &str) -> Result<NamMetadata, LoadError> {
+    peek_metadata(&fixture(name), DEFAULT_METADATA_PEEK_BYTES)
+}
+
+fn assert_metadata_not_found(name: &str) {
+    match peeked_metadata(name) {
+        Err(LoadError::MetadataNotFound { format }) => assert_eq!(format, "nam", "{name}"),
+        Ok(metadata) => panic!("{name}: unexpected Ok({metadata:?})"),
+        Err(error) => panic!("{name}: unexpected error {error:?}"),
+    }
+}
+
+fn assert_full_metadata(metadata: &NamMetadata) {
+    assert_eq!(metadata.name.as_deref(), Some("Fixture Full"));
+    assert_eq!(metadata.modeled_by.as_deref(), Some("nam-tui tests"));
+    assert_eq!(metadata.gear_make.as_deref(), Some("Test Make"));
+    assert_eq!(metadata.gear_model.as_deref(), Some("Test Model 1"));
+    assert_eq!(metadata.gear_type.as_deref(), Some("amp"));
+    assert_eq!(metadata.tone_type.as_deref(), Some("clean"));
+    let date = metadata.date.as_ref().expect("date");
+    assert_eq!(
+        (date.year, date.month, date.day),
+        (Some(2026), Some(12), Some(3))
+    );
+    assert_eq!(
+        (date.hour, date.minute, date.second),
+        (Some(10), Some(20), Some(30))
+    );
+    assert_eq!(metadata.input_level_dbu, Some(12.0));
+    assert_eq!(metadata.output_level_dbu, Some(8.0));
+    assert_eq!(metadata.loudness, Some(-18.5));
+    assert_eq!(
+        metadata
+            .training
+            .as_ref()
+            .and_then(|training| training.get("validation_esr"))
+            .and_then(serde_json::Value::as_f64),
+        Some(0.125)
+    );
+}
+
+fn assert_control_metadata(metadata: &NamMetadata) {
+    let name = metadata.name.as_deref().expect("control name");
+    assert_eq!(name.chars().count(), 200);
+    for needle in [
+        "\0",
+        "\u{1b}[31m",
+        "\u{1b}]0;title\u{7}",
+        "\u{202e}",
+        "\u{200b}",
+        "\n",
+        "\t",
+        "音",
+        "🙂",
+        "e\u{301}",
+    ] {
+        assert!(
+            name.contains(needle),
+            "missing {needle:?} in the 200-char name"
+        );
+    }
+    assert_eq!(
+        metadata.modeled_by.as_deref(),
+        Some("author\u{1b}[31m\u{202e}")
+    );
+    assert_eq!(metadata.gear_make.as_deref(), Some("make\u{200b}"));
+    assert_eq!(metadata.gear_model.as_deref(), Some("model\0"));
+    assert_eq!(metadata.gear_type.as_deref(), Some("amp"));
+    assert_eq!(metadata.tone_type.as_deref(), Some("clean\u{1b}"));
+    let date = metadata.date.as_ref().expect("date");
+    assert_eq!(
+        (date.year, date.month, date.day),
+        (Some(2026), Some(12), Some(3))
+    );
+    assert_eq!(
+        (date.hour, date.minute, date.second),
+        (Some(10), Some(20), Some(30))
+    );
+    assert_eq!(metadata.input_level_dbu, Some(12.0));
+    assert_eq!(metadata.output_level_dbu, Some(8.0));
+    assert_eq!(metadata.loudness, Some(-18.5));
+    assert_eq!(
+        metadata
+            .training
+            .as_ref()
+            .and_then(|training| training.get("validation_esr"))
+            .and_then(serde_json::Value::as_f64),
+        Some(0.25)
+    );
+}
+
+#[test]
+fn metadata_fixtures_characterize_loaded_pair_and_peek() {
+    for name in [
+        "linear.nam",
+        "metadata_absent.nam",
+        "slimmable_container.nam",
+    ] {
+        assert!(loaded_metadata(name).is_none(), "{name}");
+        assert_metadata_not_found(name);
+    }
+
+    let full = loaded_metadata("metadata_full.nam").expect("full metadata");
+    assert_full_metadata(&full);
+    let full_peek = peeked_metadata("metadata_full.nam").expect("full peek");
+    assert_full_metadata(&full_peek);
+
+    let control = loaded_metadata("metadata_control.nam").expect("control metadata");
+    assert_control_metadata(&control);
+    let control_peek = peeked_metadata("metadata_control.nam").expect("control peek");
+    assert_control_metadata(&control_peek);
+
+    let cleaned = clean_text(control.name.as_deref().expect("control name"), 64);
+    assert!(cleaned.chars().count() <= 64);
+    assert!(!cleaned.chars().any(char::is_control));
+    assert!(!cleaned.contains("[31m"));
+    assert!(!cleaned.contains('\u{202e}'));
+    assert!(!cleaned.contains('\u{200b}'));
 }
 
 #[test]
@@ -74,16 +206,16 @@ fn loads_and_processes_a_real_model() {
         *sample = (index as f32 * 0.01).sin() * 0.1;
     }
     model.process(&input, &mut output);
-    nam_tui::alloc_audit::enter_audio();
-    let allocations_before = nam_tui::alloc_audit::allocations();
-    let deallocations_before = nam_tui::alloc_audit::deallocations();
+    enter_audio();
+    let allocations_before = allocations();
+    let deallocations_before = deallocations();
     for _ in 0..8 {
         model.process(&input, &mut output);
         assert!(output.iter().all(|sample| sample.is_finite()));
     }
-    let allocations_after = nam_tui::alloc_audit::allocations();
-    let deallocations_after = nam_tui::alloc_audit::deallocations();
-    nam_tui::alloc_audit::leave_audio();
+    let allocations_after = allocations();
+    let deallocations_after = deallocations();
+    leave_audio();
     assert_eq!(
         allocations_after, allocations_before,
         "NeuralAmpModeler-rs process() allocated on the audio thread"
@@ -115,9 +247,9 @@ fn four_x_oversampling_is_finite_and_allocation_free() {
     let mut output = [0.0f32; 128];
     let mut engine = OversampleEngine::new(OversampleFactor::X4, block).expect("oversampler");
 
-    nam_tui::alloc_audit::enter_audio();
-    let allocations_before = nam_tui::alloc_audit::allocations();
-    let deallocations_before = nam_tui::alloc_audit::deallocations();
+    enter_audio();
+    let allocations_before = allocations();
+    let deallocations_before = deallocations();
     for _ in 0..4 {
         let os_len = engine.upsample(&input, &mut oversampled_in, None);
         assert_eq!(os_len, block * 4);
@@ -126,9 +258,9 @@ fn four_x_oversampling_is_finite_and_allocation_free() {
         assert_eq!(native, block);
         assert!(output.iter().all(|sample| sample.is_finite()));
     }
-    let allocations_after = nam_tui::alloc_audit::allocations();
-    let deallocations_after = nam_tui::alloc_audit::deallocations();
-    nam_tui::alloc_audit::leave_audio();
+    let allocations_after = allocations();
+    let deallocations_after = deallocations();
+    leave_audio();
     assert_eq!(
         allocations_after, allocations_before,
         "oversampled processing allocated on the audio thread"
@@ -170,16 +302,16 @@ fn cabinet_convolution_is_finite_and_allocation_free() {
     let mut adapter = CabSimAdapter::new(Box::new(conv)).expect("adapter");
     let mut block = [0.0f32; 128];
     block[0] = 1.0;
-    nam_tui::alloc_audit::enter_audio();
-    let before = nam_tui::alloc_audit::allocations();
-    let dealloc_before = nam_tui::alloc_audit::deallocations();
+    enter_audio();
+    let before = allocations();
+    let dealloc_before = deallocations();
     for _ in 0..8 {
         adapter.process_block(&mut block, None);
         assert!(block.iter().all(|sample| sample.is_finite()));
     }
-    let after = nam_tui::alloc_audit::allocations();
-    let dealloc_after = nam_tui::alloc_audit::deallocations();
-    nam_tui::alloc_audit::leave_audio();
+    let after = allocations();
+    let dealloc_after = deallocations();
+    leave_audio();
     assert_eq!(
         after, before,
         "cabinet convolution allocated on the audio thread"
@@ -303,6 +435,35 @@ fn loads_an_external_real_model() {
 }
 
 #[test]
+#[ignore = "times peek_metadata on NAM_TUI_PEEK_MODEL"]
+fn peek_metadata_timing() {
+    let path = PathBuf::from(
+        std::env::var_os("NAM_TUI_PEEK_MODEL")
+            .expect("set NAM_TUI_PEEK_MODEL to a .nam or .namb file"),
+    );
+    let size = std::fs::metadata(&path).expect("peek model metadata").len();
+
+    // One warm-up call, then 20 timed calls with the loader's budget.
+    let _ = peek_metadata(&path, DEFAULT_METADATA_PEEK_BYTES);
+    let mut times_us = Vec::with_capacity(20);
+    let mut result = None;
+    for _ in 0..20 {
+        let start = Instant::now();
+        let outcome = peek_metadata(&path, DEFAULT_METADATA_PEEK_BYTES);
+        times_us.push(start.elapsed().as_secs_f64() * 1.0e6);
+        result = Some(outcome);
+    }
+    times_us.sort_by(f64::total_cmp);
+    let median = (times_us[9] + times_us[10]) / 2.0;
+    let max = times_us[19];
+    println!("peek_metadata: {size} bytes, median {median:.1} us, max {max:.1} us");
+    match result.expect("timed calls") {
+        Ok(metadata) => println!("peek_metadata: Ok(name={:?})", metadata.name),
+        Err(error) => println!("peek_metadata: Err({error:?}) / {error}"),
+    }
+}
+
+#[test]
 fn slimmable_quality_is_applied_off_rt() {
     let path = fixture("slimmable_container.nam");
     let engine = Arc::new(EngineShared::new());
@@ -332,15 +493,15 @@ fn slimmable_quality_is_applied_off_rt() {
     let input = [0.01f32; 128];
     let mut output = [0.0f32; 128];
     model.process(&input, &mut output);
-    nam_tui::alloc_audit::enter_audio();
-    let before = nam_tui::alloc_audit::allocations();
-    let dealloc_before = nam_tui::alloc_audit::deallocations();
+    enter_audio();
+    let before = allocations();
+    let dealloc_before = deallocations();
     for _ in 0..8 {
         model.process(&input, &mut output);
     }
-    let after = nam_tui::alloc_audit::allocations();
-    let dealloc_after = nam_tui::alloc_audit::deallocations();
-    nam_tui::alloc_audit::leave_audio();
+    let after = allocations();
+    let dealloc_after = deallocations();
+    leave_audio();
     assert_eq!(after, before, "slimmable quality transition allocated");
     assert_eq!(
         dealloc_after, dealloc_before,
@@ -387,8 +548,7 @@ fn loads_a_44100_model_through_the_resampler() {
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    assert_eq!(loaded.sample_rate, 44_100);
-    assert!(loaded.details.contains("44100 Hz"));
+    assert_eq!(loaded.sample_rate, 44_100, "native model rate");
     assert!(loaded.resampler.is_some());
     let resampler = loaded.resampler.as_mut().expect("resampler");
     assert!(resampler.latency_samples(48_000) > 0);

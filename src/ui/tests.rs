@@ -1,11 +1,21 @@
+use super::audio_controls::PERIOD_LADDER;
+use super::devices::active_device_index;
+use super::test_support::TempDir;
 use super::*;
 use crate::alsa::devices::DeviceInfo;
+use crate::nam::loader::build_model_facts;
+use crate::nam::manager::publish_facts;
 use crate::shared::{split_queues, AudioQueues};
 use crate::system::{Permission, Scope, Status, SystemCheck};
+use crate::telemetry::{EngineState, ModelState};
+use crate::ui::widgets::wrapped_lines;
+use neural_amp_modeler_rs::common::params::SlimOverride;
 use ratatui::backend::TestBackend;
+use ratatui::style::{Color, Modifier};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 fn test_app() -> App {
     test_app_with_queues().0
@@ -106,6 +116,28 @@ fn render(app: &mut App) -> String {
 }
 
 #[test]
+fn app_new_keeps_the_build_version_and_codename() {
+    let mut app = test_app();
+    assert_eq!(app.version, crate::version::VERSION);
+    assert_eq!(app.codename, crate::version::CODENAME);
+    let text = render_size(&mut app, 120, 40);
+    let title = format!(
+        "nam-tui {} \"{}\"",
+        crate::version::VERSION,
+        crate::version::CODENAME
+    );
+    assert!(text.contains(&title), "{text}");
+}
+
+#[test]
+fn snapshot_states_use_the_fixed_version_and_codename() {
+    let mut app = screen_app("amp");
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("0.0.0-test"), "{text}");
+    assert!(text.contains("Snapshot"), "{text}");
+}
+
+#[test]
 fn dsp_sparkline_keeps_a_fixed_scale() {
     let mut app = test_app();
     app.dsp_history = (0..80).map(|_| 8).collect();
@@ -128,6 +160,11 @@ fn write_screen_captures() {
     app.engine.telemetry.model_arch.write(b"WaveNet");
     app.engine.telemetry.model_topology.write(b"A1 small");
     app.engine.telemetry.model_profile.write(b"specialized");
+    app.engine
+        .telemetry
+        .model_sample_rate
+        .store(48_000, Ordering::Relaxed);
+    publish_wavenet_facts(&app);
     app.engine
         .telemetry
         .model_message
@@ -172,6 +209,13 @@ fn write_screen_captures() {
         .telemetry
         .rt_isolated
         .store(true, Ordering::Relaxed);
+    app.rt_hardening = true;
+    app.engine
+        .telemetry
+        .rt_hardening
+        .store(true, Ordering::Relaxed);
+    app.engine.telemetry.rt_reason.write(b"isolated core");
+    app.engine.telemetry.rt_housekeeping.write(b"0-1");
     app.engine.telemetry.mlock.store(true, Ordering::Relaxed);
     app.engine.telemetry.linked.store(true, Ordering::Relaxed);
     app.engine
@@ -461,7 +505,10 @@ fn cabinet_loads_a_wav_into_the_audio_queue() {
     app.load_ir_path(wav.clone(), true);
     assert_eq!(app.cab_path.as_deref(), Some(wav.as_path()));
     assert!(app.engine.controls.cab_enabled());
-    assert!(matches!(audio.cab_requests.pop(), Some(CabCommand::Set(_))));
+    assert!(matches!(
+        audio.cab_requests.pop(),
+        Some(CabCommand::Set(..))
+    ));
     std::fs::remove_dir_all(&root).expect("cleanup");
 }
 
@@ -535,7 +582,7 @@ fn audio_page_shows_readable_rt_values() {
     app.engine.telemetry.rt_reason.write(b"chosen by heuristic");
     app.engine.telemetry.rt_housekeeping.write(b"0-1,4-7");
     let data = pages::PageData::new(&app);
-    let lines: Vec<String> = pages::audio::info(&app, &data)
+    let lines: Vec<String> = pages::audio::info_wrapped(&app, &data, usize::MAX)
         .iter()
         .map(|line| {
             line.spans
@@ -548,6 +595,183 @@ fn audio_page_shows_readable_rt_values() {
         &"RT selection: isolated no  •  housekeeping 0-1,4-7  •  reason chosen by heuristic"
             .to_string()
     ));
+}
+
+#[test]
+fn wrap_segments_splits_at_field_separators() {
+    use super::widgets::wrap_segments;
+
+    let hardening = [
+        "Applied: THP/PM QoS/affinity",
+        "CPU 1023 / TID 4194304",
+        "err sched -1 aff -1",
+    ];
+    let hardening_58 = wrap_segments(&hardening, 58);
+    assert_eq!(
+        hardening_58,
+        vec![
+            "Applied: THP/PM QoS/affinity  •  CPU 1023 / TID 4194304",
+            "  •  err sched -1 aff -1",
+        ]
+    );
+    assert_eq!(hardening_58[0].chars().count(), 55);
+    assert_eq!(hardening_58[1].chars().count(), 24);
+    assert_eq!(wrap_segments(&hardening, 70), hardening_58);
+
+    let selection = [
+        "RT selection: isolated yes",
+        "housekeeping 0-1,3-1023",
+        "reason chosen by heuristic",
+    ];
+    let selection_58 = wrap_segments(&selection, 58);
+    assert_eq!(
+        selection_58,
+        vec![
+            "RT selection: isolated yes  •  housekeeping 0-1,3-1023",
+            "  •  reason chosen by heuristic",
+        ]
+    );
+    assert_eq!(selection_58[0].chars().count(), 54);
+    assert_eq!(selection_58[1].chars().count(), 31);
+    assert_eq!(wrap_segments(&selection, 70), selection_58);
+
+    assert_eq!(
+        wrap_segments(&hardening, 200),
+        vec!["Applied: THP/PM QoS/affinity  •  CPU 1023 / TID 4194304  •  err sched -1 aff -1"]
+    );
+    assert_eq!(
+        wrap_segments(&selection, 200),
+        vec![
+            "RT selection: isolated yes  •  housekeeping 0-1,3-1023  •  reason chosen by heuristic"
+        ]
+    );
+    assert_eq!(wrap_segments(&["single"], 1), vec!["single"]);
+    assert!(wrap_segments(&[], 10).is_empty());
+}
+
+fn worst_case_audio_app() -> App {
+    let mut app = screen_app("audio");
+    app.device = "hw:CARD=LongCardXYZ".to_string();
+    app.period = 1024;
+    app.periods = 8;
+    app.buffer = 8192;
+    app.audio_dirty = true;
+    app.rt_hardening = true;
+    let telemetry = &app.engine.telemetry;
+    telemetry.period_frames.store(1024, Ordering::Relaxed);
+    telemetry.buffer_frames.store(8192, Ordering::Relaxed);
+    telemetry.periods.store(8, Ordering::Relaxed);
+    telemetry.input_channel.store(0, Ordering::Relaxed);
+    telemetry.rt_hardening.store(true, Ordering::Relaxed);
+    telemetry.rt_cpu.store(1023, Ordering::Relaxed);
+    telemetry.rt_tid.store(4194304, Ordering::Relaxed);
+    telemetry.rt_sched_err.store(-1, Ordering::Relaxed);
+    telemetry.rt_affinity_err.store(-1, Ordering::Relaxed);
+    telemetry.rt_isolated.store(true, Ordering::Relaxed);
+    telemetry.rt_housekeeping.write(b"0-1,3-1023");
+    telemetry.rt_reason.write(b"chosen by heuristic");
+    app
+}
+
+#[test]
+fn audio_panel_keeps_worst_case_lines_at_100x30_and_120x40() {
+    let expected = [
+        "Applied: THP/PM QoS/affinity  •  CPU 1023 / TID 4194304",
+        "  •  err sched -1 aff -1",
+        "RT selection: isolated yes  •  housekeeping 0-1,3-1023",
+        "  •  reason chosen by heuristic",
+    ];
+    for (width, height) in [(100, 30), (120, 40)] {
+        let mut app = worst_case_audio_app();
+        let text = render_size(&mut app, width, height);
+        for line in expected {
+            assert!(text.contains(line), "{width}x{height}: missing {line:?}");
+        }
+    }
+}
+
+#[test]
+fn audio_panel_is_hidden_at_80x24() {
+    let mut app = worst_case_audio_app();
+    let text = render_size(&mut app, 80, 24);
+    assert!(!text.contains("Applied:"));
+    assert!(!text.contains("RT selection:"));
+}
+
+#[test]
+fn audio_page_names_hardening_once() {
+    let mut app = worst_case_audio_app();
+    let text = render_size(&mut app, 120, 40);
+    assert_eq!(text.matches("Hardening").count(), 1, "{text}");
+}
+
+#[test]
+fn audio_panel_reports_the_session_hardening_flag() {
+    let mut app = screen_app("audio");
+    app.rt_hardening = true;
+    app.engine
+        .telemetry
+        .rt_hardening
+        .store(false, Ordering::Relaxed);
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("Applied: off"), "{text}");
+    assert!(!text.contains("THP/PM QoS/affinity"));
+}
+
+fn audio_info_lines(app: &App) -> Vec<String> {
+    let data = pages::PageData::new(app);
+    pages::audio::info_wrapped(app, &data, usize::MAX)
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        })
+        .collect()
+}
+
+fn audio_rt_line(app: &App) -> String {
+    audio_info_lines(app)
+        .into_iter()
+        .find(|line| line.starts_with("RT selection:"))
+        .expect("RT selection line")
+}
+
+#[test]
+fn t1_rt_selection_none_when_nothing_published() {
+    let app = test_app();
+    let lines = audio_info_lines(&app);
+    assert!(lines.iter().any(|line| line == "RT selection: none"));
+    assert!(lines.iter().all(|line| !line.contains("housekeeping")));
+}
+
+#[test]
+fn t2_rt_selection_placeholder_for_empty_housekeeping() {
+    let app = test_app();
+    app.engine.telemetry.rt_reason.write(b"least loaded");
+    assert_eq!(
+        audio_rt_line(&app),
+        "RT selection: isolated no  •  housekeeping -  •  reason least loaded"
+    );
+}
+
+#[test]
+fn t3_rt_selection_full_format_unchanged() {
+    let app = test_app();
+    app.engine
+        .telemetry
+        .rt_isolated
+        .store(true, Ordering::Relaxed);
+    app.engine.telemetry.rt_housekeeping.write(b"0-1,4-7");
+    app.engine.telemetry.rt_reason.write(b"chosen by heuristic");
+    let line = audio_rt_line(&app);
+    assert_eq!(
+        line,
+        "RT selection: isolated yes  •  housekeeping 0-1,4-7  •  reason chosen by heuristic"
+    );
+    assert!(!line.contains("housekeeping -"));
+    assert!(!line.contains("reason -"));
 }
 
 #[test]
@@ -805,6 +1029,29 @@ fn model_page_renders_model_metadata_and_actions() {
 }
 
 #[test]
+fn system_page_with_no_rt_marks_disabled_checks_informational() {
+    let mut app = test_app();
+    app.config.no_rt = true;
+    let report = app.real_system_report();
+    let mlockall = report
+        .checks
+        .iter()
+        .find(|check| check.id == "rt.mlockall")
+        .expect("mlockall check");
+    assert_eq!(mlockall.status, Status::Info);
+    assert_eq!(mlockall.value, "off (--no-rt)");
+    assert_eq!(mlockall.recommendation_id, None);
+    let scheduler = report
+        .checks
+        .iter()
+        .find(|check| check.id == "rt.scheduler")
+        .expect("scheduler check");
+    assert_eq!(scheduler.status, Status::Info);
+    assert_eq!(scheduler.value, "SCHED_OTHER (--no-rt)");
+    assert_eq!(scheduler.recommendation_id, None);
+}
+
+#[test]
 fn system_page_is_reached_with_tab_and_collects() {
     let mut app = test_app();
     app.set_system_collector(|| kernel_report(&["kernel.release"]));
@@ -884,31 +1131,6 @@ fn collection_keeps_the_selection_on_the_same_check_id() {
     *next.lock().expect("report") = kernel_report(&["kernel.release", "cmdline.threadirqs"]);
     app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
     assert_eq!(app.selected_system, 0);
-}
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "nam-tui-t3-ui-{tag}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).expect("temp dir");
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 fn app_with_presets(preset_dir: &Path) -> (App, AudioQueues, TempDir) {
@@ -1055,12 +1277,18 @@ const SNAPSHOTS: &[(&str, &[(u16, u16)])] = &[
     ("cabinet", &[(120, 40), (80, 24)]),
     ("audio", &[(120, 40), (80, 24)]),
     ("model", &[(120, 40), (80, 24)]),
+    ("model-details", &[(80, 24), (120, 40)]),
+    ("model-details-nometa", &[(120, 40)]),
     ("presets", &[(120, 40), (80, 24)]),
     ("system", &[(120, 40), (80, 24)]),
     ("model-selector", &[(120, 40), (80, 24)]),
     ("ir-selector", &[(120, 40), (80, 24)]),
     ("preset-name", &[(120, 40), (80, 24)]),
     ("help", &[(120, 40), (80, 24)]),
+    ("log", &[(120, 40), (80, 24), (60, 18)]),
+    ("log-empty", &[(80, 24)]),
+    ("log-width-threshold", &[(100, 40)]),
+    ("log-height-threshold", &[(120, 28)]),
     // States that the baseline snapshots never rendered.
     ("amp-clip", &[(120, 40)]),
     ("amp-clip-in", &[(80, 24), (120, 40)]),
@@ -1130,14 +1358,72 @@ fn snapshot_system_report() -> SystemReport {
             Status::Warn,
             "powersave (epp performance)",
         ),
-        check("irq.threadirqs", "irq", Status::Hint, "not enabled"),
-        check("rt.priority", "rt", Status::Ok, "70 (SCHED_FIFO)"),
-        check("sound.pcm", "sound", Status::Unknown, "hw:CARD=U192k,DEV=0"),
+        check("cmdline.threadirqs", "kernel", Status::Hint, "not enabled"),
+        check("rt.rtprio", "rt", Status::Ok, "70 (SCHED_FIFO)"),
+        check(
+            "sound.holder",
+            "sound",
+            Status::Unknown,
+            "hw:CARD=U192k,DEV=0",
+        ),
     ])
 }
 
 /// Deterministic App state shared by every snapshot: fixed telemetry, fixed
 /// device/model/IR/preset names and a fixed DSP-load history.
+fn wavenet_facts() -> crate::nam::model::ModelFacts {
+    use neural_amp_modeler_rs::prelude::{load_and_build_model, LoadOptions, SystemSnapshot};
+
+    static FACTS: OnceLock<crate::nam::model::ModelFacts> = OnceLock::new();
+    *FACTS.get_or_init(|| {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/models/wavenet_small.nam");
+        let system = SystemSnapshot::capture();
+        let pair = load_and_build_model(&path, &system, false, LoadOptions::default())
+            .expect("wavenet_small fixture");
+        let breakpoints = pair
+            .model_l
+            .as_ref()
+            .map(|model| model.slimmable_breakpoints().len())
+            .unwrap_or(0);
+        build_model_facts(&pair, &path, breakpoints)
+    })
+}
+
+fn publish_wavenet_facts(app: &App) {
+    publish_facts(&app.engine.telemetry, &wavenet_facts());
+}
+
+fn fixture_facts(name: &str) -> (crate::nam::model::ModelFacts, f32, f32, String, String, u32) {
+    use neural_amp_modeler_rs::prelude::{load_and_build_model, LoadOptions, SystemSnapshot};
+
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/models")
+        .join(name);
+    let system = SystemSnapshot::capture();
+    let pair = load_and_build_model(&path, &system, false, LoadOptions::default())
+        .unwrap_or_else(|error| panic!("{name}: {error:#}"));
+    let breakpoints = pair
+        .model_l
+        .as_ref()
+        .map(|model| model.slimmable_breakpoints().len())
+        .unwrap_or(0);
+    let facts = build_model_facts(&pair, &path, breakpoints);
+    (
+        facts,
+        pair.input_mult_adj,
+        pair.output_mult_adj,
+        pair.architecture.clone(),
+        pair.topology.clone(),
+        pair.sample_rate,
+    )
+}
+
+fn publish_fixture_facts(app: &App, name: &str) {
+    let (facts, ..) = fixture_facts(name);
+    publish_facts(&app.engine.telemetry, &facts);
+}
+
 fn snapshot_app() -> App {
     let engine = Arc::new(EngineShared::new());
     engine.telemetry.set_engine_state(EngineState::Running);
@@ -1147,6 +1433,8 @@ fn snapshot_app() -> App {
     };
     let (ui, _audio, _loader) = split_queues();
     let mut app = App::new(engine, ui, config, Vec::new(), None);
+    app.version = "0.0.0-test".to_string();
+    app.codename = "Snapshot".to_string();
     app.set_system_collector(snapshot_system_report);
     app.status = "Ready.".to_string();
 
@@ -1218,14 +1506,14 @@ fn snapshot_app() -> App {
         telemetry.model_topology.write(b"A1 small");
         telemetry.model_profile.write(b"specialized");
         telemetry.model_message.write(b"wavenet_small loaded");
-        telemetry.model_details.write(b"48 kHz, 2 channels");
-        telemetry.rt_reason.write(b"isolated core selected");
-        telemetry.rt_housekeeping.write(b"Housekeeping CPUs: 0-1.");
+        telemetry.rt_reason.write(b"isolated core");
+        telemetry.rt_housekeeping.write(b"0-1");
         telemetry.blocks.store(1000, Ordering::Relaxed);
         telemetry
             .process_total_ns
             .store(2_000_000_000, Ordering::Relaxed);
     }
+    publish_wavenet_facts(&app);
     app.load_meter.update(1000, 2_000_000_000, 128, 48_000);
     app.engine.telemetry.blocks.store(1001, Ordering::Relaxed);
     app.engine
@@ -1266,9 +1554,15 @@ fn fill_model_selector(app: &mut App) {
     for name in ["amp.nam", "bass.nam", "clean.namb"] {
         std::fs::write(dir.path().join(name), b"model").expect("model fixture");
     }
+    let metadata = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models/metadata_full.nam"),
+    )
+    .expect("metadata fixture");
+    std::fs::write(dir.path().join("amp.nam"), metadata).expect("selected model fixture");
     app.models_dirs = vec![dir.path().to_path_buf()];
     app.reload_models(false);
     app.open_selector();
+    app.model_selector_guard = Some(dir);
 }
 
 fn fill_ir_selector(app: &mut App) {
@@ -1295,7 +1589,9 @@ fn fill_long_model_selector(app: &mut App) {
 }
 
 fn fill_device_selector(app: &mut App) {
-    app.devices = vec![test_device(0, "Test card A"), test_device(1, "Test card B")];
+    let mut named = test_device(4, "Test card A");
+    named.card_id = "U192k".to_string();
+    app.devices = vec![named, test_device(1, "Test card B")];
     app.selected_device = 0;
     app.device_open = true;
 }
@@ -1311,6 +1607,24 @@ fn screen_app(screen: &str) -> App {
             app.selected_control = 1;
         }
         "model" => app.page = Page::Model,
+        "model-details" => {
+            app.page = Page::Model;
+            app.details_open = true;
+            app.details_scroll = 0;
+        }
+        "model-details-nometa" => {
+            app.page = Page::Model;
+            app.details_open = true;
+            app.details_scroll = 0;
+            publish_fixture_facts(&app, "linear.nam");
+            app.engine
+                .telemetry
+                .model_path
+                .write(b"tests/fixtures/models/linear.nam");
+            app.engine.telemetry.model_arch.write(b"Linear");
+            app.engine.telemetry.model_topology.write(b"identity");
+            app.engine.telemetry.model_profile.write(b"specialized");
+        }
         "presets" => app.page = Page::Presets,
         "system" => {
             app.page = Page::System;
@@ -1324,6 +1638,32 @@ fn screen_app(screen: &str) -> App {
             app.preset_input = "my tone".to_string();
         }
         "help" => app.help_open = true,
+        "log" | "log-width-threshold" | "log-height-threshold" => {
+            for message in [
+                "wavenet_small loaded",
+                "Preset loaded: test (press a to apply the audio settings)",
+                "Audio restart: negotiating the new configuration…",
+                "Applied: THP/PM QoS/affinity  •  CPU 1023 / TID 4194304  •  err sched -1 aff -1",
+                "RT selection: isolated no  •  housekeeping -  •  reason least loaded",
+                "Memory not locked: the memlock limit is 65536 KiB; set it to unlimited to lock memory.",
+                "Configuration refused: restored the previous audio configuration.",
+                "Bypass: on",
+                "Bypass: off",
+                "No cabinet loaded: choose an IR.",
+                "Command queue full: try again.",
+                "Audio engine stopped: restart nam-tui.",
+                "wavenet_small loaded",
+                "Audio alloc 0/0",
+            ] {
+                app.engine.log(message);
+            }
+            app.log_open = true;
+            app.log_scroll = usize::MAX;
+        }
+        "log-empty" => {
+            app.log_open = true;
+            app.log_scroll = usize::MAX;
+        }
         // States that the baseline snapshots never rendered.
         "amp-clip" => app.engine.telemetry.set_levels(1.0, 3, 1.0, 5),
         "amp-peak-boundary" => app.engine.telemetry.set_levels(1.0e-5, 0, 0.0, 0),
@@ -1495,6 +1835,204 @@ fn regenerate_ui_snapshots() {
             std::fs::write(snapshot_path(screen, width, height), text).expect("write snapshot");
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Style snapshots
+// ---------------------------------------------------------------------------
+
+/// Screens captured as style grids.  Each one reuses the exact `screen_app`
+/// state of its text snapshot at 120x40.
+const STYLE_SCREENS: &[&str] = &[
+    "amp",
+    "dsp",
+    "cabinet",
+    "audio",
+    "model",
+    "presets",
+    "system",
+    "model-selector",
+];
+
+/// Fixed table: one letter per concrete style (fg, bg, modifiers).  A cell
+/// whose style is absent fails with its screen, column, row and full style.
+fn style_table() -> Vec<(char, Color, Color, Modifier)> {
+    vec![
+        ('.', Color::Reset, Color::Reset, Modifier::empty()),
+        ('L', Color::Cyan, Color::Reset, Modifier::empty()),
+        ('V', Color::Reset, Color::Reset, Modifier::BOLD),
+        ('M', Color::DarkGray, Color::Reset, Modifier::empty()),
+        ('m', Color::DarkGray, Color::Reset, Modifier::BOLD),
+        ('K', Color::Green, Color::Reset, Modifier::BOLD),
+        ('k', Color::Green, Color::Reset, Modifier::empty()),
+        ('g', Color::Reset, Color::Green, Modifier::empty()),
+        ('W', Color::Yellow, Color::Reset, Modifier::empty()),
+        ('Y', Color::Yellow, Color::Reset, Modifier::BOLD),
+        ('E', Color::Red, Color::Reset, Modifier::BOLD),
+        ('e', Color::Red, Color::Reset, Modifier::empty()),
+        ('A', Color::Cyan, Color::Reset, Modifier::BOLD),
+        (
+            'T',
+            Color::Cyan,
+            Color::Reset,
+            Modifier::BOLD | Modifier::UNDERLINED,
+        ),
+        (
+            'U',
+            Color::Reset,
+            Color::Reset,
+            Modifier::BOLD | Modifier::UNDERLINED,
+        ),
+        ('S', Color::White, Color::DarkGray, Modifier::BOLD),
+        ('F', Color::Blue, Color::Reset, Modifier::empty()),
+    ]
+}
+
+fn style_letter(
+    table: &[(char, Color, Color, Modifier)],
+    fg: Color,
+    bg: Color,
+    modifier: Modifier,
+) -> Option<char> {
+    table
+        .iter()
+        .find(|(_, table_fg, table_bg, table_modifier)| {
+            *table_fg == fg && *table_bg == bg && *table_modifier == modifier
+        })
+        .map(|(letter, ..)| *letter)
+}
+
+fn style_snapshot(app: &mut App, screen: &str) -> String {
+    app.no_color = false;
+    let backend = TestBackend::new(120, 40);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal.draw(|frame| app.draw(frame)).expect("draw");
+    let buffer = terminal.backend().buffer();
+    let table = style_table();
+    let mut grid = String::with_capacity(40 * 121);
+    let mut used = Vec::new();
+    for (index, cell) in buffer.content().iter().enumerate() {
+        let letter = style_letter(&table, cell.fg, cell.bg, cell.modifier).unwrap_or_else(|| {
+            panic!(
+                "screen {screen}: style not in table at column {} row {}: \
+                 fg={:?} bg={:?} modifier={:?}",
+                index % 120,
+                index / 120,
+                cell.fg,
+                cell.bg,
+                cell.modifier
+            )
+        });
+        if !used.contains(&letter) {
+            used.push(letter);
+        }
+        grid.push(letter);
+    }
+    let legend = table
+        .iter()
+        .map(|(letter, ..)| *letter)
+        .filter(|letter| used.contains(letter))
+        .map(|letter| letter.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut text = format!("# styles: {screen} 120x40\n# legend: {legend}\n");
+    for row in grid.chars().collect::<Vec<_>>().chunks(120) {
+        text.extend(row);
+        text.push('\n');
+    }
+    text
+}
+
+fn style_path(screen: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ui/styles")
+        .join(format!("{screen}-120x40.styles.txt"))
+}
+
+fn compare_style_snapshot(screen: &str, expected: &str, actual: &str) {
+    let expected_rows: Vec<&str> = expected.lines().collect();
+    let actual_rows: Vec<&str> = actual.lines().collect();
+    assert_eq!(
+        expected_rows.len(),
+        actual_rows.len(),
+        "screen {screen}: row count differs"
+    );
+    for (index, (want, got)) in expected_rows.iter().zip(actual_rows.iter()).enumerate() {
+        assert_eq!(
+            want, got,
+            "screen {screen}: row {index} differs\n\
+             expected: {want:?}\n\
+             actual:   {got:?}"
+        );
+    }
+}
+
+#[test]
+fn style_snapshots_match() {
+    for &screen in STYLE_SCREENS {
+        let path = style_path(screen);
+        let expected = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!(
+                "missing style snapshot {} ({error}); run \
+                 `cargo test --lib ui::tests::regenerate_style_snapshots -- --ignored --exact`",
+                path.display()
+            )
+        });
+        let mut app = screen_app(screen);
+        let actual = style_snapshot(&mut app, screen);
+        compare_style_snapshot(screen, &expected, &actual);
+    }
+}
+
+#[test]
+#[ignore = "rewrites the committed style fixtures"]
+fn regenerate_style_snapshots() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ui/styles");
+    std::fs::create_dir_all(&dir).expect("style snapshot directory");
+    for &screen in STYLE_SCREENS {
+        let mut app = screen_app(screen);
+        let text = style_snapshot(&mut app, screen);
+        std::fs::write(style_path(screen), text).expect("write style snapshot");
+    }
+}
+
+fn model_selector_selected_cell(app: &mut App) -> (Color, Color, Modifier) {
+    let backend = TestBackend::new(120, 40);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal.draw(|frame| app.draw(frame)).expect("draw");
+    let buffer = terminal.backend().buffer();
+    let width = buffer.area.width as usize;
+    for row in buffer.content().chunks(width) {
+        let text: String = row.iter().map(|cell| cell.symbol()).collect();
+        if let Some(column) = text.find("> amp").map(|index| index + 2) {
+            let cell = &row[column];
+            return (cell.fg, cell.bg, cell.modifier);
+        }
+    }
+    panic!("selected model row not found");
+}
+
+#[test]
+fn no_color_follows_the_no_color_org_rule() {
+    assert!(!theme::no_color(None));
+    assert!(!theme::no_color(Some("")));
+    assert!(theme::no_color(Some("1")));
+    assert!(theme::no_color(Some("0")));
+}
+
+#[test]
+fn selected_row_uses_reverse_video_with_no_color() {
+    let mut app = screen_app("model-selector");
+    app.no_color = true;
+    let (_, _, modifier) = model_selector_selected_cell(&mut app);
+    assert!(modifier.contains(Modifier::REVERSED));
+    assert!(modifier.contains(Modifier::BOLD));
+
+    app.no_color = false;
+    let (fg, bg, modifier) = model_selector_selected_cell(&mut app);
+    assert_eq!(fg, Color::White);
+    assert_eq!(bg, Color::DarkGray);
+    assert_eq!(modifier, Modifier::BOLD);
 }
 
 // T5 key handling.  Every expected value comes from the cited code; no value
@@ -1705,12 +2243,16 @@ fn ir_selector_key_handling() {
     assert_eq!(app.cab_path.as_deref(), Some(wav.as_path()));
     assert!(app.status.starts_with("Cabinet: "));
     assert!(app.engine.controls.cab_enabled());
-    assert!(matches!(audio.cab_requests.pop(), Some(CabCommand::Set(_))));
+    assert!(matches!(
+        audio.cab_requests.pop(),
+        Some(CabCommand::Set(..))
+    ));
 }
 
 fn test_device(card: i32, name: &str) -> DeviceInfo {
     DeviceInfo {
         card,
+        card_id: String::new(),
         device: 0,
         name: name.to_string(),
         playback: true,
@@ -1772,6 +2314,149 @@ fn device_selector_key_handling() {
     app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
     assert!(app.quit);
     assert!(matches!(audio.commands.pop(), Some(AudioCommand::Quit)));
+}
+
+#[test]
+fn q6b_saves_the_card_of_a_session_that_ran() {
+    let mut app = test_app();
+    app.stored_device = "hw:CARD=Z,DEV=0".to_string();
+    *lock(&app.engine.active_device) = "hw:4,0".to_string();
+    app.engine.telemetry.set_engine_state(EngineState::Running);
+    assert_eq!(app.current_settings().device, "hw:4,0");
+}
+
+#[test]
+fn q6b_failed_open_keeps_the_stored_card() {
+    let mut app = test_app();
+    app.stored_device = "hw:CARD=Z,DEV=0".to_string();
+    app.engine.telemetry.set_engine_state(EngineState::Error);
+    *lock(&app.engine.active_device) = String::new();
+    app.device = "hw:CARD=Y,DEV=0".to_string();
+    assert_eq!(app.current_settings().device, "hw:CARD=Z,DEV=0");
+}
+
+#[test]
+fn q6b_failed_open_without_settings_keeps_the_default_card() {
+    let mut app = test_app();
+    app.engine.telemetry.set_engine_state(EngineState::Error);
+    *lock(&app.engine.active_device) = String::new();
+    app.device = "hw:CARD=Y,DEV=0".to_string();
+    assert_eq!(app.current_settings().device, "hw:0,0");
+}
+
+#[test]
+fn q6b_keeps_the_last_card_that_ran_when_a_later_open_fails() {
+    let mut app = test_app();
+    app.stored_device = "hw:CARD=Z,DEV=0".to_string();
+    *lock(&app.engine.active_device) = "hw:4,0".to_string();
+    app.engine.telemetry.set_engine_state(EngineState::Running);
+    let _ = render_size(&mut app, 120, 40);
+
+    // The next session opened Y but never reached Running, then stopped.
+    *lock(&app.engine.active_device) = "hw:CARD=Y,DEV=0".to_string();
+    app.engine.telemetry.set_engine_state(EngineState::Error);
+    app.device = "hw:CARD=Y,DEV=0".to_string();
+    assert_eq!(app.current_settings().device, "hw:4,0");
+}
+
+#[test]
+fn q6b_saves_the_latest_successful_reconfiguration() {
+    let mut app = test_app();
+    *lock(&app.engine.active_device) = "hw:4,0".to_string();
+    app.engine.telemetry.set_engine_state(EngineState::Running);
+    assert_eq!(app.current_settings().device, "hw:4,0");
+
+    *lock(&app.engine.active_device) = "hw:CARD=Y,DEV=0".to_string();
+    assert_eq!(app.current_settings().device, "hw:CARD=Y,DEV=0");
+}
+
+#[test]
+fn q6b_preset_saved_while_the_engine_is_in_error_keeps_the_stored_card() {
+    let preset_dir = TempDir::new("q6b-preset");
+    let (mut app, _audio, _ir_dir) = app_with_presets(preset_dir.path());
+    app.stored_device = "hw:CARD=Z,DEV=0".to_string();
+    app.engine.telemetry.set_engine_state(EngineState::Error);
+    *lock(&app.engine.active_device) = String::new();
+    app.device = "hw:CARD=Y,DEV=0".to_string();
+
+    app.page = Page::Presets;
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+    for character in "q6b".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+    let saved = Settings::load_preset(Some(preset_dir.path()), "q6b")
+        .expect("load preset")
+        .expect("present");
+    assert_eq!(saved.device, "hw:CARD=Z,DEV=0");
+    assert_eq!(app.status, "Preset saved: q6b");
+}
+
+#[test]
+fn device_selector_finds_the_active_card_by_number_or_name() {
+    let mut named = test_device(4, "A");
+    named.card_id = "U192k".to_string();
+    let devices = vec![named, test_device(1, "B")];
+
+    for active in ["hw:4,0", "hw:CARD=U192k,DEV=0", "hw:U192k,0", "4"] {
+        assert_eq!(
+            active_device_index(&devices, active),
+            Some(0),
+            "active {active:?}"
+        );
+    }
+    assert_eq!(active_device_index(&devices, "hw:1,0"), Some(1));
+    assert_eq!(active_device_index(&devices, "hw:9,0"), None);
+    assert_eq!(active_device_index(&devices, "not a device"), None);
+}
+
+#[test]
+fn device_selector_selects_the_active_card_when_it_opens() {
+    let mut app = test_app();
+    let mut named = test_device(4, "A");
+    named.card_id = "U192k".to_string();
+    app.devices = vec![named, test_device(1, "B")];
+
+    app.device = "hw:CARD=U192k,DEV=0".to_string();
+    app.sync_selected_device();
+    assert_eq!(app.selected_device, 0);
+
+    app.device = "hw:1,0".to_string();
+    app.sync_selected_device();
+    assert_eq!(app.selected_device, 1);
+
+    app.device = "hw:9,0".to_string();
+    app.selected_device = 1;
+    app.sync_selected_device();
+    assert_eq!(app.selected_device, 0);
+}
+
+#[test]
+fn device_selector_saves_the_card_name() {
+    let (mut app, _audio) = test_app_with_queues();
+    let mut named = test_device(4, "A");
+    named.card_id = "U192k".to_string();
+    app.devices = vec![named, test_device(1, "B")];
+    app.selected_device = 0;
+    app.device_open = true;
+
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.device, "hw:CARD=U192k,DEV=0");
+    assert!(app.audio_dirty);
+    assert_eq!(
+        app.status,
+        "Target device: hw:CARD=U192k,DEV=0 (press a to apply)"
+    );
+    assert!(!app.device_open);
+}
+
+#[test]
+fn device_selector_shows_the_form_it_will_save() {
+    let mut app = screen_app("device-selector-wide");
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("hw:CARD=U192k,DEV=0  Test card A"), "{text}");
+    assert!(text.contains("hw:1,0  Test card B"), "{text}");
 }
 
 // presets.rs:15-46 (typing, Backspace, Enter, Esc, length cap) and
@@ -1970,10 +2655,1077 @@ fn selector_delete_f5_and_plain_u() {
     assert_eq!(app.filtered.len(), 0);
 }
 
+#[test]
+fn model_selector_footer_names_ctrl_u_and_f5() {
+    let mut app = screen_app("model-selector");
+    let text = render_size(&mut app, 120, 40);
+    assert!(
+        text.contains("↑↓ select  •  Enter load  •  Ctrl-U clear  •  F5 rescan"),
+        "{text}"
+    );
+    assert!(!text.contains("Backspace clear"), "{text}");
+}
+
+#[test]
+fn device_selector_footer_says_choose() {
+    let mut app = screen_app("device-selector-wide");
+    let text = render_size(&mut app, 120, 40);
+    assert!(
+        text.contains("↑↓ select  Enter choose  r rescan  Esc close"),
+        "{text}"
+    );
+    assert!(!text.contains("Enter apply"), "{text}");
+}
+
+#[test]
+fn footer_keeps_the_help_line_when_messages_overflow() {
+    let mut app = screen_app("footer-loader-alsa");
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("? help"), "{text}");
+    assert!(text.contains("ALSA: alsa note"), "{text}");
+    assert!(!text.contains("Loader: loader note"), "{text}");
+}
+
+#[test]
+fn selector_footers_fit_at_sixty_by_eighteen() {
+    let mut app = screen_app("model-selector");
+    let text = render_size(&mut app, 60, 18);
+    assert!(text.contains("Ctrl-U") && text.contains("rescan"), "{text}");
+    let mut app = screen_app("device-selector-wide");
+    let text = render_size(&mut app, 60, 18);
+    assert!(
+        text.contains("choose") && text.contains("Esc close"),
+        "{text}"
+    );
+}
+
+#[test]
+fn system_footer_matches_the_system_keys() {
+    let mut app = test_app();
+    app.page = Page::System;
+    let text = render_size(&mut app, 120, 40);
+    assert!(
+        text.contains(
+            "Tab page  ↑↓  a apply  b bypass  m models  r refresh  l log  ? help  q quit"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("↑↓/←→"), "{text}");
+}
+
+#[test]
+fn footer_names_the_log_key() {
+    let mut app = screen_app("amp");
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("l log"), "{text}");
+}
+
+#[test]
+fn footer_keeps_the_help_line_at_sixty_by_eighteen() {
+    let mut app = screen_app("footer-loader-alsa");
+    let text = render_size(&mut app, 60, 18);
+    assert!(text.contains("l log") && text.contains("q quit"), "{text}");
+}
+
+#[test]
+fn log_opens_and_closes_with_each_key_without_quitting() {
+    for close in [
+        KeyCode::Esc,
+        KeyCode::Char('l'),
+        KeyCode::Char('q'),
+        KeyCode::Enter,
+    ] {
+        let mut app = test_app();
+        app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+        assert!(app.log_open);
+        app.handle_key(KeyEvent::new(close, KeyModifiers::NONE));
+        assert!(!app.log_open);
+        assert!(!app.quit);
+    }
+}
+
+#[test]
+fn log_cleans_control_and_escape_characters_before_display() {
+    let mut app = test_app();
+    app.engine
+        .log("model \u{1b}[31mred\u{1b}[0m \u{7} bell \u{202e} bidi");
+    app.log_open = true;
+    app.log_scroll = usize::MAX;
+    let text = render_size(&mut app, 100, 30);
+    assert!(
+        !text.contains('\u{1b}'),
+        "escape reached the log cells: {text:?}"
+    );
+    assert!(
+        !text.contains('\u{7}'),
+        "bell reached the log cells: {text:?}"
+    );
+    assert!(
+        !text.contains('\u{202e}'),
+        "bidi control reached the log cells: {text:?}"
+    );
+    assert!(
+        text.contains("model red bell bidi"),
+        "cleaned message missing: {text}"
+    );
+}
+
+#[test]
+fn log_shows_messages_oldest_to_newest_and_opens_at_recent() {
+    let mut app = test_app();
+    app.engine.log("message one");
+    app.engine.log("message two");
+    app.engine.log("message three");
+    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+    let text = render_size(&mut app, 120, 40);
+    let first = text.find("message one").expect("first message");
+    let second = text.find("message two").expect("second message");
+    let third = text.find("message three").expect("third message");
+    assert!(first < second && second < third, "{text}");
+    assert_eq!(app.log_scroll, 0, "three messages fit");
+
+    let mut app = test_app();
+    for index in 0..30 {
+        app.engine.log(format!("message {index}"));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("message 29"), "{text}");
+    assert!(!text.contains("message 0\n"), "{text}");
+    assert!(app.log_scroll > 0, "{text}");
+}
+
+#[test]
+fn log_scroll_stops_at_both_ends() {
+    let mut app = test_app();
+    for index in 0..40 {
+        app.engine.log(format!("message {index}"));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+    let _ = render_size(&mut app, 80, 24);
+    let bottom = app.log_scroll;
+    assert!(bottom > 0);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    let _ = render_size(&mut app, 80, 24);
+    assert_eq!(app.log_scroll, bottom);
+    app.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+    let _ = render_size(&mut app, 80, 24);
+    assert_eq!(app.log_scroll, 0);
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    let _ = render_size(&mut app, 80, 24);
+    assert_eq!(app.log_scroll, 0);
+    app.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+    let _ = render_size(&mut app, 80, 24);
+    assert_eq!(app.log_scroll, bottom);
+    app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+    let _ = render_size(&mut app, 80, 24);
+    assert!(app.log_scroll < bottom);
+}
+
+#[test]
+fn log_arrow_keys_move_one_line_from_the_middle() {
+    let mut app = test_app();
+    for index in 0..40 {
+        app.engine.log(format!("message {index}"));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+    let _ = render_size(&mut app, 80, 24);
+    app.log_scroll = 5;
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.log_scroll, 4);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.log_scroll, 5);
+}
+
+#[test]
+fn log_page_down_from_the_top_advances_one_page() {
+    let mut app = test_app();
+    for index in 0..40 {
+        app.engine.log(format!("message {index}"));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+    let _ = render_size(&mut app, 80, 24);
+    let page = app.log_page_height;
+    let bottom = app.log_scroll;
+    assert!(page > 0 && bottom > page);
+    app.log_scroll = 0;
+    app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    assert_eq!(app.log_scroll, page.min(bottom));
+}
+
+#[test]
+fn log_wraps_long_messages_and_words() {
+    let mut app = test_app();
+    app.engine.log("word ".repeat(30));
+    app.engine.log("x".repeat(600));
+    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+    let _ = render_size(&mut app, 60, 18);
+    assert!(app.log_page_height > 0);
+    assert!(app.log_scroll > 0);
+    assert_eq!(wrapped_lines(&"word ".repeat(30), 20), 8);
+    assert_eq!(wrapped_lines(&"x".repeat(600), 20), 30);
+}
+
+#[test]
+fn log_empty_says_no_messages() {
+    let mut app = test_app();
+    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+    let text = render_size(&mut app, 80, 24);
+    assert!(text.contains("No messages yet."), "{text}");
+    assert_eq!(app.log_scroll, 0);
+}
+
 // header.rs:181: the compact In/Out line is Yellow when EITHER channel clips
 // (`input_peak >= 1.0 || output_peak >= 1.0`).  Only the style changes, so the
 // assertion reads cell colours: at 80x24 the compact header draws the line, at
 // 120x40 it is not drawn at all (show_levels = compact, mod.rs:527).
+#[test]
+fn header_counters_have_one_name_in_every_layout() {
+    for &(width, height, mode) in &[
+        (120u16, 40u16, "large"),
+        (80, 24, "compact"),
+        (77, 24, "narrow"),
+    ] {
+        let mut app = screen_app("amp");
+        let text = render_size(&mut app, width, height);
+        let expected: &[&str] = match mode {
+            "large" => &[
+                "Lat 12.0 ms",
+                "Xruns 0/0",
+                "Loads 4/0",
+                "Audio alloc 0/0",
+                "Clip 0/0",
+            ],
+            "compact" => &[
+                "Lat 12.0 ms",
+                "Xruns 0/0",
+                "Loads 4/0",
+                "Audio alloc 0/0",
+                "Clip 0/0",
+            ],
+            "narrow" => &["Lat 12.0 ms", "Xruns 0/0", "Loads 4/0"],
+            _ => unreachable!(),
+        };
+        for line in expected {
+            assert!(text.contains(line), "{mode}: missing {line:?}\n{text}");
+        }
+        let old: &[&str] = match mode {
+            "large" => &[
+                "lat 12.0",
+                "xr 0/0",
+                "models 4/0",
+                "  alloc 0/0",
+                "clip in/out",
+            ],
+            "compact" => &[
+                "xruns 0/0",
+                "models 4/0",
+                "alloc/dealloc 0/0",
+                "clip in/out",
+            ],
+            "narrow" => &["mod 4/0", "xr 0/0"],
+            _ => unreachable!(),
+        };
+        for line in old {
+            assert!(!text.contains(line), "{mode}: still has {line:?}");
+        }
+    }
+}
+
+#[test]
+fn help_explains_header_counters() {
+    let mut app = screen_app("amp");
+    app.help_open = true;
+    for &(width, height) in &[(120u16, 40u16), (80, 24)] {
+        let text = render_size(&mut app, width, height);
+        for line in [
+            "Xruns 0/0        capture / playback xruns",
+            "Clip 0/0         input / output clips",
+            "Loads 4/0        model loads started / failed",
+            "Audio alloc 0/0  audio thread allocations / frees (should be 0)",
+        ] {
+            assert!(
+                text.contains(line),
+                "{width}x{height}: missing help line {line:?}\n{text}"
+            );
+        }
+    }
+}
+
+fn signal_line(app: &mut App, label: &str) -> String {
+    let backend = TestBackend::new(120, 40);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal.draw(|frame| app.draw(frame)).expect("draw");
+    let buffer = terminal.backend().buffer();
+    let width = buffer.area.width as usize;
+    for cells in buffer.content().chunks(width) {
+        let left: String = cells[..46].iter().map(|cell| cell.symbol()).collect();
+        if let Some(start) = left.find(&format!("{label} ")) {
+            let end = left.rfind('│').expect("Signal right border");
+            return left[start..end].trim_end().to_string();
+        }
+    }
+    panic!("signal line {label} not found");
+}
+
+#[test]
+fn signal_level_bar_is_beside_the_label() {
+    let mut app = screen_app("amp");
+    let peak = app.engine.telemetry.input_peak();
+    let line = signal_line(&mut app, "Input");
+    let prefix = format!("Input  {:>6} dB  ", level_db(peak));
+    assert!(line.starts_with(&prefix), "{line:?}");
+    let bar = &line[prefix.len()..];
+    assert!(!bar.is_empty());
+    assert!(bar.chars().all(|c| c == '█' || c == '░'), "{bar:?}");
+    let width = bar.chars().count();
+    let filled = bar.chars().filter(|c| *c == '█').count();
+    assert_eq!(
+        filled,
+        (peak_ratio(peak) * width as f64).round() as usize,
+        "{line:?}"
+    );
+    assert_eq!(filled + bar.chars().filter(|c| *c == '░').count(), width);
+}
+
+#[test]
+fn signal_level_bar_extremes() {
+    let mut app = screen_app("amp");
+    app.engine.telemetry.set_levels(1.0, 0, 1.0, 0);
+    let line = signal_line(&mut app, "Input");
+    let bar = &line[line.find("dB  ").expect("prefix") + 4..];
+    assert!(!bar.is_empty());
+    assert!(bar.chars().all(|c| c == '█'), "{bar:?}");
+
+    app.engine.telemetry.set_levels(0.0, 0, 0.0, 0);
+    let line = signal_line(&mut app, "Input");
+    let bar = &line[line.find("dB  ").expect("prefix") + 4..];
+    assert!(!bar.is_empty());
+    assert!(bar.chars().all(|c| c == '░'), "{bar:?}");
+}
+
+#[test]
+fn signal_panel_has_no_gauge_label_style() {
+    let mut app = screen_app("amp");
+    let backend = TestBackend::new(120, 40);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal.draw(|frame| app.draw(frame)).expect("draw");
+    let buffer = terminal.backend().buffer();
+    for (index, cell) in buffer.content().iter().enumerate() {
+        assert!(
+            !(cell.fg == Color::Reset && cell.bg == Color::Green),
+            "gauge label style at column {} row {}",
+            index % 120,
+            index / 120
+        );
+    }
+}
+
+#[test]
+fn control_sequences_do_not_reach_model_and_ir_names() {
+    let dir = TempDir::new("control-names");
+    let model_path = dir.path().join("amp\x1b[31m\u{202e}.nam");
+    std::fs::write(&model_path, b"model").expect("model");
+
+    let mut app = screen_app("amp");
+    app.models_dirs = vec![dir.path().to_path_buf()];
+    app.reload_models(false);
+    app.open_selector();
+    let selector = render_size(&mut app, 120, 40);
+    assert!(!selector.contains("[31m"), "{selector}");
+    assert!(!selector.contains('\u{202e}'));
+
+    app.selector_open = false;
+    app.engine
+        .telemetry
+        .model_path
+        .write(model_path.to_string_lossy().as_bytes());
+    let header = render_size(&mut app, 120, 40);
+    assert!(!header.contains("[31m"), "{header}");
+    assert!(!header.contains('\u{202e}'));
+
+    let ir_path = PathBuf::from("/irs/cab\x1b[31m\u{202e}.wav");
+    app.ir_files = vec![ir_path.clone()];
+    app.ir_open = true;
+    let ir_selector = render_size(&mut app, 120, 40);
+    assert!(!ir_selector.contains("[31m"), "{ir_selector}");
+    assert!(!ir_selector.contains('\u{202e}'));
+
+    app.ir_open = false;
+    app.cab_path = Some(ir_path);
+    app.page = Page::Cabinet;
+    let cabinet = render_size(&mut app, 120, 40);
+    assert!(!cabinet.contains("[31m"), "{cabinet}");
+    assert!(!cabinet.contains('\u{202e}'));
+
+    app.page = Page::Model;
+    let model_page = render_size(&mut app, 120, 40);
+    assert!(!model_page.contains("[31m"), "{model_page}");
+    assert!(!model_page.contains('\u{202e}'));
+
+    app.engine
+        .telemetry
+        .model_message
+        .write("amp\x1b[31m\u{202e} loaded".as_bytes());
+    let footer = render_size(&mut app, 120, 40);
+    assert!(!footer.contains("[31m"), "{footer}");
+    assert!(!footer.contains('\u{202e}'));
+}
+
+#[test]
+fn model_summary_lines_match_the_snapshot_state() {
+    let mut app = screen_app("model");
+    let text = render_size(&mut app, 120, 40);
+    for line in [
+        "Model: Test Model — Steve",
+        "Gear: Darkglass Electronics Microtubes 900 v2  •  amp, clean",
+        "Architecture: WaveNet / A1 small, specialized  •  48000 Hz",
+        "Cost: 120 ns/sample (~61 µs/block at 4x)  •  2% of a P128 block",
+    ] {
+        assert!(text.contains(line), "missing {line:?} in\n{text}");
+    }
+}
+
+#[test]
+fn model_summary_without_metadata_uses_the_file_name_and_unknown_gear() {
+    let mut app = screen_app("model");
+    let telemetry = &app.engine.telemetry;
+    telemetry.model_has_metadata.store(false, Ordering::Relaxed);
+    telemetry.model_name.clear();
+    telemetry.model_author.clear();
+    telemetry.model_gear.clear();
+    telemetry.model_kind.clear();
+    telemetry.model_file_name.write(b"linear.nam");
+    telemetry.model_arch.write(b"Linear");
+    telemetry.model_topology.write(b"identity");
+    telemetry.model_profile.write(b"specialized");
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("Model: linear.nam"), "{text}");
+    assert!(text.contains("Gear: unknown"), "{text}");
+    assert!(!text.contains("Model: linear.nam — "), "{text}");
+}
+
+#[test]
+fn model_summary_is_one_line_without_a_model() {
+    let mut app = screen_app("model-none-adaptive-off");
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("Model: none"), "{text}");
+    assert!(!text.contains("Gear:"), "{text}");
+}
+
+#[test]
+fn model_summary_fits_the_six_lines_at_100x30() {
+    let mut app = screen_app("model");
+    let text = render_size(&mut app, 100, 30);
+    for line in [
+        "Model: Test Model — Steve",
+        "Gear: Darkglass Electronics Microtubes 900 v2",
+        "  •  amp, clean",
+        "Architecture: WaveNet / A1 small, specialized  •  48000 Hz",
+        "Cost: 120 ns/sample (~61 µs/block at 4x)",
+        "  •  2% of a P128 block",
+    ] {
+        assert!(text.contains(line), "missing {line:?} in\n{text}");
+    }
+}
+
+#[test]
+fn model_summary_is_hidden_at_80x24() {
+    let mut app = screen_app("model");
+    let text = render_size(&mut app, 80, 24);
+    assert!(!text.contains("Model: Test Model"), "{text}");
+    assert!(!text.contains("Gear:"), "{text}");
+}
+
+#[test]
+fn model_details_show_the_fixture_facts() {
+    let (facts, input_mult, output_mult, arch, topology, rate) = fixture_facts("metadata_full.nam");
+    let mut app = screen_app("model");
+    publish_fixture_facts(&app, "metadata_full.nam");
+    app.engine.telemetry.model_arch.write(arch.as_bytes());
+    app.engine
+        .telemetry
+        .model_topology
+        .write(topology.as_bytes());
+    app.engine.telemetry.model_profile.write(b"specialized");
+    app.engine
+        .telemetry
+        .model_sample_rate
+        .store(rate, Ordering::Relaxed);
+    app.page = Page::Model;
+    app.details_open = true;
+    let text = render_size(&mut app, 120, 40);
+    let input_db = 20.0 * input_mult.log10();
+    let output_db = 20.0 * output_mult.log10();
+    for line in [
+        "Declared by the creator".to_string(),
+        "  Name          Fixture Full".to_string(),
+        "  Author        nam-tui tests".to_string(),
+        "  Gear          Test Make Test Model 1".to_string(),
+        "  Type          amp, clean".to_string(),
+        "  Date          2026-12-03".to_string(),
+        "  Levels        in 12.0 dBu, out 8.0 dBu".to_string(),
+        "  Loudness      -18.5 dB".to_string(),
+        "  Validation ESR 0.1250".to_string(),
+        "Read from the file".to_string(),
+        "  File          metadata_full.nam".to_string(),
+        "  Format        .nam".to_string(),
+        format!("  Architecture  {arch} / {topology}, specialized"),
+        format!("  Rate          {rate} Hz"),
+        "  Quality       fixed".to_string(),
+        "Measured at load".to_string(),
+        "  Cost          120 ns/sample (~61 µs/block at 4x)".to_string(),
+        "  Budget        2% of a P128 block".to_string(),
+        format!(
+            "  Memory        {:.1} MiB",
+            facts.memory_bytes as f64 / 1_048_576.0
+        ),
+        "Applied".to_string(),
+        format!("  Calibration   input {input_db:+.1} dB, output {output_db:+.1} dB"),
+    ] {
+        assert!(text.contains(&line), "missing {line:?} in\n{text}");
+    }
+}
+
+#[test]
+fn model_details_show_three_qualities_for_the_container() {
+    let mut app = screen_app("model");
+    publish_fixture_facts(&app, "slimmable_container.nam");
+    app.engine.telemetry.model_arch.write(b"LSTM");
+    app.engine.telemetry.model_topology.write(b"3 tiers");
+    app.engine.telemetry.model_profile.write(b"specialized");
+    app.page = Page::Model;
+    app.details_open = true;
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("  Quality       3 steps"), "{text}");
+}
+
+#[test]
+fn model_details_without_metadata_say_so() {
+    let mut app = screen_app("model");
+    publish_fixture_facts(&app, "linear.nam");
+    app.engine.telemetry.model_arch.write(b"Linear");
+    app.engine.telemetry.model_topology.write(b"identity");
+    app.engine.telemetry.model_profile.write(b"specialized");
+    app.engine
+        .telemetry
+        .model_sample_rate
+        .store(48_000, Ordering::Relaxed);
+    app.page = Page::Model;
+    app.details_open = true;
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("  No metadata in this file."), "{text}");
+    assert!(text.contains("  File          linear.nam"), "{text}");
+    assert!(text.contains("  Format        .nam"), "{text}");
+    assert!(text.contains("  Quality       fixed"), "{text}");
+    assert!(!text.contains("  Name          "), "{text}");
+}
+
+#[test]
+fn model_info_says_gear_unknown_when_either_operand_is_missing() {
+    let mut app = screen_app("model");
+    let (mut facts, ..) = fixture_facts("metadata_full.nam");
+    facts.has_metadata = false;
+    publish_facts(&app.engine.telemetry, &facts);
+    app.engine.telemetry.set_model_state(ModelState::Active);
+    app.page = Page::Model;
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("Gear: unknown"), "{text}");
+
+    let mut app = screen_app("model");
+    let (mut facts, ..) = fixture_facts("metadata_full.nam");
+    facts.gear = crate::nam::model::FixedText::from_text("");
+    publish_facts(&app.engine.telemetry, &facts);
+    app.engine.telemetry.set_model_state(ModelState::Active);
+    app.page = Page::Model;
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("Gear: unknown"), "{text}");
+}
+
+#[test]
+fn model_details_levels_show_one_unknown_side() {
+    let mut app = screen_app("model");
+    publish_fixture_facts(&app, "metadata_full.nam");
+    app.engine
+        .telemetry
+        .model_input_dbu
+        .store(f32::NAN.to_bits(), Ordering::Relaxed);
+    app.page = Page::Model;
+    app.details_open = true;
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("in unknown, out 8.0 dBu"), "{text}");
+}
+
+#[test]
+fn model_details_open_scroll_and_close() {
+    let mut app = screen_app("model");
+    app.selected_control = 2;
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.details_open);
+    let _ = render_size(&mut app, 80, 24);
+    let before = app.details_scroll;
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.details_scroll, before + 1);
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(!app.details_open);
+    assert!(!app.quit);
+}
+
+#[test]
+fn model_details_up_scrolls_back_and_stops_at_zero() {
+    let mut app = screen_app("model");
+    app.selected_control = 2;
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.details_open);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.details_scroll, 2);
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.details_scroll, 1);
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.details_scroll, 0);
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.details_scroll, 0);
+}
+
+#[test]
+fn model_details_backtab_closes_and_moves_to_the_previous_page() {
+    let mut app = screen_app("model");
+    app.selected_control = 2;
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    for _ in 0..4 {
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    }
+    assert_eq!(app.details_scroll, 4);
+    let previous = app.page.previous();
+    app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+    assert!(!app.details_open);
+    assert_eq!(app.details_scroll, 0);
+    assert_eq!(app.page, previous);
+}
+
+#[test]
+fn model_details_q_quits() {
+    let mut app = screen_app("model");
+    app.selected_control = 2;
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.details_open);
+    app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+    assert!(app.quit);
+}
+
+#[test]
+fn model_details_hint_is_a_single_line() {
+    // A taller hint Rect is clipped: Paragraph draws its one line at y.
+    let mut app = screen_app("model");
+    app.selected_control = 2;
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let text = render_size(&mut app, 120, 40);
+    assert_eq!(text.matches("↑↓ scroll  •  Esc close").count(), 1, "{text}");
+}
+
+#[test]
+fn model_details_rate_is_unknown_at_zero_and_shown_at_one() {
+    let mut app = screen_app("model");
+    publish_fixture_facts(&app, "metadata_full.nam");
+    app.engine.telemetry.set_model_state(ModelState::Active);
+    app.page = Page::Model;
+    app.details_open = true;
+
+    app.engine
+        .telemetry
+        .model_sample_rate
+        .store(0, Ordering::Relaxed);
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("  Rate          unknown"), "{text}");
+    assert!(!text.contains("Rate          0 Hz"), "{text}");
+
+    app.engine
+        .telemetry
+        .model_sample_rate
+        .store(1, Ordering::Relaxed);
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("  Rate          1 Hz"), "{text}");
+}
+
+#[test]
+fn model_details_close_when_the_page_changes() {
+    let mut app = screen_app("model");
+    app.selected_control = 2;
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.details_open);
+    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert!(!app.details_open);
+    assert_ne!(app.page, Page::Model);
+}
+
+#[test]
+fn adaptive_quality_line_is_visible_at_120x40() {
+    let mut app = screen_app("model");
+    let text = render_size(&mut app, 120, 40);
+    assert!(
+        text.contains("Quality: effective 85% / ceiling 100%  •  state Full"),
+        "{text}"
+    );
+}
+
+#[test]
+fn adaptive_quality_line_is_visible_at_100x30() {
+    let mut app = screen_app("model");
+    let text = render_size(&mut app, 100, 30);
+    assert!(
+        text.contains("Quality: effective 85% / ceiling 100%  •  state Full"),
+        "{text}"
+    );
+}
+
+#[test]
+fn adaptive_quality_line_tracks_the_adaptive_state() {
+    for (screen, state) in [
+        ("model-failed-adaptive-reduced", "Reduced"),
+        ("model-loading-adaptive-minimal", "Minimal"),
+    ] {
+        let mut app = screen_app(screen);
+        let text = render_size(&mut app, 120, 40);
+        let line = format!("Quality: effective 85% / ceiling 100%  •  state {state}");
+        assert!(
+            text.contains(&line),
+            "{screen}: missing {line:?} in\n{text}"
+        );
+    }
+}
+
+#[test]
+fn adaptive_quality_line_is_hidden_at_80x24() {
+    let mut app = screen_app("model");
+    let text = render_size(&mut app, 80, 24);
+    assert!(!text.contains("Quality: effective"), "{text}");
+}
+
+fn preview_app(dir: &Path) -> App {
+    let mut app = screen_app("amp");
+    app.models_dirs = vec![dir.to_path_buf()];
+    app.reload_models(false);
+    app.open_selector();
+    app
+}
+
+fn select_model(app: &mut App, name: &str) {
+    let index = app
+        .filtered
+        .iter()
+        .copied()
+        .find(|index| app.models[*index].name == name)
+        .unwrap_or_else(|| panic!("model {name} not found"));
+    app.selected_model = index;
+}
+
+fn copy_fixture(dir: &Path, name: &str) {
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/models")
+            .join(name),
+        dir.join(name),
+    )
+    .expect("copy fixture");
+}
+
+#[test]
+fn model_preview_shows_declared_metadata() {
+    let dir = TempDir::new("preview-meta");
+    copy_fixture(dir.path(), "metadata_full.nam");
+    let mut app = preview_app(dir.path());
+    select_model(&mut app, "metadata_full");
+    let text = render_size(&mut app, 120, 40);
+    for line in [
+        "Declared by the creator",
+        "  Name          Fixture Full",
+        "  Author        nam-tui tests",
+        "  Gear          Test Make Test Model 1",
+        "  Type          amp, clean",
+        "  Date          2026-12-03",
+        "  Levels        in 12.0 dBu, out 8.0 dBu",
+        "  Loudness      -18.5 dB",
+        "  Validation ESR 0.1250",
+    ] {
+        assert!(text.contains(line), "missing {line:?} in\n{text}");
+    }
+}
+
+#[test]
+fn model_preview_without_metadata_says_so() {
+    let dir = TempDir::new("preview-nometa");
+    copy_fixture(dir.path(), "linear.nam");
+    let mut app = preview_app(dir.path());
+    select_model(&mut app, "linear");
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("  No metadata in this file."), "{text}");
+}
+
+#[test]
+fn model_preview_reports_invalid_json() {
+    let dir = TempDir::new("preview-invalid");
+    std::fs::write(dir.path().join("invalid.nam"), b"{not json").expect("invalid file");
+    let mut app = preview_app(dir.path());
+    select_model(&mut app, "invalid");
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("Cannot read this file."), "{text}");
+}
+
+#[test]
+fn model_preview_skips_files_over_eight_mib() {
+    let dir = TempDir::new("preview-large");
+    let path = dir.path().join("large.nam");
+    let file = std::fs::File::create(&path).expect("large file");
+    file.set_len(crate::ui::model_preview::PREVIEW_MAX_BYTES + 1)
+        .expect("set length");
+    let mut app = preview_app(dir.path());
+    select_model(&mut app, "large");
+    let before = app.preview_reads;
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("Too large to preview."), "{text}");
+    assert_eq!(
+        app.preview_reads, before,
+        "peek must not run for a large file"
+    );
+}
+
+#[test]
+fn model_preview_cache_avoids_rereads_and_clears_on_rescan() {
+    let dir = TempDir::new("preview-cache");
+    copy_fixture(dir.path(), "metadata_full.nam");
+    copy_fixture(dir.path(), "linear.nam");
+    let mut app = preview_app(dir.path());
+    select_model(&mut app, "metadata_full");
+    let _ = render_size(&mut app, 120, 40);
+    assert_eq!(app.preview_reads, 1);
+    select_model(&mut app, "linear");
+    let _ = render_size(&mut app, 120, 40);
+    assert_eq!(app.preview_reads, 2);
+    select_model(&mut app, "metadata_full");
+    let _ = render_size(&mut app, 120, 40);
+    assert_eq!(app.preview_reads, 2, "cached selection must not reread");
+
+    app.reload_models(true);
+    select_model(&mut app, "metadata_full");
+    let _ = render_size(&mut app, 120, 40);
+    assert_eq!(app.preview_reads, 3, "rescan must clear the cache");
+
+    use std::io::Write;
+    let path = dir.path().join("metadata_full.nam");
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("open for append");
+    file.write_all(b" ").expect("append");
+    let _ = render_size(&mut app, 120, 40);
+    assert_eq!(app.preview_reads, 4, "a size change must reread");
+}
+
+#[test]
+fn model_preview_reads_a_file_at_exactly_eight_mib() {
+    // The literal pins the limit; PREVIEW_MAX_BYTES would follow the mutant.
+    let dir = TempDir::new("preview-exact-limit");
+    let path = dir.path().join("exact.nam");
+    let file = std::fs::File::create(&path).expect("exact file");
+    file.set_len(8_388_608).expect("set length");
+    let mut app = preview_app(dir.path());
+    select_model(&mut app, "exact");
+    let before = app.preview_reads;
+    let text = render_size(&mut app, 120, 40);
+    assert!(!text.contains("Too large to preview."), "{text}");
+    assert_eq!(app.preview_reads, before + 1, "a file at the limit is read");
+}
+
+#[test]
+fn model_preview_rejects_one_byte_over_eight_mib() {
+    let dir = TempDir::new("preview-over-limit");
+    let path = dir.path().join("over.nam");
+    let file = std::fs::File::create(&path).expect("over file");
+    file.set_len(8_388_609).expect("set length");
+    let mut app = preview_app(dir.path());
+    select_model(&mut app, "over");
+    let before = app.preview_reads;
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("Too large to preview."), "{text}");
+    assert_eq!(app.preview_reads, before, "over the limit must not be read");
+}
+
+#[test]
+fn model_preview_cache_rereads_when_only_the_modification_time_changes() {
+    let dir = TempDir::new("preview-mtime");
+    copy_fixture(dir.path(), "metadata_full.nam");
+    let mut app = preview_app(dir.path());
+    select_model(&mut app, "metadata_full");
+    let _ = render_size(&mut app, 120, 40);
+    assert_eq!(app.preview_reads, 1);
+
+    let path = dir.path().join("metadata_full.nam");
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("open");
+    let later = SystemTime::now() + Duration::from_secs(60);
+    file.set_times(std::fs::FileTimes::new().set_modified(later))
+        .expect("set mtime");
+    let _ = render_size(&mut app, 120, 40);
+    assert_eq!(
+        app.preview_reads, 2,
+        "a changed modification time must reread"
+    );
+}
+
+#[test]
+fn model_preview_cache_rereads_when_only_the_size_changes() {
+    let dir = TempDir::new("preview-size");
+    copy_fixture(dir.path(), "metadata_full.nam");
+    let mut app = preview_app(dir.path());
+    select_model(&mut app, "metadata_full");
+    let _ = render_size(&mut app, 120, 40);
+    assert_eq!(app.preview_reads, 1);
+
+    let path = dir.path().join("metadata_full.nam");
+    let original = std::fs::metadata(&path)
+        .expect("metadata")
+        .modified()
+        .expect("modified");
+    let length = std::fs::metadata(&path).expect("metadata").len();
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("open");
+    file.set_len(length + 1).expect("grow");
+    file.set_times(std::fs::FileTimes::new().set_modified(original))
+        .expect("restore mtime");
+    assert_eq!(
+        std::fs::metadata(&path)
+            .expect("metadata")
+            .modified()
+            .expect("modified"),
+        original,
+        "the restored mtime must be exact"
+    );
+    let _ = render_size(&mut app, 120, 40);
+    assert_eq!(
+        app.preview_reads, 2,
+        "a size change must reread even with the same mtime"
+    );
+}
+
+#[test]
+fn model_preview_lines_are_drawn_once_in_the_preview_area() {
+    // A taller preview Rect is clipped: Paragraph draws the same lines at y.
+    let dir = TempDir::new("preview-area-height");
+    copy_fixture(dir.path(), "metadata_full.nam");
+    let mut app = preview_app(dir.path());
+    select_model(&mut app, "metadata_full");
+    let text = render_size(&mut app, 120, 40);
+    assert_eq!(text.matches("Declared by the creator").count(), 1, "{text}");
+    let declared = text.find("Declared by the creator").expect("declared");
+    let last = text
+        .find("Validation ESR 0.1250")
+        .expect("last declared line");
+    assert!(declared < last, "{text}");
+}
+
+#[test]
+fn model_preview_is_hidden_when_the_list_is_empty() {
+    let dir = TempDir::new("preview-empty");
+    let mut app = preview_app(dir.path());
+    assert!(app.filtered.is_empty());
+    let text = render_size(&mut app, 120, 40);
+    assert!(!text.contains("Declared by the creator"), "{text}");
+}
+
+#[test]
+fn model_preview_below_keeps_ten_list_rows() {
+    assert_eq!(
+        crate::ui::model_preview::table_height_with_preview(30, 9),
+        Some(16)
+    );
+    assert_eq!(
+        crate::ui::model_preview::table_height_with_preview(17, 9),
+        None
+    );
+    assert_eq!(
+        crate::ui::model_preview::table_height_without_preview(17),
+        13
+    );
+}
+
+#[test]
+fn preview_table_height_keeps_ten_rows_at_the_boundary() {
+    use crate::ui::model_preview::{table_height_with_preview, table_height_without_preview};
+
+    // 24 - (2 + 2 + 1 + 9) = 10 rows: not enough, the preview is dropped.
+    assert_eq!(table_height_with_preview(24, 9), None);
+    assert_eq!(table_height_with_preview(25, 9), Some(11));
+    // 2 + 2 == 2 * 2, so the `+` -> `*` mutant on the two heights is equivalent.
+    assert_eq!(table_height_without_preview(3), 0);
+    assert_eq!(table_height_without_preview(4), 0);
+    assert_eq!(table_height_without_preview(5), 1);
+}
+
+#[test]
+fn model_selector_restores_the_pre_m3_model_column_and_puts_preview_below() {
+    let mut app = screen_app("model-selector");
+    let text = snapshot_text(&mut app, 120, 40);
+    let rows: Vec<&str> = text.lines().collect();
+    let header = rows
+        .iter()
+        .find(|row| row.contains("Model") && row.contains("Path"))
+        .expect("table header");
+    let model = header.find("Model").expect("Model header");
+    let path = header.find("Path").expect("Path header");
+    assert_eq!(path - model, 36, "pre-M3 Model column width");
+    let preview = rows
+        .iter()
+        .position(|row| row.contains("Declared by the creator"))
+        .expect("preview");
+    let last_model = rows
+        .iter()
+        .position(|row| row.contains("clean") && row.contains("clean.namb"))
+        .expect("last model row");
+    assert!(preview > last_model, "preview is not below the table");
+}
+
+#[test]
+fn model_preview_below_is_visible_at_100x40_and_hidden_at_80x24() {
+    let mut app = screen_app("model-selector");
+    let text = snapshot_text(&mut app, 100, 40);
+    assert!(text.contains("Declared by the creator"), "{text}");
+
+    let mut app = screen_app("model-selector");
+    let text = snapshot_text(&mut app, 80, 24);
+    assert!(!text.contains("Declared by the creator"), "{text}");
+    assert!(text.contains("clean.namb"), "{text}");
+}
+
+#[test]
+fn model_selector_without_preview_keeps_four_rows_for_filter_and_help() {
+    let dir = TempDir::new("selector-no-preview");
+    for index in 0..30 {
+        std::fs::write(dir.path().join(format!("m{index:02}.nam")), b"").expect("model file");
+    }
+    let mut app = preview_app(dir.path());
+    let text = render_size(&mut app, 80, 24);
+    let visible = text.matches(".nam").count();
+    assert_eq!(visible, 9, "{text}");
+}
+
+#[test]
+fn model_selector_temp_dir_is_removed_when_its_guard_drops() {
+    let mut app = screen_app("model-selector");
+    let path = app.models_dirs[0].clone();
+    assert!(
+        path.exists(),
+        "fixture directory must exist during the render"
+    );
+    let _ = snapshot_text(&mut app, 120, 40);
+    drop(app);
+    assert!(!path.exists(), "fixture directory survived the app guard");
+}
+
 #[test]
 fn header_clip_line_is_yellow_when_one_channel_clips() {
     for &(input, output, input_clips, output_clips, clipped) in &[
@@ -2089,4 +3841,23 @@ fn a6_load_preset_keeps_the_device_when_the_preset_one_is_invalid() {
 
     app.load_preset(1);
     assert_eq!(app.device, "hw:2,0");
+}
+
+#[test]
+fn a7_load_preset_canonicalizes_a_short_device() {
+    let preset_dir = TempDir::new("a7-preset");
+    Settings {
+        device: "U192k".to_string(),
+        model: None,
+        ir: None,
+        ..Settings::default()
+    }
+    .save_preset(Some(preset_dir.path()), "named")
+    .expect("save preset");
+
+    let (mut app, _audio, _ir_dir) = app_with_presets(preset_dir.path());
+    app.device = "hw:5,0".to_string();
+
+    app.load_preset(0);
+    assert_eq!(app.device, "hw:CARD=U192k,DEV=0");
 }

@@ -1,14 +1,14 @@
-┌───────────────────────────── nam-tui 0.3.0-dev.2 "Finländaren"  •  NAM guitar processor ─────────────────────────────┐|
+┌─────────────────────────────── nam-tui 0.0.0-test "Snapshot"  •  NAM guitar processor ───────────────────────────────┐|
 │ Amp  wavenet_small  [failed]   NAM WaveNet / A1 small   Quality 1.00                                                 │|
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked                        │|
-│ DSP 10.0%  p99 0.0%  max 0 µs  •  OS 4x  •  CAB on  •  lat 12.0 ms  •  xr 0/0                                        │|
-│ Loader active  •  models 4/0  •  alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                                         │|
+│ DSP 10.0%  p99 0.0%  max 0 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0                                     │|
+│ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                                    │|
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘|
  Amp | DSP | Cabinet | Audio | Model | Presets | System                                                                 |
 ┌────────────────── Signal ──────────────────┐┌─────────────────────────── Settings — Model ───────────────────────────┐|
-│ █████████████Input    -7.5 dB ███████      ││ > Choose       Enter                                                   │|
-│ ████████████Output    -8.6 dB ██████       ││   Rescan       Enter                                                   │|
-│ Clip 0/0  •  OS 4x  •  CAB on              ││                                                                        │|
+│ Input    -7.5 dB  █████████████████████░░░ ││ > Choose           Enter                                               │|
+│ Output   -8.6 dB  █████████████████████░░░ ││   Rescan           Enter                                               │|
+│ Clip 0/0  •  OS 4x  •  CAB on              ││   Details          Enter                                               │|
 │ Lat 12.0 ms  •  P128 B256 (2 p.)           ││                                                                        │|
 │ ┌ DSP load — 10.0% avg ──────────────────┐ ││                                                                        │|
 │ │                                        │ ││                                                                        │|
@@ -25,16 +25,16 @@
 │ │     #####     #####     #####     #####│ ││                                                                        │|
 │ │    ######    ######    ######    ######│ ││                                                                        │|
 │ │    ######    ######    ######    ######│ ││                                                                        │|
-│ │   #######   #######   #######   #######│ ││                                                                        │|
-│ │   #######   #######   #######   #######│ ││                                                                        │|
-│ │  ########  ########  ########  ########│ ││                                                                        │|
-│ │  ########  ########  ########  ########│ ││ Path: /models/wavenet_small.nam                                        │|
-│ │ ######### ######### ######### #########│ ││ Architecture: WaveNet / A1 small  •  profile specialized               │|
-│ │ ######### ######### ######### #########│ ││ Model cost: 120 ns/sample (~61 µs/block at 4x)                         │|
-│ └────────────────────────────────────────┘ ││ Quality: effective 85% / ceiling 100%  •  state Reduced                │|
+│ │   #######   #######   #######   #######│ ││ Model: Test Model — Steve                                              │|
+│ │   #######   #######   #######   #######│ ││ Gear: Darkglass Electronics Microtubes 900 v2  •  amp, clean           │|
+│ │  ########  ########  ########  ########│ ││ Architecture: WaveNet / A1 small, specialized  •  48000 Hz             │|
+│ │  ########  ########  ########  ########│ ││ Cost: 120 ns/sample (~61 µs/block at 4x)  •  2% of a P128 block        │|
+│ │ ######### ######### ######### #########│ ││ Quality: effective 85% / ceiling 100%  •  state Reduced                │|
+│ │ ######### ######### ######### #########│ ││                                                                        │|
+│ └────────────────────────────────────────┘ ││                                                                        │|
 └────────────────────────────────────────────┘└────────────────────────────────────────────────────────────────────────┘|
 ┌ Status ──────────────────────────────────────────────────────────────────────────────────────────────────────────────┐|
 │ > Ready.                                                                                                             │|
 │ Model: wavenet_small loaded                                                                                          │|
-│ Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit                                                         │|
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  l log  ? help  q quit                                                  │|
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘|

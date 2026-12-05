@@ -2,11 +2,13 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::ipc::{AudioCommand, ModelPath};
 use crate::models;
+use crate::text::clean_text;
 use crate::ui::App;
 
 impl App {
     pub(super) fn reload_models(&mut self, announce: bool) {
         self.models = models::scan_models(&self.models_dirs);
+        self.clear_model_previews();
         self.apply_filter();
         if announce {
             self.status = if self.models.is_empty() {
@@ -108,7 +110,7 @@ impl App {
             return;
         };
         if self.commands.push(AudioCommand::LoadModel(model)).is_ok() {
-            self.status = format!("Load requested: {}", entry.name);
+            self.status = format!("Load requested: {}", clean_text(&entry.name, usize::MAX));
             self.selector_open = false;
         } else {
             self.status = "Command queue full: try again.".to_string();

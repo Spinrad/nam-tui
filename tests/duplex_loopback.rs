@@ -1,6 +1,6 @@
 //! Local-only ALSA loopback smoke test. It is a no-op when snd-aloop is absent.
 
-use nam_tui::audio::duplex::Duplex;
+use nam_tui::Duplex;
 use neural_amp_modeler_rs::common::spsc::RtStatusFlags;
 
 fn loopback_available() -> bool {

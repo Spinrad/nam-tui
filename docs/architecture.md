@@ -45,10 +45,10 @@ single-producer/single-consumer contract is enforced by the compiler.
   models are then rebuilt with `try_slimmable_rebuild_from_pending` before
   delivery.
 - `LoadOutcome::Loaded` carries the model and its metadata.
-  `LoadOutcome::Failed` carries a path and a fixed-size message, so the audio
-  thread has nothing to allocate.
+  `LoadOutcome::Failed` carries the kind of load and a fixed-size message, so
+  the audio thread has nothing to allocate.
 - Metadata (`model_memory_bytes`, `loudness`, `input_level_dbu`,
-  `output_level_dbu`, `weights_layout`, dispatch profile) is formatted outside
+  `output_level_dbu`, dispatch profile) is formatted outside
   real time and published in the telemetry for the Model page.
 - If a load fails, the current model, if any, keeps playing; otherwise the
   model state becomes "failed".
@@ -96,16 +96,20 @@ smoothers, bypass crossfade, oversampling factor and sample rate. Each cycle:
 7. Apply the input gain: `input × 10^(input_dB / 20) × input_mult_adj`.
 8. Run `StaticModel::process()`, with oversampling or resampling when active.
 9. Apply `output_mult_adj` and the output gain `10^(output_dB / 20)`.
-10. Apply the cabinet IR.
-11. Mix dry and processed signals (10 ms bypass crossfade).
-12. Convert to the playback format and channels, wait for playback space and
+10. Apply the oversampling switch envelope to the processed signal (fade out,
+    hold at zero while the new filters start, fade in).
+11. Apply the cabinet IR.
+12. Mix dry and processed signals (10 ms bypass crossfade).
+13. Convert to the playback format and channels, wait for playback space and
     write one block.
-13. Update the telemetry (atomics and a 2048 × 10 µs histogram).
+14. Update the telemetry (atomics and a 2048 × 10 µs histogram).
 
 There is no parsing, allocation, mutex, disk write or logging on this path. The
 global allocation detector covers Rust allocations, including those of the
 linked engine; it does not cover native calls made by external libraries such
 as libasound.
+
+Functions that run on the audio thread carry `#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]`, and so do the functions called between the start of the streams and the loop (the promotion to `SCHED_FIFO` and the publication of its result); that stretch itself is a few lines of `run_inner`, checked by review. `clippy.toml` lists the calls they must not make: allocation, formatting, locks and blocking I/O. The lint checks every path at compile time, but only for the calls it can name: it cannot see `Clone::clone` on a `String` or `Vec`, conversions such as `to_vec` or `String::from`, or code inside NeuralAmpModeler-rs and libasound. The allocation audit checks at run time, on the paths the tests and sessions exercise, every Rust allocation on the audio thread, dependencies included.
 
 ### Gain smoothing
 
@@ -128,7 +132,7 @@ negotiated values (period, buffer, resulting number of periods) in the header.
 
 The UI keeps a target period and buffer. Changing the period adjusts the buffer
 to stay within bounds; changing the buffer moves in steps of one period.
-Nothing is applied until `a` or `Enter` is pressed.
+Nothing is applied until `a` is pressed.
 
 ## Gate and activation precision
 
@@ -162,12 +166,22 @@ the output gain, then retires the previous adapter to the loader.
 
 The partition latency is added to the dry-path delay to keep the bypass
 aligned. Replacing an IR crossfades over 10 ms; removing it crossfades to the
-dry signal. A new IR, or an IR switched back on, first runs for its partition
-latency at zero weight, so its first output is never mixed in mid-ramp. IR
-changes wait until the current transition has finished. The previous IR is
+dry signal. A new IR, or an IR switched back on, first runs at zero weight for
+its own length, up to 8192 samples (about 170 ms), so the fade mixes in its
+settled output rather than the start-up of its convolution. For a longer IR, the
+part of its tail beyond 8192 samples is still building up when the fade starts.
+IR changes wait until the current transition has finished. The previous IR is
 retired at the end of the crossfade and its tail is not replayed; an IR that is
 switched off is reset, so it never replays old audio when switched back on. No
 IR is loaded or freed on the audio thread.
+
+The dry delay matches the latency of the processed chain (oversampling,
+resampler, cabinet), so the bypass crossfade mixes aligned signals. A new delay
+is applied only when the dry weight is zero at the start of a block, or on the
+first block of a session: while the dry signal can be heard, a change of chain
+latency is held, and the bypassed signal never jumps. The oversampling
+transition gain applies to the processed signal only, so changing oversampling
+while bypassed is silent.
 
 `RtStatusFlags` are shared with oversampling and the cabinet. Contract
 violations, non-finite input and sub-block errors are read once per block and
@@ -202,12 +216,18 @@ With `--rt-hardening`, the UI and loader threads are pinned to the
 ## Shared messages
 
 `SharedText` is an array of `AtomicU8` with a sequence counter (seqlock) and a
-`try_lock` write guard. The UI reader never blocks: it copies the bytes, issues
-a `fence(Acquire)`, then re-reads the sequence and retries if a write happened
-in between, so it cannot return a torn value. An audio-thread writer that fails
-to take the guard drops its update. Channels are separate: `model_message`
-(audio), `loader_message` (loader), `notice` (audio) and `alsa_message` (ALSA
-error callback). There is no non-atomic shared access.
+`try_lock` write guard. The UI reader takes no lock and retries while a write is
+in progress: it copies the bytes, issues a `fence(Acquire)`, then re-reads the
+sequence and retries if a write happened in between, so it cannot return a torn
+value. An audio-thread writer that fails to take the guard drops its update.
+Channels are separate: `model_message` (audio), `loader_message` (loader),
+`notice` (audio) and `alsa_message` (ALSA error callback). There is no
+non-atomic shared access.
+
+The engine and the loader also append their messages to a log ring
+(`EngineShared::log`, `src/shared.rs`), never from the real-time loop; the status
+bar shows the latest one, and the Log view (`l`) shows the last 64, oldest
+first.
 
 ## Real-time setup
 
@@ -215,17 +235,34 @@ error callback). There is no non-atomic shared access.
 `promote_sched_fifo`, `disable_thp`, `request_cpu_dma_latency`,
 `select_optimal_cpu_with_receipt`, `set_cpu_affinity` and
 `apply_housekeeping_affinity`. THP, PM QoS and CPU affinity are enabled by
-`--rt-hardening` or the persistent setting; scheduling and memory locking follow
-`--no-rt` and `--rt-priority`.
+`--rt-hardening` or the persistent setting; scheduling follows `--no-rt` and
+`--rt-priority`. Memory is locked only when real time is requested and
+`RLIMIT_MEMLOCK` is unlimited: with `MCL_FUTURE`, a finite limit can turn a later
+allocation into an abort, so nam-tui logs why it did not lock instead.
 
 Audio buffers, the dry delay line and the ALSA duplex are prepared per session.
 Each model owns its own 2× and 4× oversampling engines, allocated by the loader
 together with the model; the cabinet and the models survive session restarts.
-ALSA arming and the loader thread are set up before switching to `SCHED_FIFO`.
+A session starts under `SCHED_OTHER`: the PCMs are opened and configured, memory,
+THP, PM QoS and affinity are set up, the state is published and the set-up
+messages are logged, then the streams are prepared, linked, primed with two
+periods of silence and started. Only then does the thread switch to
+`SCHED_FIFO` and enter its loop; on the success path, nothing between the start
+of the streams and the loop allocates, locks, logs or waits. The loader thread,
+too, is set up before the switch.
 The audio thread drops back to `SCHED_OTHER` as soon as the session loop ends,
 before any error is formatted or logged and before ALSA is closed, at the start
 of each session and around `Duplex::recover_rt()`, so ALSA configuration never
 runs under FIFO.
+
+Every way of choosing a card (the option, the settings, presets and the card
+picker) goes through `device_spec`, which turns short forms into
+`hw:<n>,<dev>` or `hw:CARD=<id>,DEV=<dev>`; files only ever hold `hw:` forms.
+A card is saved only after a session using it has run.
+
+After a recovery, the thread's real policy is read back and published; if
+`SCHED_FIFO` could not be restored, a notice says so.
+
 THP, PM QoS and affinity settings are opt-in and documented as process-wide or
 system-wide.
 
@@ -241,6 +278,12 @@ header and in the Signal panel.
 
 Oversampling changes the sound of the model (it is not more faithful to the
 original capture), so it is presented as an optional high-quality mode.
+
+Changing the factor fades the processed signal out, holds it at zero while the
+new filters start from silence, then fades it back in. Each phase lasts 10 ms
+rounded up to whole blocks (10.7 ms at 128 frames, 21.3 ms at 1024). The
+envelope is applied before the cabinet, so the cabinet never receives the
+start-up of the new filters; the dry signal is not affected.
 
 ## Levels and clipping
 
@@ -299,8 +342,9 @@ second setup failure after a rollback.
 kernel version (≥ 6.3 required), architecture and instruction set
 (x86-64-v3), `/dev/snd`, cards and duplex PCMs, `RLIMIT_RTPRIO` against the
 requested priority, `RLIMIT_MEMLOCK`, and the model and IR directories. Each
-item is reported as `OK`, `WARN`, `FAIL` or `INFO`; the exit status is non-zero
-when at least one item fails. It does not replace a full real-time audit.
+item is reported as `OK`, `INFO`, `TIP`, `WARN`, `FAIL` or `??` (unknown); the
+exit status is non-zero when at least one item fails. It does not replace a full
+real-time audit.
 
 The loader thread is created before the audio thread switches to `SCHED_FIFO`
 and forces `SCHED_OTHER` when it starts, so it stays safe if its lifecycle
@@ -325,7 +369,7 @@ keeps a draft (`period`, `buffer`, `input_channel`, device, RT priority), and
    is read again for a period or buffer change.
 
 An open error during setup restores the last valid session; a runtime error
-after startup is fatal. Parameters stay drafts until `a` or `Enter` is pressed.
+after startup is fatal. Parameters stay drafts until `a` is pressed.
 
 ## Initial model
 
@@ -343,7 +387,7 @@ The quality target is an atomic value between 0 and 1 set by the UI.
   path. The loader reloads the model and applies the quality outside real time
   (see Model loading). The current model keeps playing until the new one is
   installed, then the two are crossfaded over 10 ms and the old one is retired.
-- Models without slimmable support show "not adjustable", and no reload is
+- Models without slimmable support show "fixed", and no reload is
   started.
 - The nam-rs `AdaptiveCompute` state machine runs in the manager:
   - `Off`: no adaptation;
@@ -424,7 +468,8 @@ telemetry shows it.
 - Input and output gains: atomic targets, 10 ms smoothing (see Gain smoothing).
 - Model calibration: fixed multipliers applied around the model.
 - Bypass: the model keeps running; linear dry/processed crossfade over 480
-  samples at 48 kHz (10 ms). The dry signal is the raw input at unity gain.
+  samples at 48 kHz (10 ms). The dry signal is the input after the noise gate,
+  at unity gain, delayed to line up with the processed signal.
 
 ## Telemetry
 

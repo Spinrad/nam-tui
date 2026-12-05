@@ -101,6 +101,7 @@ impl SystemReport {
     }
 
     /// Worst Warn/Fail; Info, Hint, Ok and Unknown never raise the global state.
+    #[cfg(test)]
     pub fn overall(&self) -> Option<Status> {
         self.checks
             .iter()

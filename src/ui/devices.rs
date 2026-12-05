@@ -21,15 +21,16 @@ impl App {
             .flat_map(|card| card.devices)
             .filter(|device| device.playback && device.capture)
             .collect();
-        self.selected_device = self
-            .devices
-            .iter()
-            .position(|device| device.hw_name() == self.device)
-            .unwrap_or(0);
+        self.sync_selected_device();
         if self.devices.is_empty() {
             self.status = "No duplex hw: PCM found.".to_string();
         }
         self.device_open = true;
+    }
+
+    pub(super) fn sync_selected_device(&mut self) {
+        let active = self.audio_device();
+        self.selected_device = active_device_index(&self.devices, &active).unwrap_or(0);
     }
 
     pub(super) fn handle_device_key(&mut self, key: KeyEvent) {
@@ -50,7 +51,7 @@ impl App {
             KeyCode::Char('r') => self.open_device_selector(),
             KeyCode::Enter => {
                 if let Some(device) = self.devices.get(self.selected_device) {
-                    self.device = device.hw_name();
+                    self.device = device.canonical_name();
                     self.audio_dirty = true;
                     self.status = format!("Target device: {} (press a to apply)", self.device);
                 }
@@ -59,4 +60,12 @@ impl App {
             _ => {}
         }
     }
+}
+
+/// Finds the entry that names `active`, whichever spelling was saved.
+pub(super) fn active_device_index(devices: &[devices::DeviceInfo], active: &str) -> Option<usize> {
+    let active = crate::device_spec::canonical_device(active).ok()?;
+    devices
+        .iter()
+        .position(|device| device.hw_name() == active || device.canonical_name() == active)
 }

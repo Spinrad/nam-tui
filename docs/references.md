@@ -93,10 +93,11 @@ the principles were kept.
 - [ALSA low latency howto](https://www.alsa-project.org/wiki/Low_latency_howto)
 
 Takeaways: SCHED_FIFO is requested with a configurable priority (70 by default,
-not a hard-coded 90) and PREEMPT_RT is not required. `mlockall()` is attempted
-and a failure is reported. CPU latency PM QoS, CPU affinity and transparent huge
-pages are only changed with `--rt-hardening`. IRQ priorities, the CPU governor
-and kernel parameters are never changed by nam-tui.
+not a hard-coded 90) and PREEMPT_RT is not required. `mlockall()` is called only
+when real time is requested and the memlock limit is unlimited; otherwise the
+log says why memory was not locked. CPU latency PM QoS, CPU affinity and
+transparent huge pages are only changed with `--rt-hardening`. IRQ priorities,
+the CPU governor and kernel parameters are never changed by nam-tui.
 
 - [A Preliminary Assessment of the Real-Time Capabilities of Real-Time Linux on Raspberry Pi 5](https://antonio.paolillo.be/publications/workshops/ecrtsOspert2024_dewit_rtlinux_paper.pdf)
   (Dewit, Paolillo, Goossens, OSPERT 2024) and its

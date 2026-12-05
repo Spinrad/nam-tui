@@ -30,12 +30,14 @@ impl<const N: usize> Default for AlignedF32<N> {
 impl<const N: usize> Deref for AlignedF32<N> {
     type Target = [f32; N];
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 
 impl<const N: usize> DerefMut for AlignedF32<N> {
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
     }
@@ -46,6 +48,7 @@ impl<const N: usize> AlignedBytes<N> {
         Self([0; N])
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn as_slice(&self) -> &[u8] {
         &self.0
     }
@@ -60,12 +63,14 @@ impl<const N: usize> Default for AlignedBytes<N> {
 impl<const N: usize> Deref for AlignedBytes<N> {
     type Target = [u8; N];
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 
 impl<const N: usize> DerefMut for AlignedBytes<N> {
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
     }

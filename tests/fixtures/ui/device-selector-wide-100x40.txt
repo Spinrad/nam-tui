@@ -1,13 +1,13 @@
-┌─────────────────── nam-tui 0.3.0-dev.2 "Finländaren"  •  NAM guitar processor ───────────────────┐|
+┌───────────────────── nam-tui 0.0.0-test "Snapshot"  •  NAM guitar processor ─────────────────────┐|
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality 1.00                             │|
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │|
-│ DSP 10.0%  p99 0.0%  max 0 µs  •  OS 4x  •  CAB on  •  lat 12.0 ms  •  xr 0/0                    │|
-│ Loader active  •  models 4/0  •  alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                     │|
+│ DSP 10.0%  p99 0.0%  max 0 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0                 │|
+│ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                │|
 └──────────┌──────────────────────────── Duplex hw: devices ────────────────────────────┐──────────┘|
- Amp | DSP │ > hw:0,0  Test card A                                                      │           |
+ Amp | DSP │ > hw:CARD=U192k,DEV=0  Test card A                                         │           |
 ┌──────────│   hw:1,0  Test card B                                                      │──────────┐|
-│ █████████│                                                                            │          │|
-│ ████████O│                                                                            │          │|
+│ Input    │                                                                            │          │|
+│ Output   │                                                                            │          │|
 │ Clip 0/0 │                                                                            │          │|
 │ Lat 12.0 │                                                                            │          │|
 │ ┌ DSP loa│                                                                            │          │|
@@ -30,11 +30,11 @@
 │ │  ######│                                                                            │          │|
 │ │  ######│                                                                            │          │|
 │ │ #######│                                                                            │          │|
-│ │ #######│ ↑↓ select  Enter apply  r rescan  Esc close                                │          │|
+│ │ #######│ ↑↓ select  Enter choose  r rescan  Esc close                               │          │|
 │ └────────│                                                                            │          │|
 └──────────└────────────────────────────────────────────────────────────────────────────┘──────────┘|
 ┌ Status ──────────────────────────────────────────────────────────────────────────────────────────┐|
 │ > Ready.                                                                                         │|
 │ Model: wavenet_small loaded                                                                      │|
-│ Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit                                     │|
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  l log  ? help  q quit                              │|
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘|

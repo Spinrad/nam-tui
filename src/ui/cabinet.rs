@@ -52,8 +52,8 @@ impl App {
     }
 
     pub(super) fn load_ir_path(&mut self, path: PathBuf, normalize: bool) {
-        let adapter = match build_cab_adapter(&path, normalize) {
-            Ok(adapter) => adapter,
+        let (adapter, ir_len) = match build_cab_adapter(&path, normalize) {
+            Ok(pair) => pair,
             Err(message) => {
                 self.status = message;
                 return;
@@ -67,7 +67,11 @@ impl App {
             self.status = "Invalid IR name.".to_string();
             return;
         };
-        if self.cab_requests.push(CabCommand::Set(adapter)).is_ok() {
+        if self
+            .cab_requests
+            .push(CabCommand::Set(adapter, ir_len))
+            .is_ok()
+        {
             self.cab_path = Some(path);
             self.cab_normalize = normalize;
             self.cab_latency = latency;
@@ -101,12 +105,13 @@ impl App {
 fn build_cab_adapter(
     path: &std::path::Path,
     normalize: bool,
-) -> Result<Box<CabSimAdapter>, String> {
+) -> Result<(Box<CabSimAdapter>, usize), String> {
     let ir =
         CabSimIr::load(path, 48_000, normalize).map_err(|error| format!("IR loading: {error}"))?;
+    let ir_len = ir.samples.len();
     let engine =
         ConvEngine::new(&ir.samples, CAB_PARTITION).map_err(|error| format!("IR: {error}"))?;
     CabSimAdapter::new(Box::new(engine))
-        .map(Box::new)
+        .map(|adapter| (Box::new(adapter), ir_len))
         .map_err(|error| format!("IR adapter: {error}"))
 }

@@ -6,6 +6,11 @@ use neural_amp_modeler_rs::models::StaticModel;
 
 use crate::ipc::ModelPath;
 
+#[cfg(test)]
+use neural_amp_modeler_rs::dsp::oversample::OversampleFactor;
+#[cfg(test)]
+use neural_amp_modeler_rs::models::NamModel;
+
 pub const MESSAGE_MAX: usize = 256;
 
 #[derive(Clone, Copy)]
@@ -64,6 +69,79 @@ impl LoadedNam {
     }
 }
 
+/// Builds the common test model; callers override only what varies.
+#[cfg(test)]
+impl LoadedNam {
+    pub(crate) fn for_test(
+        mut model: Box<StaticModel>,
+        sample_rate: u32,
+        max_block: Option<usize>,
+        path: &std::path::Path,
+    ) -> Self {
+        if let Some(max_block) = max_block {
+            model.set_max_buffer_size(max_block).expect("max buffer");
+            model.reset(sample_rate, max_block).expect("reset");
+        }
+        Self {
+            model,
+            sample_rate,
+            resampler: None,
+            os_x2: Box::new(OversampleEngine::new(OversampleFactor::X2, 1024).expect("x2")),
+            os_x4: Box::new(OversampleEngine::new(OversampleFactor::X4, 1024).expect("x4")),
+            os_factor: 0,
+            resample_carry: Vec::new(),
+            resample_carry_len: 0,
+            path: ModelPath::from_path(path).expect("path"),
+            quality: 1.0,
+            input_mult_adj: 1.0,
+            output_mult_adj: 1.0,
+            architecture: "Linear".to_string(),
+            topology: "test".to_string(),
+            dispatch_profile: "specialized",
+            supports_quality: false,
+            cost_ns_per_sample: 0.0,
+            facts: ModelFacts::empty(),
+        }
+    }
+
+    pub(crate) fn with_os_window(mut self, window: usize) -> Self {
+        self.os_x2 = Box::new(OversampleEngine::new(OversampleFactor::X2, window).expect("x2"));
+        self.os_x4 = Box::new(OversampleEngine::new(OversampleFactor::X4, window).expect("x4"));
+        self
+    }
+
+    pub(crate) fn with_resampler(mut self, resampler: NamResampler) -> Self {
+        self.resampler = Some(resampler);
+        self
+    }
+
+    pub(crate) fn with_resample_carry(mut self, len: usize) -> Self {
+        self.resample_carry = vec![0.0; len];
+        self
+    }
+
+    pub(crate) fn with_architecture(mut self, architecture: String) -> Self {
+        self.architecture = architecture;
+        self
+    }
+
+    pub(crate) fn with_topology(mut self, topology: &str) -> Self {
+        self.topology = topology.to_string();
+        self
+    }
+
+    pub(crate) fn with_dispatch_profile(mut self, dispatch_profile: &'static str) -> Self {
+        self.dispatch_profile = dispatch_profile;
+        self
+    }
+
+    pub(crate) fn with_calibration(mut self, input_mult_adj: f32, output_mult_adj: f32) -> Self {
+        self.input_mult_adj = input_mult_adj;
+        self.output_mult_adj = output_mult_adj;
+        self
+    }
+}
+
 /// Distinguishes a specialized compile-time kernel from a dynamic fallback.
 pub fn dispatch_profile(model: &StaticModel) -> &'static str {
     match model {
@@ -72,6 +150,71 @@ pub fn dispatch_profile(model: &StaticModel) -> &'static str {
         | StaticModel::WavenetDyn(_)
         | StaticModel::LstmDyn(_) => "dyn",
         _ => "specialized",
+    }
+}
+
+/// The declared part of a model's metadata, built from `NamMetadata`.
+#[derive(Clone, Copy)]
+pub struct DeclaredFacts {
+    pub has_metadata: bool,
+    pub name: FixedText,
+    pub author: FixedText,
+    pub gear: FixedText,
+    pub kind: FixedText,
+    pub date: FixedText,
+    pub input_dbu: Option<f32>,
+    pub output_dbu: Option<f32>,
+    pub loudness: Option<f32>,
+    pub training_esr: Option<f32>,
+}
+
+/// Facts about the loaded model, copied into fixed-size storage off the audio
+/// thread and published to telemetry without allocating.
+#[derive(Clone, Copy)]
+pub struct ModelFacts {
+    pub has_metadata: bool,
+    pub name: FixedText,
+    pub author: FixedText,
+    pub gear: FixedText,
+    pub kind: FixedText,
+    pub date: FixedText,
+    pub input_dbu: Option<f32>,
+    pub output_dbu: Option<f32>,
+    pub loudness: Option<f32>,
+    pub training_esr: Option<f32>,
+    pub file_name: FixedText,
+    pub format: FixedText,
+    /// Number of breakpoints (quality transition points).
+    pub quality_steps: u8,
+    /// Number of discrete qualities: breakpoints + 1, 0 when fixed.
+    pub quality_count: u8,
+    pub memory_bytes: u64,
+    pub input_mult_adj: f32,
+    pub output_mult_adj: f32,
+}
+
+impl ModelFacts {
+    #[cfg(test)]
+    pub fn empty() -> Self {
+        Self {
+            has_metadata: false,
+            name: FixedText::from_text(""),
+            author: FixedText::from_text(""),
+            gear: FixedText::from_text(""),
+            kind: FixedText::from_text(""),
+            date: FixedText::from_text(""),
+            input_dbu: None,
+            output_dbu: None,
+            loudness: None,
+            training_esr: None,
+            file_name: FixedText::from_text(""),
+            format: FixedText::from_text(""),
+            quality_steps: 0,
+            quality_count: 0,
+            memory_bytes: 0,
+            input_mult_adj: 1.0,
+            output_mult_adj: 1.0,
+        }
     }
 }
 
@@ -103,8 +246,8 @@ pub struct LoadedNam {
     pub supports_quality: bool,
     /// Measured steady-state inference cost, in nanoseconds per sample.
     pub cost_ns_per_sample: f32,
-    /// Preformatted metadata for the UI (rate, memory, loudness, levels).
-    pub details: String,
+    /// Facts built by the loader and published to the UI.
+    pub facts: ModelFacts,
 }
 
 // The failure variant carries a fixed-size path and message so that handling

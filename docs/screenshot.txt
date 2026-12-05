@@ -1,16 +1,16 @@
 == Amp ==
-┌─────────────────── nam-tui 0.3.0-dev.2 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.3 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
-│ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  lat 12.0 ms  •  xr 0/0                  │
-│ Loader active  •  models 4/0  •  alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                     │
+│ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
+│ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
  Amp | DSP | Cabinet | Audio | Model | Presets | System                                             
 ┌────────────── Signal ──────────────┐┌────────────────────── Settings — Amp ──────────────────────┐
-│ █████████Input    -7.5 dB ████     ││ > Input        -6.0 dB                                     │
-│ ████████Output    -8.6 dB ███      ││   Output       +3.0 dB                                     │
-│ Clip 0/0  •  OS 4x  •  CAB on      ││   Quality      fixed                                       │
-│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Bypass       OFF                                         │
+│ Input    -7.5 dB  ██████████████░░ ││ > Input            -6.0 dB                                 │
+│ Output   -8.6 dB  ██████████████░░ ││   Output           +3.0 dB                                 │
+│ Clip 0/0  •  OS 4x  •  CAB on      ││   Quality          fixed                                   │
+│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Bypass           OFF                                     │
 │ ┌ DSP load — 9.1% avg ───────────┐ ││                                                            │
 │ │                                │ ││                                                            │
 │ │                                │ ││                                                            │
@@ -25,29 +25,29 @@
 │ └────────────────────────────────┘ ││                                                            │
 └────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
 ┌ Status ──────────────────────────────────────────────────────────────────────────────────────────┐
-│ > 4 models found.                                                                                │
+│ > 7 models found.                                                                                │
 │ Model: wavenet_small loaded                                                                      │
-│ Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit                                     │
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  l log  ? help  q quit                              │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == DSP ==
-┌─────────────────── nam-tui 0.3.0-dev.2 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.3 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
-│ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  lat 12.0 ms  •  xr 0/0                  │
-│ Loader active  •  models 4/0  •  alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                     │
+│ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
+│ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
  Amp | DSP | Cabinet | Audio | Model | Presets | System                                             
 ┌────────────── Signal ──────────────┐┌────────────────────── Settings — DSP ──────────────────────┐
-│ █████████Input    -7.5 dB ████     ││ > Gate         OFF                                         │
-│ ████████Output    -8.6 dB ███      ││   Threshold    -60.0 dB                                    │
-│ Clip 0/0  •  OS 4x  •  CAB on      ││   Hysteresis   10.0 dB                                     │
-│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Hold         100 ms                                      │
-│ ┌ DSP load — 9.1% avg ───────────┐ ││   Release      30 ms                                       │
-│ │                                │ ││   Activation   Standard                                    │
-│ │                                │ ││   Oversampling 4x                                          │
-│ │                                │ ││   Adaptive qualityOff                                      │
-│ │                                │ ││   Quality lock Auto                                        │
+│ Input    -7.5 dB  ██████████████░░ ││ > Gate             OFF                                     │
+│ Output   -8.6 dB  ██████████████░░ ││   Threshold        -60.0 dB                                │
+│ Clip 0/0  •  OS 4x  •  CAB on      ││   Hysteresis       10.0 dB                                 │
+│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Hold             100 ms                                  │
+│ ┌ DSP load — 9.1% avg ───────────┐ ││   Release          30 ms                                   │
+│ │                                │ ││   Activation       Standard                                │
+│ │                                │ ││   Oversampling     4x                                      │
+│ │                                │ ││   Adaptive quality Off                                     │
+│ │                                │ ││   Quality lock     Auto                                    │
 │ │                                │ ││                                                            │
 │ │                                │ ││                                                            │
 │ │                                │ ││                                                            │
@@ -57,24 +57,24 @@
 │ └────────────────────────────────┘ ││ FTZ/DAZ restored: 0  •  retired leaks: 0                   │
 └────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
 ┌ Status ──────────────────────────────────────────────────────────────────────────────────────────┐
-│ > 4 models found.                                                                                │
+│ > 7 models found.                                                                                │
 │ Model: wavenet_small loaded                                                                      │
-│ Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit                                     │
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  l log  ? help  q quit                              │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Cabinet ==
-┌─────────────────── nam-tui 0.3.0-dev.2 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.3 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
-│ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  lat 12.0 ms  •  xr 0/0                  │
-│ Loader active  •  models 4/0  •  alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                     │
+│ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
+│ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
  Amp | DSP | Cabinet | Audio | Model | Presets | System                                             
 ┌────────────── Signal ──────────────┐┌──────────────────── Settings — Cabinet ────────────────────┐
-│ █████████Input    -7.5 dB ████     ││ > IR           cabinet-demo.wav                            │
-│ ████████Output    -8.6 dB ███      ││   Cabinet      ON                                          │
-│ Clip 0/0  •  OS 4x  •  CAB on      ││   Normalize    ON                                          │
-│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Remove       (press Enter)                               │
+│ Input    -7.5 dB  ██████████████░░ ││ > IR               cabinet-demo.wav                        │
+│ Output   -8.6 dB  ██████████████░░ ││   Cabinet          ON                                      │
+│ Clip 0/0  •  OS 4x  •  CAB on      ││   Normalize        ON                                      │
+│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Remove           (press Enter)                           │
 │ ┌ DSP load — 9.1% avg ───────────┐ ││                                                            │
 │ │                                │ ││                                                            │
 │ │                                │ ││                                                            │
@@ -89,86 +89,86 @@
 │ └────────────────────────────────┘ ││                                                            │
 └────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
 ┌ Status ──────────────────────────────────────────────────────────────────────────────────────────┐
-│ > 4 models found.                                                                                │
+│ > 7 models found.                                                                                │
 │ Model: wavenet_small loaded                                                                      │
-│ Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit                                     │
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  l log  ? help  q quit                              │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Audio ==
-┌─────────────────── nam-tui 0.3.0-dev.2 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.3 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
-│ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  lat 12.0 ms  •  xr 0/0                  │
-│ Loader active  •  models 4/0  •  alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                     │
+│ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
+│ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
  Amp | DSP | Cabinet | Audio | Model | Presets | System                                             
 ┌────────────── Signal ──────────────┐┌───────────────────── Settings — Audio ─────────────────────┐
-│ █████████Input    -7.5 dB ████     ││   Device       hw:CARD=U192k,DEV=0                         │
-│ ████████Output    -8.6 dB ███      ││ > Period       128 frames                                  │
-│ Clip 0/0  •  OS 4x  •  CAB on      ││   Periods      2                                           │
-│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Buffer       256 frames                                  │
-│ ┌ DSP load — 9.1% avg ───────────┐ ││   Channel      0                                           │
-│ │                                │ ││   RT priority  70                                          │
-│ │                                │ ││   Real-time    ON                                          │
-│ │                                │ ││   Hardening    OFF                                         │
+│ Input    -7.5 dB  ██████████████░░ ││   Device           hw:CARD=U192k,DEV=0                     │
+│ Output   -8.6 dB  ██████████████░░ ││ > Period           128 frames                              │
+│ Clip 0/0  •  OS 4x  •  CAB on      ││   Periods          2                                       │
+│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Buffer           256 frames                              │
+│ ┌ DSP load — 9.1% avg ───────────┐ ││   Channel          0                                       │
+│ │                                │ ││   RT priority      70                                      │
+│ │                                │ ││   Real-time        ON                                      │
+│ │                                │ ││   Hardening        ON                                      │
 │ │                                │ ││                                                            │
-│ │                                │ ││                                                            │
-│ │                                │ ││                                                            │
-│ │                                │ ││                                                            │
+│ │                                │ ││ Device: Enter opens the duplex hw: PCMs.                   │
 │ │                                │ ││ Target: hw:CARD=U192k,D…  P128  2 periods  B256            │
 │ │                                │ ││ Effective: P128  B256  (2 p.)  channel 0                   │
-│ │================================│ ││ Hardening: off  •  CPU 2 / TID 4242  •  err sched 0 aff 0  │
-│ └────────────────────────────────┘ ││ RT selection: isolated yes  •  housekeeping   •  reason    │
+│ │                                │ ││ Applied: THP/PM QoS/affinity  •  CPU 2 / TID 4242          │
+│ │                                │ ││   •  err sched 0 aff 0                                     │
+│ │================================│ ││ RT selection: isolated yes  •  housekeeping 0-1            │
+│ └────────────────────────────────┘ ││   •  reason isolated core                                  │
 └────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
 ┌ Status ──────────────────────────────────────────────────────────────────────────────────────────┐
-│ > 4 models found.                                                                                │
+│ > 7 models found.                                                                                │
 │ Model: wavenet_small loaded                                                                      │
-│ Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit                                     │
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  l log  ? help  q quit                              │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Model ==
-┌─────────────────── nam-tui 0.3.0-dev.2 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.3 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
-│ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  lat 12.0 ms  •  xr 0/0                  │
-│ Loader active  •  models 4/0  •  alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                     │
+│ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
+│ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
  Amp | DSP | Cabinet | Audio | Model | Presets | System                                             
 ┌────────────── Signal ──────────────┐┌───────────────────── Settings — Model ─────────────────────┐
-│ █████████Input    -7.5 dB ████     ││ > Choose       Enter                                       │
-│ ████████Output    -8.6 dB ███      ││   Rescan       Enter                                       │
-│ Clip 0/0  •  OS 4x  •  CAB on      ││                                                            │
+│ Input    -7.5 dB  ██████████████░░ ││ > Choose           Enter                                   │
+│ Output   -8.6 dB  ██████████████░░ ││   Rescan           Enter                                   │
+│ Clip 0/0  •  OS 4x  •  CAB on      ││   Details          Enter                                   │
 │ Lat 12.0 ms  •  P128 B256 (2 p.)   ││                                                            │
 │ ┌ DSP load — 9.1% avg ───────────┐ ││                                                            │
 │ │                                │ ││                                                            │
 │ │                                │ ││                                                            │
 │ │                                │ ││                                                            │
 │ │                                │ ││                                                            │
-│ │                                │ ││                                                            │
-│ │                                │ ││                                                            │
-│ │                                │ ││                                                            │
-│ │                                │ ││ Path: tests/fixtures/models/wavenet_small.nam              │
-│ │                                │ ││ Architecture: WaveNet / A1 small  •  profile specialized   │
-│ │================================│ ││ Model cost: 120 ns/sample (~61 µs/block at 4x)             │
+│ │                                │ ││ Model: Test Model — Steve                                  │
+│ │                                │ ││ Gear: Darkglass Electronics Microtubes 900 v2              │
+│ │                                │ ││   •  amp, clean                                            │
+│ │                                │ ││ Architecture: WaveNet / A1 small, specialized  •  48000 Hz │
+│ │                                │ ││ Cost: 120 ns/sample (~61 µs/block at 4x)                   │
+│ │================================│ ││   •  2% of a P128 block                                    │
 │ └────────────────────────────────┘ ││ Quality: effective 100% / ceiling 100%  •  state Off       │
 └────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
 ┌ Status ──────────────────────────────────────────────────────────────────────────────────────────┐
-│ > 4 models found.                                                                                │
+│ > 7 models found.                                                                                │
 │ Model: wavenet_small loaded                                                                      │
-│ Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit                                     │
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  l log  ? help  q quit                              │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Presets ==
-┌─────────────────── nam-tui 0.3.0-dev.2 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.3 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
-│ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  lat 12.0 ms  •  xr 0/0                  │
-│ Loader active  •  models 4/0  •  alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                     │
+│ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
+│ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
  Amp | DSP | Cabinet | Audio | Model | Presets | System                                             
 ┌────────────── Signal ──────────────┐┌──────────────────── Settings — Presets ────────────────────┐
-│ █████████Input    -7.5 dB ████     ││ > Save         s / Enter                                   │
-│ ████████Output    -8.6 dB ███      ││                                                            │
+│ Input    -7.5 dB  ██████████████░░ ││ > Save             s / Enter                               │
+│ Output   -8.6 dB  ██████████████░░ ││                                                            │
 │ Clip 0/0  •  OS 4x  •  CAB on      ││                                                            │
 │ Lat 12.0 ms  •  P128 B256 (2 p.)   ││                                                            │
 │ ┌ DSP load — 9.1% avg ───────────┐ ││                                                            │
@@ -185,31 +185,31 @@
 │ └────────────────────────────────┘ ││                                                            │
 └────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
 ┌ Status ──────────────────────────────────────────────────────────────────────────────────────────┐
-│ > 4 models found.                                                                                │
+│ > 7 models found.                                                                                │
 │ Model: wavenet_small loaded                                                                      │
-│ Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit                                     │
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  l log  ? help  q quit                              │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == System ==
-┌─────────────────── nam-tui 0.3.0-dev.2 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.3 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
-│ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  lat 12.0 ms  •  xr 0/0                  │
-│ Loader active  •  models 4/0  •  alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                     │
+│ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
+│ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
  Amp | DSP | Cabinet | Audio | Model | Presets | System                                             
 ┌────────────── Signal ──────────────┐┌────────────────────────── System ──────────────────────────┐
-│ █████████Input    -7.5 dB ████     ││   Kernel                                                   │
-│ ████████Output    -8.6 dB ███      ││ > Info    Kernel: 6.8.0-31-generic                         │
+│ Input    -7.5 dB  ██████████████░░ ││   Kernel                                                   │
+│ Output   -8.6 dB  ██████████████░░ ││ > Info    Kernel: 6.8.0-31-generic                         │
 │ Clip 0/0  •  OS 4x  •  CAB on      ││   OK      Preemption model: PREEMPT voluntary              │
-│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   CPU                                                      │
-│ ┌ DSP load — 9.1% avg ───────────┐ ││   Warning Governor (audio core): powersave (epp performanc │
-│ │                                │ ││   Interrupts                                               │
-│ │                                │ ││   Tip     irq.threadirqs: not enabled                      │
+│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Tip     threadirqs: not enabled                          │
+│ ┌ DSP load — 9.1% avg ───────────┐ ││   CPU                                                      │
+│ │                                │ ││   Warning Governor (audio core): powersave (epp performanc │
 │ │                                │ ││   Real-time                                                │
-│ │                                │ ││   OK      rt.priority: 70 (SCHED_FIFO)                     │
+│ │                                │ ││   OK      RTPRIO limit: 70 (SCHED_FIFO)                    │
 │ │                                │ ││   Sound                                                    │
-│ │                                │ ││   Unknown sound.pcm: hw:CARD=U192k,DEV=0                   │
+│ │                                │ ││   Unknown Card: hw:CARD=U192k,DEV=0                        │
+│ │                                │ ││                                                            │
 │ │                                │ ││                                                            │
 │ │                                │ ││ ────────────────────────────────────────────────────────── │
 │ │                                │ ││ Kernel: 6.8.0-31-generic                                   │
@@ -217,7 +217,7 @@
 │ └────────────────────────────────┘ ││ 1 warning, 1 tip.                                          │
 └────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
 ┌ Status ──────────────────────────────────────────────────────────────────────────────────────────┐
-│ > 4 models found.                                                                                │
+│ > 7 models found.                                                                                │
 │ Model: wavenet_small loaded                                                                      │
-│ Tab page  ↑↓/←→  a apply  b bypass  m models  r refresh  ? help  q quit                          │
+│ Tab page  ↑↓  a apply  b bypass  m models  r refresh  l log  ? help  q quit                      │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘

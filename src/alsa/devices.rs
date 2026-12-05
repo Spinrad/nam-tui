@@ -13,6 +13,7 @@ use super::{c_string, error_text};
 #[derive(Debug, Clone)]
 pub struct DeviceInfo {
     pub card: i32,
+    pub card_id: String,
     pub device: u32,
     pub name: String,
     pub playback: bool,
@@ -26,6 +27,16 @@ impl DeviceInfo {
 
     pub fn named_hw_name(&self, card_id: &str) -> String {
         format!("hw:CARD={card_id},DEV={}", self.device)
+    }
+
+    /// The string saved and selected for this PCM: the card name when the
+    /// kernel exposes one, the card index otherwise.
+    pub fn canonical_name(&self) -> String {
+        if self.card_id.is_empty() {
+            self.hw_name()
+        } else {
+            self.named_hw_name(&self.card_id)
+        }
     }
 
     pub fn capability_label(&self) -> &'static str {
@@ -149,7 +160,7 @@ fn read_card(card: i32) -> CardInfo {
     // SAFETY: the ALSA name is NUL-terminated and owned by the live CardInfoHandle; c_string copies it immediately.
     let name = unsafe { c_string(snd_ctl_card_info_get_name(card_info.0)) };
     let name = if name.is_empty() { fallback_name } else { name };
-    let devices = enumerate_pcm_devices(ctl.0, card);
+    let devices = enumerate_pcm_devices(ctl.0, card, &id);
 
     CardInfo {
         card,
@@ -177,7 +188,7 @@ fn card_name_from_alsa(card: i32) -> String {
     format!("card {card}")
 }
 
-fn enumerate_pcm_devices(ctl: *mut snd_ctl_t, card: i32) -> Vec<DeviceInfo> {
+fn enumerate_pcm_devices(ctl: *mut snd_ctl_t, card: i32, card_id: &str) -> Vec<DeviceInfo> {
     let mut raw_info: *mut snd_pcm_info_t = std::ptr::null_mut();
     // SAFETY: the output pointer is a local null-initialized variable; the return value is checked and the pointer is owned by its RAII guard.
     if unsafe { snd_pcm_info_malloc(&mut raw_info) } < 0 {
@@ -219,6 +230,7 @@ fn enumerate_pcm_devices(ctl: *mut snd_ctl_t, card: i32) -> Vec<DeviceInfo> {
         };
         devices.push(DeviceInfo {
             card,
+            card_id: card_id.to_string(),
             device: device as u32,
             name: if name.is_empty() {
                 format!("PCM {device}")
@@ -245,6 +257,29 @@ fn query_stream(
         snd_pcm_info_set_subdevice(info, 0);
         snd_pcm_info_set_stream(info, stream);
         snd_ctl_pcm_info(ctl, info) >= 0
+    }
+}
+
+/// The extra Log line written when a session cannot open its device.
+///
+/// Mirrors the Audio page picker: only PCMs with both capture and playback,
+/// each written with the same canonical name the picker saves.
+pub fn duplex_device_message(cards: &[CardInfo]) -> String {
+    let mut devices = Vec::new();
+    for card in cards {
+        for device in &card.devices {
+            if device.playback && device.capture {
+                devices.push(format!("{} ({})", device.canonical_name(), device.name));
+            }
+        }
+    }
+    if devices.is_empty() {
+        "No duplex device found. See --list-devices.".to_string()
+    } else {
+        format!(
+            "Duplex devices here: {}. See --list-devices.",
+            devices.join(", ")
+        )
     }
 }
 
@@ -311,6 +346,7 @@ mod tests {
             devices: vec![
                 DeviceInfo {
                     card: 1,
+                    card_id: "PCH".to_string(),
                     device: 0,
                     name: "ALC236".to_string(),
                     playback: true,
@@ -318,6 +354,7 @@ mod tests {
                 },
                 DeviceInfo {
                     card: 1,
+                    card_id: "PCH".to_string(),
                     device: 2,
                     name: "HDMI".to_string(),
                     playback: true,
@@ -331,5 +368,79 @@ mod tests {
         assert!(listing.contains("playback + capture"));
         assert!(listing.contains("playback only"));
         assert!(!listing.contains("hw:1,2      capture only"));
+    }
+
+    #[test]
+    fn duplex_device_message_lists_capable_pcms() {
+        let cards = vec![
+            CardInfo {
+                card: 1,
+                id: "U192k".to_string(),
+                name: "USB Audio".to_string(),
+                devices: vec![
+                    DeviceInfo {
+                        card: 1,
+                        card_id: "U192k".to_string(),
+                        device: 0,
+                        name: "USB Audio".to_string(),
+                        playback: true,
+                        capture: true,
+                    },
+                    DeviceInfo {
+                        card: 1,
+                        card_id: "U192k".to_string(),
+                        device: 1,
+                        name: "HDMI".to_string(),
+                        playback: true,
+                        capture: false,
+                    },
+                ],
+                error: None,
+            },
+            CardInfo {
+                card: 2,
+                id: String::new(),
+                name: "Built-in".to_string(),
+                devices: vec![DeviceInfo {
+                    card: 2,
+                    card_id: String::new(),
+                    device: 0,
+                    name: "Built-in".to_string(),
+                    playback: true,
+                    capture: true,
+                }],
+                error: None,
+            },
+        ];
+        assert_eq!(
+            duplex_device_message(&cards),
+            "Duplex devices here: hw:CARD=U192k,DEV=0 (USB Audio), hw:2,0 (Built-in). See --list-devices."
+        );
+    }
+
+    #[test]
+    fn duplex_device_message_without_a_duplex_pcm() {
+        assert_eq!(
+            duplex_device_message(&[]),
+            "No duplex device found. See --list-devices."
+        );
+        let playback_only = vec![CardInfo {
+            card: 0,
+            id: String::new(),
+            name: "HDMI".to_string(),
+            devices: vec![DeviceInfo {
+                card: 0,
+                card_id: String::new(),
+                device: 0,
+                name: "HDMI".to_string(),
+                playback: true,
+                capture: false,
+            }],
+            error: None,
+        }];
+        assert_eq!(
+            duplex_device_message(&playback_only),
+            "No duplex device found. See --list-devices."
+        );
     }
 }

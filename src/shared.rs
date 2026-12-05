@@ -12,6 +12,7 @@ use crate::audio::cab::CabCommand;
 use crate::ipc::{AudioCommand, Consumer, Producer, SpscQueue};
 use crate::nam::{LoadOutcome, LoadRequest, LoadedNam};
 use crate::telemetry::Telemetry;
+use crate::text::clean_text;
 use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
 use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
 
@@ -66,6 +67,7 @@ impl Controls {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn input_db(&self) -> f32 {
         f32::from_bits(self.input_db.load(Ordering::Relaxed))
     }
@@ -77,6 +79,7 @@ impl Controls {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn output_db(&self) -> f32 {
         f32::from_bits(self.output_db.load(Ordering::Relaxed))
     }
@@ -88,6 +91,7 @@ impl Controls {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn quality(&self) -> f32 {
         f32::from_bits(self.quality.load(Ordering::Relaxed))
     }
@@ -99,6 +103,7 @@ impl Controls {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn bypass(&self) -> bool {
         self.bypass.load(Ordering::Relaxed)
     }
@@ -107,6 +112,7 @@ impl Controls {
         self.bypass.store(value, Ordering::Relaxed);
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn gate_enabled(&self) -> bool {
         self.gate_enabled.load(Ordering::Relaxed)
     }
@@ -115,6 +121,7 @@ impl Controls {
         self.gate_enabled.store(value, Ordering::Relaxed);
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn gate_threshold_db(&self) -> f32 {
         f32::from_bits(self.gate_threshold_db.load(Ordering::Relaxed))
     }
@@ -126,6 +133,7 @@ impl Controls {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn gate_hysteresis_db(&self) -> f32 {
         f32::from_bits(self.gate_hysteresis_db.load(Ordering::Relaxed))
     }
@@ -137,6 +145,7 @@ impl Controls {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn gate_hold_ms(&self) -> u32 {
         self.gate_hold_ms.load(Ordering::Relaxed)
     }
@@ -145,6 +154,7 @@ impl Controls {
         self.gate_hold_ms.store(value.min(500), Ordering::Relaxed);
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn gate_release_ms(&self) -> u32 {
         self.gate_release_ms.load(Ordering::Relaxed)
     }
@@ -154,6 +164,7 @@ impl Controls {
             .store(value.clamp(1, 200), Ordering::Relaxed);
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn activation_fast(&self) -> bool {
         self.activation_fast.load(Ordering::Relaxed)
     }
@@ -163,6 +174,7 @@ impl Controls {
     }
 
     /// 0 = off, 1 = 2x, 2 = 4x.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn oversample(&self) -> u8 {
         self.oversample.load(Ordering::Relaxed).min(2)
     }
@@ -171,6 +183,7 @@ impl Controls {
         self.oversample.store(value.min(2), Ordering::Relaxed);
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn adaptive_mode(&self) -> AdaptiveComputeMode {
         AdaptiveComputeMode::from_f32(self.adaptive_mode.load(Ordering::Relaxed) as f32)
     }
@@ -180,6 +193,7 @@ impl Controls {
             .store(value.to_f32() as u8, Ordering::Relaxed);
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn slim_override(&self) -> SlimOverride {
         match self.slim_override.load(Ordering::Relaxed) {
             1 => SlimOverride::ForceFull,
@@ -192,6 +206,7 @@ impl Controls {
         self.slim_override.store(value as u8, Ordering::Relaxed);
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn cab_enabled(&self) -> bool {
         self.cab_enabled.load(Ordering::Relaxed)
     }
@@ -221,7 +236,15 @@ impl LogRing {
     }
 
     pub fn push(&mut self, message: String) {
-        let message = message.trim().replace('\n', " ");
+        // A log line can carry terminal escape sequences, control characters
+        // or bidi overrides from device or model text.  Run the shared cleaner
+        // once, here, off the audio thread; messages with nothing to remove
+        // keep their exact spacing.
+        let message = if crate::text::needs_cleaning(&message) {
+            clean_text(&message, usize::MAX)
+        } else {
+            message.trim().replace('\n', " ")
+        };
         if message.is_empty() {
             return;
         }
@@ -233,6 +256,11 @@ impl LogRing {
 
     pub fn last(&self) -> Option<&str> {
         self.entries.back().map(String::as_str)
+    }
+
+    /// A snapshot in session order, oldest first.
+    pub fn messages(&self) -> Vec<String> {
+        self.entries.iter().cloned().collect()
     }
 }
 

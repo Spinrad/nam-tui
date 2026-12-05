@@ -61,14 +61,17 @@ impl Duplex {
         })
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn block(&self) -> u32 {
         self.block
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn capture_config(&self) -> StreamConfig {
         self.capture.config()
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn playback_config(&self) -> StreamConfig {
         self.playback.config()
     }
@@ -122,7 +125,11 @@ impl Duplex {
         telemetry.linked.store(self.linked, Ordering::Relaxed);
     }
 
-    pub fn arm(&mut self, silence: &[u8]) -> std::result::Result<(), PcmError> {
+    /// Prepares both streams and links them when the driver supports it.
+    /// Starting is a separate step so the caller can publish the link state
+    /// before the streams consume their priming.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn prepare_and_link(&mut self) -> std::result::Result<(), PcmError> {
         self.capture
             .update_sw_params(self.block, self.capture.config().buffer.saturating_add(1))?;
         self.playback
@@ -140,7 +147,12 @@ impl Duplex {
                 }
             }
         }
+        Ok(())
+    }
 
+    /// Primes both streams with two blocks of silence and starts them.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn start(&mut self, silence: &[u8]) -> std::result::Result<(), PcmError> {
         let frame_bytes = self.playback.frame_bytes();
         let silence = &silence[..self.block as usize * frame_bytes];
         // Two periods of silence give the first capture block and the first
@@ -164,8 +176,16 @@ impl Duplex {
         Ok(())
     }
 
+    /// Prepares, links and starts both streams.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn arm(&mut self, silence: &[u8]) -> std::result::Result<(), PcmError> {
+        self.prepare_and_link()?;
+        self.start(silence)
+    }
+
     /// Reopens both PCMs with real-time scheduling temporarily suspended.
     /// Every recovery path must go through this method.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn recover_rt(
         &mut self,
         silence: &[u8],
@@ -177,6 +197,7 @@ impl Duplex {
         self.recover(silence)
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn recover(&mut self, silence: &[u8]) -> std::result::Result<(), PcmError> {
         if self.linked {
             let _ = self.playback.unlink();
@@ -189,6 +210,7 @@ impl Duplex {
 
     /// Waits until a full block is available and returns its frame count.
     /// `Ok(None)` means the deadline expired; the caller re-checks commands.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn wait_capture(
         &mut self,
         deadline: Instant,
@@ -210,6 +232,7 @@ impl Duplex {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn wait_playback(&mut self, deadline: Instant) -> std::result::Result<bool, PcmError> {
         loop {
             match self.playback.avail_update() {
@@ -228,6 +251,7 @@ impl Duplex {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn read_capture(
         &mut self,
         buffer: &mut [u8],
@@ -237,6 +261,7 @@ impl Duplex {
         read_exact_wait(&mut self.capture, buffer, frames, timeout)
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn write_playback(
         &mut self,
         buffer: &[u8],
@@ -246,6 +271,7 @@ impl Duplex {
         write_exact_wait(&mut self.playback, buffer, frames, timeout)
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn discard_capture(
         &mut self,
         scratch: &mut [u8],
@@ -267,6 +293,7 @@ impl Duplex {
         Ok(frames - remaining)
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn delays(&self) -> (Option<i32>, Option<i32>) {
         let capture = self.capture.avail_delay().map(|(_, delay)| delay).ok();
         let playback = self.playback.avail_delay().map(|(_, delay)| delay).ok();
@@ -278,6 +305,7 @@ impl Duplex {
     clippy::too_many_arguments,
     reason = "error recovery borrows duplex and buffers independently; grouping them would conflict with the caller's live borrows"
 )]
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 pub fn handle_stream_error(
     engine: &EngineShared,
     duplex: &mut Duplex,
@@ -307,6 +335,7 @@ pub fn handle_stream_error(
         duplex
             .recover_rt(buffers.silence.as_slice(), no_rt, rt_priority, rt_status)
             .map_err(LoopError::Pcm)?;
+        crate::rt::publish_recovery_scheduling(engine, no_rt, rt_status);
         engine.telemetry.set_engine_state(EngineState::Running);
         return Ok(true);
     }
@@ -317,6 +346,7 @@ pub fn handle_stream_error(
         duplex
             .recover_rt(buffers.silence.as_slice(), no_rt, rt_priority, rt_status)
             .map_err(LoopError::Pcm)?;
+        crate::rt::publish_recovery_scheduling(engine, no_rt, rt_status);
         engine.telemetry.set_engine_state(EngineState::Running);
         return Ok(true);
     }
@@ -326,6 +356,7 @@ pub fn handle_stream_error(
     Ok(false)
 }
 
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 fn read_exact_wait(
     stream: &mut Pcm,
     buffer: &mut [u8],
@@ -352,6 +383,7 @@ fn read_exact_wait(
     Ok(())
 }
 
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 fn write_exact_wait(
     stream: &mut Pcm,
     buffer: &[u8],

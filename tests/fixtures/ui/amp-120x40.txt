@@ -1,15 +1,15 @@
-┌───────────────────────────── nam-tui 0.3.0-dev.2 "Finländaren"  •  NAM guitar processor ─────────────────────────────┐|
+┌─────────────────────────────── nam-tui 0.0.0-test "Snapshot"  •  NAM guitar processor ───────────────────────────────┐|
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality 1.00                                                 │|
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked                        │|
-│ DSP 10.0%  p99 0.0%  max 0 µs  •  OS 4x  •  CAB on  •  lat 12.0 ms  •  xr 0/0                                        │|
-│ Loader active  •  models 4/0  •  alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                                         │|
+│ DSP 10.0%  p99 0.0%  max 0 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0                                     │|
+│ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                                    │|
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘|
  Amp | DSP | Cabinet | Audio | Model | Presets | System                                                                 |
 ┌────────────────── Signal ──────────────────┐┌──────────────────────────── Settings — Amp ────────────────────────────┐|
-│ █████████████Input    -7.5 dB ███████      ││ > Input        -6.0 dB                                                 │|
-│ ████████████Output    -8.6 dB ██████       ││   Output       +3.0 dB                                                 │|
-│ Clip 0/0  •  OS 4x  •  CAB on              ││   Quality      1.00  ########                                          │|
-│ Lat 12.0 ms  •  P128 B256 (2 p.)           ││   Bypass       OFF                                                     │|
+│ Input    -7.5 dB  █████████████████████░░░ ││ > Input            -6.0 dB                                             │|
+│ Output   -8.6 dB  █████████████████████░░░ ││   Output           +3.0 dB                                             │|
+│ Clip 0/0  •  OS 4x  •  CAB on              ││   Quality          1.00  ########                                      │|
+│ Lat 12.0 ms  •  P128 B256 (2 p.)           ││   Bypass           OFF                                                 │|
 │ ┌ DSP load — 10.0% avg ──────────────────┐ ││                                                                        │|
 │ │                                        │ ││                                                                        │|
 │ │                                        │ ││                                                                        │|
@@ -36,5 +36,5 @@
 ┌ Status ──────────────────────────────────────────────────────────────────────────────────────────────────────────────┐|
 │ > Ready.                                                                                                             │|
 │ Model: wavenet_small loaded                                                                                          │|
-│ Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit                                                         │|
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  l log  ? help  q quit                                                  │|
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘|

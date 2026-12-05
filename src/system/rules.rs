@@ -2,7 +2,7 @@
 
 use neural_amp_modeler_rs::rt_hardening::CpuSelectionReason;
 
-use super::parse::{format_cpu_list, parse_cpu_list, KernelConfig, KernelVersionTokens};
+use super::parse::{format_cpu_list, try_parse_cpu_list, KernelConfig, KernelVersionTokens};
 use super::{Permission, Scope, Status, SystemCheck};
 
 fn actionable(status: Status) -> bool {
@@ -148,7 +148,7 @@ pub fn cmdline_isolation(
     };
     let cpus = raw
         .split_once('=')
-        .map(|(_, value)| parse_cpu_list(value))
+        .map(|(_, value)| try_parse_cpu_list(value).unwrap_or_default())
         .unwrap_or_default();
     let Some(core) = audio_core else {
         return check(
@@ -164,7 +164,11 @@ pub fn cmdline_isolation(
     let all_cores = id == "cmdline.rcu_nocbs" && !raw.contains('=');
     let nohz_covers = nohz_raw
         .and_then(|value| value.split_once('='))
-        .is_some_and(|(_, value)| parse_cpu_list(value).contains(&core));
+        .is_some_and(|(_, value)| {
+            try_parse_cpu_list(value)
+                .unwrap_or_default()
+                .contains(&core)
+        });
     if all_cores || cpus.contains(&core) || (id == "cmdline.rcu_nocbs" && nohz_covers) {
         check(
             id,
@@ -514,12 +518,18 @@ pub fn rt_rtprio(soft: Option<u64>, requested: i32) -> SystemCheck {
     )
 }
 
-pub fn rt_memlock(soft: Option<u64>) -> SystemCheck {
-    let status = match soft {
-        Some(value) if value == u64::MAX || value >= 64 * 1024 * 1024 => Status::Ok,
+/// Memory is locked only when the limit is unlimited: a finite limit can
+/// refuse a large allocation later.
+pub(crate) fn memlock_status(soft: Option<u64>) -> Status {
+    match soft {
+        Some(value) if value == u64::MAX => Status::Ok,
         Some(_) => Status::Warn,
         None => Status::Unknown,
-    };
+    }
+}
+
+pub fn rt_memlock(soft: Option<u64>) -> SystemCheck {
+    let status = memlock_status(soft);
     check(
         "rt.memlock",
         "rt",
@@ -547,6 +557,30 @@ pub fn rt_mlockall(effective: bool) -> SystemCheck {
         } else {
             Some("mlockall.failed")
         },
+        Scope::TuiOnly,
+    )
+}
+
+pub fn rt_mlockall_off() -> SystemCheck {
+    check(
+        "rt.mlockall",
+        "rt",
+        Status::Info,
+        "off (--no-rt)",
+        "mlockall",
+        None,
+        Scope::TuiOnly,
+    )
+}
+
+pub fn rt_scheduler_off() -> SystemCheck {
+    check(
+        "rt.scheduler",
+        "rt",
+        Status::Info,
+        "SCHED_OTHER (--no-rt)",
+        "sched_getscheduler",
+        None,
         Scope::TuiOnly,
     )
 }
@@ -631,6 +665,7 @@ pub fn sound_servers(servers: &[&str]) -> SystemCheck {
     )
 }
 
+#[cfg(test)]
 pub const RULE_IDS: &[&str] = &[
     "kernel.release",
     "kernel.preempt",
@@ -659,6 +694,7 @@ pub const RULE_IDS: &[&str] = &[
 pub const SECTION_IDS: &[&str] = &["kernel", "cpu", "irq", "rt", "sound"];
 
 /// One check per rule, plus every actionable recommendation id.
+#[cfg(test)]
 pub fn sample_checks() -> Vec<SystemCheck> {
     let mut checks = vec![
         kernel_release("6.8.0"),
@@ -1006,6 +1042,46 @@ mod coverage_tests {
     use super::*;
 
     #[test]
+    fn heuristic_recommendation_is_grammatical() {
+        assert_eq!(
+            crate::system::strings::text("recommendation", "core.heuristic"),
+            Some(
+                "No isolated core was found, so nam-rs chose a core with a heuristic. Isolating a core with isolcpus= and nohz_full=, or choosing one with --rt-cpu, gives steadier timing."
+            )
+        );
+    }
+
+    #[test]
+    fn memlock_recommendation_requires_unlimited() {
+        assert_eq!(
+            crate::system::strings::text("recommendation", "memlock.low"),
+            Some(
+                "Set the MEMLOCK limit to unlimited (for example `@audio - memlock unlimited` in /etc/security/limits.d/audio.conf): nam-tui locks memory only when the limit is unlimited."
+            )
+        );
+    }
+
+    #[test]
+    fn memlock_status_follows_the_unlimited_rule() {
+        assert_eq!(memlock_status(Some(u64::MAX)), Status::Ok);
+        assert_eq!(memlock_status(Some(64 * 1024 * 1024)), Status::Warn);
+        assert_eq!(memlock_status(Some(0)), Status::Warn);
+        assert_eq!(memlock_status(None), Status::Unknown);
+    }
+
+    #[test]
+    fn no_rt_checks_are_informational() {
+        let mlockall = rt_mlockall_off();
+        assert_eq!(mlockall.status, Status::Info);
+        assert_eq!(mlockall.value, "off (--no-rt)");
+        assert_eq!(mlockall.recommendation_id, None);
+        let scheduler = rt_scheduler_off();
+        assert_eq!(scheduler.status, Status::Info);
+        assert_eq!(scheduler.value, "SCHED_OTHER (--no-rt)");
+        assert_eq!(scheduler.recommendation_id, None);
+    }
+
+    #[test]
     fn required_state_matrix() {
         assert_eq!(rt_rtprio(Some(u64::MAX), 70).status, Status::Ok);
         assert_eq!(rt_rtprio(Some(70), 70).status, Status::Ok);
@@ -1013,8 +1089,9 @@ mod coverage_tests {
         assert_eq!(rt_rtprio(None, 70).status, Status::Unknown);
 
         assert_eq!(rt_memlock(Some(u64::MAX)).status, Status::Ok);
-        assert_eq!(rt_memlock(Some(64 * 1024 * 1024)).status, Status::Ok);
+        assert_eq!(rt_memlock(Some(64 * 1024 * 1024)).status, Status::Warn);
         assert_eq!(rt_memlock(Some(64 * 1024 * 1024 - 1)).status, Status::Warn);
+        assert_eq!(rt_memlock(Some(0)).status, Status::Warn);
         assert_eq!(rt_memlock(None).status, Status::Unknown);
 
         assert_eq!(cpu_smt(Some(true), false).status, Status::Ok);

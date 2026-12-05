@@ -13,14 +13,34 @@ pub(crate) mod system;
 
 use std::sync::atomic::Ordering;
 
+use crate::nam::model::{DeclaredFacts, FixedText};
 use crate::ui::App;
+
+fn optional_f32(bits: u32) -> Option<f32> {
+    let value = f32::from_bits(bits);
+    value.is_finite().then_some(value)
+}
 
 /// Values shared by several page descriptions, computed once per draw exactly
 /// like the former `draw_page` body.
 pub(super) struct PageData {
     pub(super) cost_block: String,
+    pub(super) cost_us_per_block: f32,
+    pub(super) period_frames: u32,
+    pub(super) sample_rate: u32,
     pub(super) model_rate: u32,
-    pub(super) model_details: String,
+    pub(super) model_has_metadata: bool,
+    pub(super) declared: DeclaredFacts,
+    pub(super) model_name: String,
+    pub(super) model_author: String,
+    pub(super) model_gear: String,
+    pub(super) model_kind: String,
+    pub(super) model_file_name: String,
+    pub(super) model_format: String,
+    pub(super) model_quality_count: u8,
+    pub(super) model_memory_bytes: u64,
+    pub(super) model_input_mult_adj: f32,
+    pub(super) model_output_mult_adj: f32,
     pub(super) rt_cpu: i32,
     pub(super) rt_tid: i64,
     pub(super) rt_sched_err: i32,
@@ -37,7 +57,70 @@ impl PageData {
             .telemetry
             .model_sample_rate
             .load(Ordering::Relaxed);
-        let model_details = app.engine.telemetry.model_details.read();
+        let period_frames = app.engine.telemetry.period_frames.load(Ordering::Relaxed);
+        let sample_rate = app.engine.telemetry.sample_rate.load(Ordering::Relaxed);
+        let model_has_metadata = app
+            .engine
+            .telemetry
+            .model_has_metadata
+            .load(Ordering::Relaxed);
+        let model_name = app.engine.telemetry.model_name.read();
+        let model_author = app.engine.telemetry.model_author.read();
+        let model_gear = app.engine.telemetry.model_gear.read();
+        let model_kind = app.engine.telemetry.model_kind.read();
+        let model_file_name = app.engine.telemetry.model_file_name.read();
+        let model_date = app.engine.telemetry.model_date.read();
+        let model_input_dbu =
+            optional_f32(app.engine.telemetry.model_input_dbu.load(Ordering::Relaxed));
+        let model_output_dbu = optional_f32(
+            app.engine
+                .telemetry
+                .model_output_dbu
+                .load(Ordering::Relaxed),
+        );
+        let model_loudness =
+            optional_f32(app.engine.telemetry.model_loudness.load(Ordering::Relaxed));
+        let model_training_esr = optional_f32(
+            app.engine
+                .telemetry
+                .model_training_esr
+                .load(Ordering::Relaxed),
+        );
+        let declared = DeclaredFacts {
+            has_metadata: model_has_metadata,
+            name: FixedText::from_text(&model_name),
+            author: FixedText::from_text(&model_author),
+            gear: FixedText::from_text(&model_gear),
+            kind: FixedText::from_text(&model_kind),
+            date: FixedText::from_text(&model_date),
+            input_dbu: model_input_dbu,
+            output_dbu: model_output_dbu,
+            loudness: model_loudness,
+            training_esr: model_training_esr,
+        };
+        let model_format = app.engine.telemetry.model_format.read();
+        let model_quality_count = app
+            .engine
+            .telemetry
+            .model_quality_count
+            .load(Ordering::Relaxed);
+        let model_memory_bytes = app
+            .engine
+            .telemetry
+            .model_memory_bytes
+            .load(Ordering::Relaxed);
+        let model_input_mult_adj = f32::from_bits(
+            app.engine
+                .telemetry
+                .model_input_mult_adj
+                .load(Ordering::Relaxed),
+        );
+        let model_output_mult_adj = f32::from_bits(
+            app.engine
+                .telemetry
+                .model_output_mult_adj
+                .load(Ordering::Relaxed),
+        );
         let rt_cpu = app.engine.telemetry.rt_cpu.load(Ordering::Relaxed);
         let rt_tid = app.engine.telemetry.rt_tid.load(Ordering::Relaxed);
         let rt_sched_err = app.engine.telemetry.rt_sched_err.load(Ordering::Relaxed);
@@ -64,12 +147,15 @@ impl PageData {
         } else {
             model_rate as f32 / 48_000.0
         };
+        let cost_us_per_block = if cost > 0.0 {
+            cost * block_frames as f32 * os_factor as f32 * rate_factor / 1000.0
+        } else {
+            0.0
+        };
         let cost_block = if cost > 0.0 {
             format!(
                 "{:.0} ns/sample (~{:.0} µs/block at {}x)",
-                cost,
-                cost * block_frames as f32 * os_factor as f32 * rate_factor / 1000.0,
-                os_factor
+                cost, cost_us_per_block, os_factor
             )
         } else {
             "—".to_string()
@@ -82,8 +168,22 @@ impl PageData {
         let audio_dirty = if app.audio_dirty { "  [press a]" } else { "" };
         Self {
             cost_block,
+            cost_us_per_block,
+            period_frames,
+            sample_rate,
             model_rate,
-            model_details,
+            model_has_metadata,
+            declared,
+            model_name,
+            model_author,
+            model_gear,
+            model_kind,
+            model_file_name,
+            model_format,
+            model_quality_count,
+            model_memory_bytes,
+            model_input_mult_adj,
+            model_output_mult_adj,
             rt_cpu,
             rt_tid,
             rt_sched_err,

@@ -33,6 +33,10 @@ impl Stream {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "the Le suffix names the ALSA little-endian byte order of each format"
+)]
 pub enum SampleFormat {
     FloatLe,
     S32Le,
@@ -48,6 +52,7 @@ impl SampleFormat {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn bytes_per_sample(self) -> usize {
         match self {
             Self::FloatLe | Self::S32Le => 4,
@@ -88,22 +93,27 @@ pub struct PcmError {
 }
 
 impl PcmError {
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn new(operation: &'static str, code: i32) -> Self {
         Self { operation, code }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn is_again(&self) -> bool {
         self.code == -libc::EAGAIN
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn is_xrun(&self) -> bool {
         self.code == -libc::EPIPE
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn is_suspended(&self) -> bool {
         self.code == -libc::ESTRPIPE
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn is_disconnected(&self) -> bool {
         self.code == -libc::ENODEV
     }
@@ -149,6 +159,7 @@ pub struct StreamConfig {
 }
 
 impl StreamConfig {
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn frame_bytes(&self) -> usize {
         self.channels as usize * self.format.bytes_per_sample()
     }
@@ -194,12 +205,14 @@ impl SwParams {
         Ok(Self(pointer))
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn as_ptr(&self) -> *mut snd_pcm_sw_params_t {
         self.0
     }
 }
 
 impl Drop for SwParams {
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn drop(&mut self) {
         // SAFETY: the guard owns the non-null ALSA object and is being dropped exactly once; no later use is possible.
         unsafe {
@@ -219,10 +232,14 @@ pub struct Pcm {
     name: String,
     stream: Stream,
     config: StreamConfig,
+    sw_params: SwParams,
 }
 
 impl Pcm {
     pub fn open_hw(name: &str, stream: Stream, request: &Request) -> Result<Self, PcmError> {
+        // The software-parameter struct is allocated once here, off the audio
+        // loop; the recovery path only refills it.
+        let sw_params = SwParams::new()?;
         let c_name = CString::new(name).map_err(|_| PcmError::new("device name", -libc::EINVAL))?;
         let mut handle: *mut snd_pcm_t = std::ptr::null_mut();
         // SAFETY: `c_name` is a live CString for the call, `handle` is a local null pointer, and the returned handle is stored only on success; no handle exists before the call.
@@ -250,6 +267,7 @@ impl Pcm {
                 buffer: request.buffer,
                 periods: 0,
             },
+            sw_params,
         };
 
         let config = pcm.negotiate(request)?;
@@ -490,7 +508,7 @@ impl Pcm {
     }
 
     fn setup_software_params(&mut self) -> Result<(), PcmError> {
-        let params = SwParams::new()?;
+        let params = &self.sw_params;
         check(
             // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_current).
             unsafe { snd_pcm_sw_params_current(self.handle, params.as_ptr()) },
@@ -554,22 +572,27 @@ impl Pcm {
         &self.name
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn config(&self) -> StreamConfig {
         self.config
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn frame_bytes(&self) -> usize {
         self.config.frame_bytes()
     }
 
     /// Updates `avail_min` and `start_threshold` after both streams have been
     /// negotiated.  `block` may be smaller than the stream's native period.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn update_sw_params(
         &mut self,
         avail_min: u32,
         start_threshold: u32,
     ) -> Result<(), PcmError> {
-        let params = SwParams::new()?;
+        // `snd_pcm_sw_params_current` fills the owned struct with the current
+        // parameters on every call, so it survives a recovery unchanged.
+        let params = &self.sw_params;
         check(
             // SAFETY: `params` is the live SwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_sw_params_current).
             unsafe { snd_pcm_sw_params_current(self.handle, params.as_ptr()) },
@@ -605,21 +628,25 @@ impl Pcm {
         Ok(())
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn prepare(&mut self) -> Result<(), PcmError> {
         // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_prepare`; the return value is checked.
         check(unsafe { snd_pcm_prepare(self.handle) }, "preparing PCM")
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn start(&mut self) -> Result<(), PcmError> {
         // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_start`; the return value is checked.
         check(unsafe { snd_pcm_start(self.handle) }, "starting PCM")
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn drop_stream(&mut self) -> Result<(), PcmError> {
         // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_drop`; the return value is checked.
         check(unsafe { snd_pcm_drop(self.handle) }, "dropping PCM")
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn avail_update(&self) -> Result<u32, PcmError> {
         // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_avail_update`; the return value is checked.
         let frames = unsafe { snd_pcm_avail_update(self.handle) };
@@ -630,6 +657,7 @@ impl Pcm {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn avail_delay(&self) -> Result<(u32, i32), PcmError> {
         let mut available: snd_pcm_sframes_t = 0;
         let mut delay: snd_pcm_sframes_t = 0;
@@ -647,6 +675,7 @@ impl Pcm {
     ///
     /// A timeout or EINTR returns `Ok(false)`; the caller must re-check
     /// availability and the engine quit flag.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn wait(&self, timeout_ms: i32) -> Result<bool, PcmError> {
         // SAFETY: the count is read for `self.handle` under the Pcm invariant and is checked against `MAX_POLL_FDS` before any array is used.
         let descriptor_count = unsafe { snd_pcm_poll_descriptors_count(self.handle) };
@@ -708,6 +737,7 @@ impl Pcm {
         Ok(revents != 0)
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn readi(&mut self, buffer: &mut [u8], frames: u32) -> Result<u32, PcmError> {
         let needed = frames as usize * self.frame_bytes();
         if buffer.len() < needed {
@@ -728,6 +758,7 @@ impl Pcm {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn writei(&mut self, buffer: &[u8], frames: u32) -> Result<u32, PcmError> {
         let needed = frames as usize * self.frame_bytes();
         if buffer.len() < needed {
@@ -748,6 +779,7 @@ impl Pcm {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn link_master(master: &mut Pcm, slave: &mut Pcm) -> Result<(), PcmError> {
         check(
             // SAFETY: both PCM handles follow the Pcm invariant and remain alive for the call.
@@ -756,6 +788,7 @@ impl Pcm {
         )
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn unlink(&mut self) -> Result<(), PcmError> {
         // SAFETY: `self.handle` follows the Pcm invariant and is alive for the call.
         check(unsafe { snd_pcm_unlink(self.handle) }, "unlinking PCMs")
@@ -771,10 +804,12 @@ impl Drop for Pcm {
     }
 }
 
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 fn errno_from_io(error: &std::io::Error) -> i32 {
     -error.raw_os_error().unwrap_or(libc::EIO)
 }
 
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 fn check(result: std::os::raw::c_int, operation: &'static str) -> Result<(), PcmError> {
     if result < 0 {
         Err(PcmError::new(operation, result))
@@ -796,7 +831,7 @@ mod tests {
         assert_eq!(SampleFormat::S16Le.code(), FormatCode::S16Le);
     }
 
-    /// AUDIT-3: building a `PcmError` on the audio thread (EPIPE, EAGAIN...)
+    /// Building a `PcmError` on the audio thread (EPIPE, EAGAIN...)
     /// must not allocate; the message is only produced when it is displayed.
     #[test]
     fn pcm_error_new_does_not_allocate() {

@@ -16,18 +16,22 @@ thread_local! {
 static AUDIO_ALLOCS: AtomicU64 = AtomicU64::new(0);
 static AUDIO_DEALLOCS: AtomicU64 = AtomicU64::new(0);
 
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 pub fn enter_audio() {
     IN_AUDIO.with(|flag| flag.set(true));
 }
 
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 pub fn leave_audio() {
     IN_AUDIO.with(|flag| flag.set(false));
 }
 
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 pub fn allocations() -> u64 {
     AUDIO_ALLOCS.load(Ordering::Relaxed)
 }
 
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 pub fn deallocations() -> u64 {
     AUDIO_DEALLOCS.load(Ordering::Relaxed)
 }

@@ -17,6 +17,7 @@ use crate::system::collect::{CollectContext, Collector};
 use crate::system::rules::{self, CoreReason};
 use crate::system::strings;
 use crate::system::{Permission, Scope, Status, SystemCheck, SystemReport};
+use crate::text::plural;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Level {
@@ -24,6 +25,7 @@ enum Level {
     Warn,
     Fail,
     Info,
+    Unknown,
 }
 
 const TAG_OK: &str = "[ OK ]";
@@ -40,6 +42,7 @@ impl Level {
             Self::Warn => TAG_WARN,
             Self::Fail => TAG_FAIL,
             Self::Info => TAG_INFO,
+            Self::Unknown => TAG_UNKNOWN,
         }
     }
 
@@ -49,6 +52,7 @@ impl Level {
             Self::Warn => "warn",
             Self::Fail => "fail",
             Self::Info => "info",
+            Self::Unknown => "unknown",
         }
     }
 
@@ -58,6 +62,7 @@ impl Level {
             Self::Warn => Status::Warn,
             Self::Fail => Status::Fail,
             Self::Info => Status::Info,
+            Self::Unknown => Status::Unknown,
         }
     }
 }
@@ -161,14 +166,6 @@ impl Counts {
     }
 }
 
-fn plural<'a>(count: u32, singular: &'a str, plural: &'a str) -> &'a str {
-    if count == 1 {
-        singular
-    } else {
-        plural
-    }
-}
-
 const HIDDEN_CHECK_IDS: [&str; 3] = ["kernel.release", "rt.rtprio", "rt.memlock"];
 
 /// Checks that the System section displays, in report order.
@@ -179,8 +176,8 @@ fn displayed_checks(report: &SystemReport) -> impl Iterator<Item = &SystemCheck>
         .filter(|check| check.scope == Scope::Both && !HIDDEN_CHECK_IDS.contains(&check.id))
 }
 
-/// Displayed checks grouped by section, in the order the System section lists them.
-fn visible_checks(report: &SystemReport) -> Vec<&SystemCheck> {
+/// Shows the rows printed by --check: Both scope only, without HIDDEN_CHECK_IDS.
+pub(crate) fn visible_checks(report: &SystemReport) -> Vec<&SystemCheck> {
     let mut checks = Vec::new();
     for &section in rules::SECTION_IDS {
         checks.extend(displayed_checks(report).filter(|check| check.section == section));
@@ -326,8 +323,8 @@ fn json_output(
 pub fn run(config: &Config) -> bool {
     let mut report = Report::new();
 
-    let kernel = kernel_release();
-    report.line(kernel_level(&kernel), format!("Kernel: {kernel}"));
+    let (kernel_level, kernel_text) = kernel_line(kernel_release());
+    report.line(kernel_level, kernel_text);
     report.line(
         Level::Info,
         format!("Architecture: {}", std::env::consts::ARCH),
@@ -336,7 +333,7 @@ pub fn run(config: &Config) -> bool {
     check_cpu(&mut report);
     check_alsa(&mut report);
     check_limits(&mut report, config.rt_priority);
-    check_scheduling(&mut report);
+    check_scheduling(&mut report, config.no_rt);
     check_directories(&mut report, config);
 
     let system_report = collect_system_report(config);
@@ -351,7 +348,11 @@ pub fn run(config: &Config) -> bool {
             format_output(&crate::version::display(), &report, &system_report)
         );
     }
-    report.failures == 0 && system_exit_code(&system_report) == 0
+    check_passes(&report, &system_report)
+}
+
+fn check_passes(report: &Report, system: &SystemReport) -> bool {
+    report.failures == 0 && system_exit_code(system) == 0
 }
 
 fn collect_system_report(config: &Config) -> SystemReport {
@@ -464,10 +465,20 @@ fn system_exit_code(report: &SystemReport) -> i32 {
     }
 }
 
-fn kernel_release() -> String {
+fn kernel_release() -> std::result::Result<String, String> {
     std::fs::read_to_string("/proc/sys/kernel/osrelease")
         .map(|value| value.trim().to_string())
-        .unwrap_or_else(|_| "unknown".to_string())
+        .map_err(|error| error.to_string())
+}
+
+fn kernel_line(release: std::result::Result<String, String>) -> (Level, String) {
+    match release {
+        Ok(release) => (kernel_level(&release), format!("Kernel: {release}")),
+        Err(error) => (
+            Level::Unknown,
+            format!("Kernel: unknown (cannot read /proc/sys/kernel/osrelease: {error})"),
+        ),
+    }
 }
 
 fn kernel_level(release: &str) -> Level {
@@ -518,6 +529,22 @@ fn check_cpu(report: &mut Report) {
     report.line(Level::Fail, "architecture not supported");
 }
 
+fn alsa_card_level(cards: usize) -> Level {
+    if cards == 0 {
+        Level::Fail
+    } else {
+        Level::Ok
+    }
+}
+
+fn alsa_duplex_level(duplex: usize) -> Level {
+    if duplex == 0 {
+        Level::Fail
+    } else {
+        Level::Ok
+    }
+}
+
 fn check_alsa(report: &mut Report) {
     if !Path::new("/dev/snd").exists() {
         report.line(
@@ -533,7 +560,7 @@ fn check_alsa(report: &mut Report) {
         .filter(|device| device.playback && device.capture)
         .count();
     if cards.is_empty() {
-        report.line(Level::Warn, "no ALSA card detected");
+        report.line(alsa_card_level(cards.len()), "no ALSA card detected");
     } else {
         report.line(
             Level::Ok,
@@ -553,7 +580,7 @@ fn check_alsa(report: &mut Report) {
     }
     if duplex == 0 {
         report.line(
-            Level::Warn,
+            alsa_duplex_level(duplex),
             "no hw: PCM combines capture and playback; duplex engine will fail",
         );
     }
@@ -581,10 +608,8 @@ fn check_limits(report: &mut Report, rt_priority: i32) {
                 } else {
                     Level::Warn
                 }
-            } else if soft_raw == libc::RLIM_INFINITY || soft_raw >= 64 * 1024 * 1024 {
-                Level::Ok
             } else {
-                Level::Warn
+                memlock_check_level(soft_raw)
             };
             if resource == libc::RLIMIT_RTPRIO {
                 report.line(
@@ -628,11 +653,24 @@ fn format_priority_limit(value: libc::rlim_t) -> String {
     }
 }
 
-fn check_scheduling(report: &mut Report) {
-    report.line(
-        Level::Info,
-        "Real-time scheduling is applied by the audio thread at startup.",
-    );
+fn scheduling_message(no_rt: bool) -> &'static str {
+    if no_rt {
+        "Real-time scheduling is off (--no-rt)."
+    } else {
+        "Real-time scheduling is applied by the audio thread at startup."
+    }
+}
+
+fn memlock_check_level(soft: u64) -> Level {
+    if rules::memlock_status(Some(soft)) == Status::Ok {
+        Level::Ok
+    } else {
+        Level::Warn
+    }
+}
+
+fn check_scheduling(report: &mut Report, no_rt: bool) {
+    report.line(Level::Info, scheduling_message(no_rt));
 }
 
 fn check_directories(report: &mut Report, config: &Config) {
@@ -683,6 +721,7 @@ fn join_paths(paths: &[std::path::PathBuf]) -> String {
 }
 
 #[cfg(test)]
+#[expect(clippy::too_many_lines)]
 mod tests {
     use super::*;
 
@@ -698,6 +737,108 @@ mod tests {
         let mut check = SystemCheck::new(id, section, status, value, "test", permission, scope);
         check.recommendation_id = recommendation_id;
         check
+    }
+
+    #[test]
+    fn alsa_checks_fail_without_a_card_or_duplex_pcm() {
+        assert_eq!(alsa_card_level(0), Level::Fail);
+        assert_eq!(alsa_card_level(1), Level::Ok);
+        assert_eq!(alsa_duplex_level(0), Level::Fail);
+        assert_eq!(alsa_duplex_level(1), Level::Ok);
+    }
+
+    #[test]
+    fn scheduling_message_follows_no_rt() {
+        assert_eq!(
+            scheduling_message(false),
+            "Real-time scheduling is applied by the audio thread at startup."
+        );
+        assert_eq!(
+            scheduling_message(true),
+            "Real-time scheduling is off (--no-rt)."
+        );
+    }
+
+    #[test]
+    fn unreadable_kernel_release_is_unknown() {
+        assert_eq!(
+            kernel_line(Ok("6.8.0".to_string())),
+            (Level::Ok, "Kernel: 6.8.0".to_string())
+        );
+        assert_eq!(
+            kernel_line(Err("denied".to_string())),
+            (
+                Level::Unknown,
+                "Kernel: unknown (cannot read /proc/sys/kernel/osrelease: denied)".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn check_alsa_always_reports_a_line() {
+        let mut report = Report::new();
+        check_alsa(&mut report);
+        assert!(!report.out.is_empty());
+    }
+
+    #[test]
+    fn check_limits_reports_both_limits() {
+        let mut report = Report::new();
+        check_limits(&mut report, 70);
+        assert!(report.out.contains("RLIMIT_RTPRIO"), "{}", report.out);
+        assert!(report.out.contains("RLIMIT_MEMLOCK"), "{}", report.out);
+    }
+
+    #[test]
+    fn memlock_check_level_follows_memlock_status() {
+        assert_eq!(memlock_check_level(libc::RLIM_INFINITY), Level::Ok);
+        assert_eq!(memlock_check_level(64 * 1024 * 1024), Level::Warn);
+        assert_eq!(memlock_check_level(0), Level::Warn);
+    }
+
+    #[test]
+    fn check_scheduling_is_reported() {
+        let mut report = Report::new();
+        check_scheduling(&mut report, false);
+        assert_eq!(
+            report.out,
+            "[INFO] Real-time scheduling is applied by the audio thread at startup.\n"
+        );
+        let mut report = Report::new();
+        check_scheduling(&mut report, true);
+        assert_eq!(
+            report.out,
+            "[INFO] Real-time scheduling is off (--no-rt).\n"
+        );
+    }
+
+    #[test]
+    fn kernel_release_reads_a_version() {
+        let release = kernel_release().expect("osrelease");
+        assert!(
+            release.chars().any(|character| character.is_ascii_digit()),
+            "{release}"
+        );
+    }
+
+    #[test]
+    fn check_passes_requires_no_failure() {
+        let mut report = Report::new();
+        report.line(Level::Ok, "Kernel: 6.8.0");
+        let system = SystemReport::new(Vec::new());
+        assert!(check_passes(&report, &system));
+        report.line(Level::Fail, "no ALSA card detected");
+        assert!(!check_passes(&report, &system));
+        let system = SystemReport::new(vec![system_check(
+            "sound.holder",
+            "sound",
+            Status::Fail,
+            "used",
+            Permission::User,
+            Scope::Both,
+            None,
+        )]);
+        assert!(!check_passes(&Report::new(), &system));
     }
 
     #[test]

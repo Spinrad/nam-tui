@@ -1,0 +1,18 @@
+┌─ nam-tui 0.0.0-test "Snapshot"  •  NAM guitar processor ─┐|
+│ A┌ Log ───────────────────────────────────────────────┐  │|
+│ N│RT selection: isolated no  •  housekeeping -  •     │  │|
+│ A│reason least loaded                                 │  │|
+│ I│Memory not locked: the memlock limit is 65536 KiB;  │  │|
+│ L│set it to unlimited to lock memory.                 │  │|
+│ L│Configuration refused: restored the previous audio  │  │|
+└──│configuration.                                      │──┘|
+ Am│Bypass: on                                          │   |
+┌──│Bypass: off                                         │──┐|
+│ >│No cabinet loaded: choose an IR.                    │  │|
+│  │Command queue full: try again.                      │  │|
+└──│Audio engine stopped: restart nam-tui.              │──┘|
+┌ S│wavenet_small loaded                                │──┐|
+│ >│Audio alloc 0/0                                     │  │|
+│ T│↑↓ scroll  •  Esc close                             │  │|
+│ h└────────────────────────────────────────────────────┘  │|
+└──────────────────────────────────────────────────────────┘|

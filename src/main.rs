@@ -3,44 +3,98 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::panic;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
 
-use crossterm::cursor::{Hide, Show};
+use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::execute;
 use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+    disable_raw_mode, enable_raw_mode, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen,
 };
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::Terminal;
 
-use nam_tui::alsa::devices;
-use nam_tui::audio::{self, EngineConfig};
-use nam_tui::cli::{self, ParseOutcome};
-use nam_tui::error::{AppError, Result};
-use nam_tui::models;
-use nam_tui::rt;
-use nam_tui::settings::Settings;
-use nam_tui::shared::{lock, split_queues, EngineShared};
-use nam_tui::telemetry::EngineState;
-use nam_tui::ui;
+use nam_tui::{
+    absolute_model_path, allowed_cpus, detect_help_or_version, display, enumerate_cards,
+    first_available_model, format_listing, help_text, install_error_handler, lock,
+    parse_from_with_base, remember_original_affinity, run_bench, run_check, run_engine, run_ui,
+    split_queues, validate_rt_cpu, validate_rt_cpu_flags, write_snapshot, AppError, Config,
+    EngineConfig, EngineShared, EngineState, Mode, ParseOutcome, Result, Settings,
+};
 
-fn main() -> ExitCode {
-    rt::remember_original_affinity();
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::FAILURE
-        }
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct RunFailures {
+    check_failed: bool,
+    metrics_not_written: bool,
+    engine_fatal: bool,
+    audio_thread_abnormal: bool,
+    list_devices_empty: bool,
+}
+
+impl RunFailures {
+    fn any(&self) -> bool {
+        self.check_failed
+            || self.metrics_not_written
+            || self.engine_fatal
+            || self.audio_thread_abnormal
+            || self.list_devices_empty
     }
 }
 
-fn run() -> Result<()> {
+fn exit_code(outcome: &Result<RunFailures>) -> u8 {
+    match outcome {
+        Ok(failures) => u8::from(failures.any()),
+        Err(_) => 1,
+    }
+}
+
+fn save_settings_at_exit(settings: &Settings, root: Option<&Path>) -> Option<String> {
+    settings
+        .save(root)
+        .err()
+        .map(|error| format!("Settings not saved: {error}"))
+}
+
+fn check_failed(success: bool) -> bool {
+    !success
+}
+
+fn main() -> ExitCode {
+    remember_original_affinity();
+    let outcome = run();
+    if let Err(error) = &outcome {
+        eprintln!("{error}");
+    }
+    ExitCode::from(exit_code(&outcome))
+}
+
+fn print_help_or_version(outcome: ParseOutcome) -> Option<Config> {
+    match outcome {
+        ParseOutcome::Help => {
+            print!("{}", help_text());
+            None
+        }
+        ParseOutcome::Version => {
+            println!("nam-tui {}", display());
+            None
+        }
+        ParseOutcome::Run(config) => Some(config),
+    }
+}
+
+fn run() -> Result<RunFailures> {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if let Some(outcome) = detect_help_or_version(args.clone())? {
+        print_help_or_version(outcome);
+        return Ok(RunFailures::default());
+    }
+
     let settings = match Settings::load(Settings::config_root().as_deref()) {
         Ok(Some(settings)) => settings,
         Ok(None) => Settings::default(),
@@ -49,42 +103,39 @@ fn run() -> Result<()> {
             Settings::default()
         }
     };
-    let mut base = nam_tui::cli::Config::default();
+    let mut base = Config::default();
     settings.apply_to_config(&mut base);
-    let outcome = cli::parse_env_with_base(base)?;
-    let config = match outcome {
-        ParseOutcome::Help => {
-            print!("{}", cli::help_text());
-            return Ok(());
-        }
-        ParseOutcome::Version => {
-            println!("nam-tui {}", nam_tui::version::display());
-            return Ok(());
-        }
-        ParseOutcome::Run(config) => config,
+    // The card already stored before this run.  The command line may replace it
+    // for the session, but must not replace it in the saved settings unless a
+    // session with that card really ran.
+    let stored_device = base.device.clone();
+    let Some(config) = print_help_or_version(parse_from_with_base(args, base)?) else {
+        return Ok(RunFailures::default());
     };
 
-    cli::validate_rt_cpu_flags(config.rt_cpu, config.rt_hardening, config.no_rt)
+    validate_rt_cpu_flags(config.rt_cpu, config.rt_hardening, config.no_rt)
         .map_err(AppError::cli)?;
     if let Some(cpu) = config.rt_cpu {
-        rt::validate_rt_cpu(cpu, &rt::allowed_cpus()).map_err(AppError::cli)?;
+        validate_rt_cpu(cpu, &allowed_cpus()).map_err(AppError::cli)?;
     }
 
-    if config.check {
-        if !nam_tui::check::run(&config) {
-            std::process::exit(1);
+    let mut failures = RunFailures::default();
+    match config.mode()? {
+        Mode::Check => {
+            failures.check_failed = check_failed(run_check(&config));
+            return Ok(failures);
         }
-        return Ok(());
-    }
-
-    if config.list_devices {
-        let cards = devices::enumerate_cards();
-        print!("{}", devices::format_listing(&cards));
-        return Ok(());
-    }
-
-    if config.bench {
-        return nam_tui::bench::run(&config);
+        Mode::ListDevices => {
+            let cards = enumerate_cards();
+            print!("{}", format_listing(&cards));
+            failures.list_devices_empty = cards.is_empty();
+            return Ok(failures);
+        }
+        Mode::Bench => {
+            run_bench(&config)?;
+            return Ok(failures);
+        }
+        Mode::Run => {}
     }
 
     let metrics_config = config.clone();
@@ -92,10 +143,10 @@ fn run() -> Result<()> {
     let mut initial_model = config
         .model
         .as_ref()
-        .map(|path| models::absolute_model_path(path))
+        .map(|path| absolute_model_path(path))
         .transpose()?;
     if initial_model.is_none() {
-        initial_model = models::first_available_model(&models_dirs);
+        initial_model = first_available_model(&models_dirs);
     }
 
     let engine = Arc::new(EngineShared::new());
@@ -108,7 +159,7 @@ fn run() -> Result<()> {
     // The guard must be installed before any thread that calls ALSA and dropped
     // only after all of them are joined; this ordering is required by the
     // callback's safety invariant.
-    let _alsa_guard = nam_tui::alsa::install_error_handler(&engine);
+    let _alsa_guard = install_error_handler(&engine);
     let engine_config = EngineConfig {
         device: config.device.clone(),
         period: config.period,
@@ -129,7 +180,7 @@ fn run() -> Result<()> {
         .stack_size(2 * 1024 * 1024)
         .spawn(move || {
             let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-                audio::run_engine(
+                run_engine(
                     engine_for_thread,
                     engine_config,
                     audio_queues,
@@ -146,56 +197,84 @@ fn run() -> Result<()> {
 
     install_panic_hook();
     let mut terminal = init_terminal().map_err(|error| AppError::io("terminal", error))?;
-    let ui_result = ui::run(
+    let session = run_ui(
         &mut terminal,
         Arc::clone(&engine),
         ui_queues,
         config,
         models_dirs,
+        stored_device,
     );
     restore_terminal();
+    if let Some(message) =
+        save_settings_at_exit(&session.settings, Settings::config_root().as_deref())
+    {
+        eprintln!("{message}");
+    }
 
     engine.shutdown.store(true, Ordering::Release);
     let audio_result = audio_thread.join();
 
     if let Some(path) = metrics_config.metrics_json.as_deref() {
-        if let Err(error) = nam_tui::metrics::write_snapshot(&engine, &metrics_config, path) {
+        if let Err(error) = write_snapshot(&engine, &metrics_config, path) {
             eprintln!("Metrics not written: {error}");
+            failures.metrics_not_written = true;
         }
     }
     if let Some(fatal) = engine.fatal() {
         eprintln!("Audio engine error: {fatal}");
+        failures.engine_fatal = true;
     }
     if audio_result.is_err() {
         eprintln!("The audio thread ended abnormally.");
+        failures.audio_thread_abnormal = true;
     }
-    if let Err(error) = ui_result {
+    if let Err(error) = session.result {
         return Err(AppError::io("terminal interface", error));
     }
-    Ok(())
+    Ok(failures)
 }
 
 fn init_terminal() -> io::Result<Terminal<CrosstermBackend<io::Stdout>>> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     if let Err(error) = execute!(stdout, EnterAlternateScreen, Hide) {
-        let _ = disable_raw_mode();
+        restore_terminal();
         return Err(error);
     }
     let backend = CrosstermBackend::new(stdout);
-    match Terminal::new(backend) {
-        Ok(terminal) => Ok(terminal),
+    let mut terminal = match Terminal::new(backend) {
+        Ok(terminal) => terminal,
         Err(error) => {
             restore_terminal();
-            Err(error)
+            return Err(error);
         }
+    };
+    if let Err(error) = prepare_terminal(&mut terminal) {
+        restore_terminal();
+        return Err(error);
     }
+    Ok(terminal)
+}
+
+fn prepare_terminal<B: Backend>(terminal: &mut Terminal<B>) -> io::Result<()> {
+    terminal.clear()
+}
+
+fn write_restore_sequences(writer: &mut impl Write) -> io::Result<()> {
+    execute!(
+        writer,
+        Clear(ClearType::All),
+        MoveTo(0, 0),
+        LeaveAlternateScreen,
+        Show
+    )
 }
 
 fn restore_terminal() {
     let _ = disable_raw_mode();
     let mut stdout = io::stdout();
-    let _ = execute!(stdout, LeaveAlternateScreen, Show);
+    let _ = write_restore_sequences(&mut stdout);
     let _ = stdout.flush();
 }
 
@@ -205,4 +284,93 @@ fn install_panic_hook() {
         restore_terminal();
         original(info);
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+
+    #[test]
+    fn startup_clears_every_cell() {
+        let backend = TestBackend::with_lines(["aaaa", "bbbb"]);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        prepare_terminal(&mut terminal).expect("prepare");
+        for cell in terminal.backend().buffer().content() {
+            assert_eq!(cell.symbol(), " ");
+        }
+    }
+
+    #[test]
+    fn exit_codes_follow_failures() {
+        assert_eq!(exit_code(&Ok(RunFailures::default())), 0);
+        let failures = [
+            RunFailures {
+                check_failed: true,
+                ..RunFailures::default()
+            },
+            RunFailures {
+                metrics_not_written: true,
+                ..RunFailures::default()
+            },
+            RunFailures {
+                engine_fatal: true,
+                ..RunFailures::default()
+            },
+            RunFailures {
+                audio_thread_abnormal: true,
+                ..RunFailures::default()
+            },
+            RunFailures {
+                list_devices_empty: true,
+                ..RunFailures::default()
+            },
+        ];
+        for failure in failures {
+            assert_eq!(exit_code(&Ok(failure)), 1);
+        }
+        assert_eq!(exit_code(&Err(AppError::usage("failure"))), 1);
+    }
+
+    #[test]
+    fn empty_device_list_is_a_failure() {
+        let failures = RunFailures {
+            list_devices_empty: true,
+            ..RunFailures::default()
+        };
+        assert_eq!(exit_code(&Ok(failures)), 1);
+    }
+
+    #[test]
+    fn check_failure_is_the_inverse_of_success() {
+        assert!(!check_failed(true));
+        assert!(check_failed(false));
+    }
+
+    #[test]
+    fn settings_save_failure_keeps_its_message() {
+        let message = save_settings_at_exit(&Settings::default(), None).expect("save failure");
+        assert_eq!(
+            message,
+            "Settings not saved: configuration directory not found"
+        );
+    }
+
+    #[test]
+    fn exit_clears_before_leaving_the_alternate_screen() {
+        let mut bytes = Vec::new();
+        write_restore_sequences(&mut bytes).expect("restore");
+        let clear = bytes
+            .windows(4)
+            .position(|window| window == b"\x1b[2J")
+            .expect("clear sequence");
+        let leave = bytes
+            .windows(8)
+            .position(|window| window == b"\x1b[?1049l")
+            .expect("leave alternate screen sequence");
+        assert!(
+            clear < leave,
+            "the screen must be cleared before leaving the alternate screen"
+        );
+    }
 }

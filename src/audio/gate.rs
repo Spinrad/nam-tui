@@ -2,6 +2,8 @@
 
 use neural_amp_modeler_rs::dsp::gate::{DynamicHysteresis, GateParams};
 
+use crate::audio::dsp::db_to_linear;
+
 /// Gate settings copied from the atomics once per block.
 #[derive(Clone, Copy, Debug)]
 pub struct GateSettings {
@@ -47,17 +49,13 @@ impl Gate {
         let fade_frames =
             ((u64::from(settings.release_ms) * u64::from(rate) / 1_000) as usize).max(1);
         let params = GateParams::new(open_db, close_db, hold_frames, fade_frames, 1.0e-4);
-        let open_sq = db_to_amplitude(open_db).powi(2);
-        let close_sq = db_to_amplitude(close_db).powi(2);
+        let open_sq = db_to_linear(open_db).powi(2);
+        let close_sq = db_to_linear(close_db).powi(2);
         let energy = block_energy(&samples[..count]);
         self.hysteresis
             .update(energy, open_sq, close_sq, &params, count);
         self.hysteresis.apply_gain_rt(samples, count);
     }
-}
-
-fn db_to_amplitude(db: f32) -> f32 {
-    10.0f32.powf(db / 20.0)
 }
 
 /// Mean square energy of a block, with not-finite samples treated as silence.
@@ -78,6 +76,7 @@ fn block_energy(samples: &[f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::dsp::db_to_linear as db_to_amplitude;
     use neural_amp_modeler_rs::dsp::gate::GateState;
 
     #[test]

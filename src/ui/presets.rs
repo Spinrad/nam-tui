@@ -2,7 +2,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::cli::Config;
 use crate::ipc::{AudioCommand, ModelPath};
-use crate::settings::{valid_device, Settings};
+use crate::settings::Settings;
 use crate::ui::App;
 
 impl App {
@@ -75,7 +75,11 @@ impl App {
             }
         };
         settings.apply_to_controls(&self.engine.controls);
-        let mut config = Config::default();
+        // Keep the current device when the preset carries an invalid one.
+        let mut config = Config {
+            device: self.device.clone(),
+            ..Config::default()
+        };
         settings.apply_to_config(&mut config);
         self.period = config.period;
         self.buffer = config.buffer;
@@ -84,9 +88,7 @@ impl App {
         self.rt_priority = config.rt_priority;
         self.no_rt = settings.no_rt;
         self.rt_hardening = settings.rt_hardening;
-        if valid_device(&settings.device) {
-            self.device = settings.device.clone();
-        }
+        self.device = config.device.clone();
         self.audio_dirty = true;
         if let Some(path) = config.model {
             if let Some(model) = ModelPath::from_path(&path) {

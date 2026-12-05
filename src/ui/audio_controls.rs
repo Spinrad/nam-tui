@@ -3,12 +3,20 @@ use std::sync::atomic::Ordering;
 use crate::ipc::AudioCommand;
 use crate::shared::{lock, EngineConfig};
 use crate::telemetry::EngineState;
+use crate::text::plural;
 use crate::ui::App;
 
 /// Period sizes reachable with the arrow keys, in frames.
 pub(super) const PERIOD_LADDER: [u32; 14] = [
     8, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024,
 ];
+
+fn invalid_channel_status(input_channel: u32, capture_channels: u32) -> String {
+    format!(
+        "Channel {input_channel} invalid: negotiated capture has {capture_channels} {}.",
+        plural(capture_channels, "channel", "channels")
+    )
+}
 
 impl App {
     pub(super) fn sync_after_rollback(&mut self) {
@@ -119,10 +127,7 @@ impl App {
             .capture_channels
             .load(Ordering::Relaxed);
         if capture_channels > 0 && self.input_channel >= capture_channels {
-            self.status = format!(
-                "Channel {} invalid: negotiated capture has {} channel(s).",
-                self.input_channel, capture_channels
-            );
+            self.status = invalid_channel_status(self.input_channel, capture_channels);
             return;
         }
         let pending = EngineConfig {
@@ -145,5 +150,22 @@ impl App {
             *lock(&self.engine.pending_config) = None;
             self.status = "Command queue full: try again.".to_string();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_channel_message_uses_a_plural() {
+        assert_eq!(
+            invalid_channel_status(1, 1),
+            "Channel 1 invalid: negotiated capture has 1 channel."
+        );
+        assert_eq!(
+            invalid_channel_status(2, 2),
+            "Channel 2 invalid: negotiated capture has 2 channels."
+        );
     }
 }

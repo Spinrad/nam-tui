@@ -7,9 +7,9 @@ use crate::alsa::pcm::SampleFormat;
 pub enum ConvertError {
     BufferTooSmall,
     InvalidChannel,
-    InvalidFrameCount,
 }
 
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 pub fn capture_to_mono(
     raw: &[u8],
     frames: u32,
@@ -60,6 +60,7 @@ pub fn capture_to_mono(
     Ok(replaced)
 }
 
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 pub fn mono_to_playback(
     input: &[f32],
     raw: &mut [u8],
@@ -99,6 +100,7 @@ pub fn mono_to_playback(
     Ok(())
 }
 
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 fn sanitize(value: f32) -> f32 {
     if value.is_finite() {
         value.clamp(-1.0, 1.0)

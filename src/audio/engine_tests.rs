@@ -4,7 +4,6 @@ use super::*;
 #[cfg(test)]
 mod golden_audio_tests {
     use super::*;
-    use crate::ipc::ModelPath;
     use neural_amp_modeler_rs::models::NamModel;
     use neural_amp_modeler_rs::prelude::*;
 
@@ -17,26 +16,8 @@ mod golden_audio_tests {
             load_and_build_model_from_bytes(json, &system, false, LoadOptions::default())
                 .expect("synthetic model");
         let model = pair.model_l.take().expect("mono");
-        LoadedNam {
-            model,
-            sample_rate: 48_000,
-            resampler: None,
-            os_x2: Box::new(OversampleEngine::new(OversampleFactor::X2, 1024).expect("x2")),
-            os_x4: Box::new(OversampleEngine::new(OversampleFactor::X4, 1024).expect("x4")),
-            os_factor: 0,
-            resample_carry: Vec::new(),
-            resample_carry_len: 0,
-            path: ModelPath::from_path(std::path::Path::new("/tmp/golden.nam")).expect("path"),
-            quality: 1.0,
-            input_mult_adj: 1.0,
-            output_mult_adj: 1.0,
-            architecture: "Linear".to_string(),
-            topology: "golden".to_string(),
-            dispatch_profile: "specialized",
-            supports_quality: false,
-            cost_ns_per_sample: 0.0,
-            details: String::new(),
-        }
+        LoadedNam::for_test(model, 48_000, None, std::path::Path::new("/tmp/golden.nam"))
+            .with_topology("golden")
     }
 
     fn hash(samples: &[f32]) -> u64 {
@@ -117,12 +98,11 @@ mod golden_audio_tests {
 mod block_processor_tests {
     use super::*;
     use crate::alsa::pcm::SampleFormat;
-    use crate::ipc::{ModelPath, SpscQueue};
+    use crate::ipc::SpscQueue;
     use crate::nam::{LoadOutcome, LoadRequest};
     use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
     use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
     use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
-    use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
     use neural_amp_modeler_rs::dsp::resampler::NamResampler;
     use neural_amp_modeler_rs::prelude::*;
 
@@ -148,30 +128,19 @@ mod block_processor_tests {
             .reset(pair.sample_rate, MAX_MODEL_BLOCK as usize)
             .expect("reset");
         let dispatch_profile = crate::nam::model::dispatch_profile(&model);
-        Box::new(LoadedNam {
-            model,
-            sample_rate: pair.sample_rate,
-            resampler: None,
-            os_x2: Box::new(
-                OversampleEngine::new(OversampleFactor::X2, MAX_MODEL_BLOCK as usize).expect("x2"),
-            ),
-            os_x4: Box::new(
-                OversampleEngine::new(OversampleFactor::X4, MAX_MODEL_BLOCK as usize).expect("x4"),
-            ),
-            os_factor: 0,
-            resample_carry: Vec::new(),
-            resample_carry_len: 0,
-            path: ModelPath::from_path(&path).expect("fixture path"),
-            quality: 1.0,
-            input_mult_adj: pair.input_mult_adj,
-            output_mult_adj: pair.output_mult_adj,
-            architecture: pair.architecture,
-            topology: pair.topology,
-            dispatch_profile,
-            supports_quality: false,
-            cost_ns_per_sample: 0.0,
-            details: String::new(),
-        })
+        Box::new(
+            LoadedNam::for_test(
+                model,
+                pair.sample_rate,
+                Some(MAX_MODEL_BLOCK as usize),
+                &path,
+            )
+            .with_os_window(MAX_MODEL_BLOCK as usize)
+            .with_architecture(pair.architecture)
+            .with_topology(&pair.topology)
+            .with_dispatch_profile(dispatch_profile)
+            .with_calibration(pair.input_mult_adj, pair.output_mult_adj),
+        )
     }
 
     fn resampled_model() -> Box<LoadedNam> {
@@ -190,31 +159,21 @@ mod block_processor_tests {
             .reset(44_100, MAX_MODEL_BLOCK as usize)
             .expect("reset");
         let dispatch_profile = crate::nam::model::dispatch_profile(&model);
-        Box::new(LoadedNam {
-            model,
-            sample_rate: 44_100,
-            resampler: Some(NamResampler::new_simple(RATE, 44_100).expect("resampler")),
-            os_x2: Box::new(
-                OversampleEngine::new(OversampleFactor::X2, MAX_MODEL_BLOCK as usize).expect("x2"),
-            ),
-            os_x4: Box::new(
-                OversampleEngine::new(OversampleFactor::X4, MAX_MODEL_BLOCK as usize).expect("x4"),
-            ),
-            os_factor: 0,
-            resample_carry: vec![0.0; MAX_MODEL_BLOCK as usize + 512],
-            resample_carry_len: 0,
-            path: ModelPath::from_path(std::path::Path::new("/tmp/resampled-44100.nam"))
-                .expect("path"),
-            quality: 1.0,
-            input_mult_adj: pair.input_mult_adj,
-            output_mult_adj: pair.output_mult_adj,
-            architecture: pair.architecture,
-            topology: "resampled".to_string(),
-            dispatch_profile,
-            supports_quality: false,
-            cost_ns_per_sample: 0.0,
-            details: String::new(),
-        })
+        Box::new(
+            LoadedNam::for_test(
+                model,
+                44_100,
+                Some(MAX_MODEL_BLOCK as usize),
+                std::path::Path::new("/tmp/resampled-44100.nam"),
+            )
+            .with_os_window(MAX_MODEL_BLOCK as usize)
+            .with_resampler(NamResampler::new_simple(RATE, 44_100).expect("resampler"))
+            .with_resample_carry(MAX_MODEL_BLOCK as usize + 512)
+            .with_architecture(pair.architecture)
+            .with_topology("resampled")
+            .with_dispatch_profile(dispatch_profile)
+            .with_calibration(pair.input_mult_adj, pair.output_mult_adj),
+        )
     }
 
     fn cabinet() -> Box<CabSimAdapter> {
@@ -276,7 +235,7 @@ mod block_processor_tests {
         assert!(models.current().is_some(), "fixture did not install");
         if cab_enabled {
             cab_requests_tx
-                .push(CabCommand::Set(cabinet()))
+                .push(CabCommand::Set(cabinet(), 4))
                 .unwrap_or_else(|_| panic!("cab command queue full"));
         }
         cab.poll(&mut cab_requests_rx);
@@ -932,11 +891,10 @@ mod transitions_tests {
     use super::*;
     use crate::alloc_audit;
     use crate::alsa::pcm::SampleFormat;
-    use crate::ipc::{ModelPath, Producer, SpscQueue};
+    use crate::ipc::{Producer, SpscQueue};
     use crate::nam::{LoadOutcome, LoadRequest};
     use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
     use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
-    use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
     use neural_amp_modeler_rs::dsp::resampler::NamResampler;
     use neural_amp_modeler_rs::prelude::*;
 
@@ -954,33 +912,26 @@ mod transitions_tests {
         let mut model = pair.model_l.take().expect("mono");
         model.set_max_buffer_size(4096).expect("max");
         model.reset(RATE, 4096).expect("reset");
-        Box::new(LoadedNam {
-            model,
-            sample_rate: RATE,
-            resampler: None,
-            os_x2: Box::new(OversampleEngine::new(OversampleFactor::X2, 1024).expect("x2")),
-            os_x4: Box::new(OversampleEngine::new(OversampleFactor::X4, 1024).expect("x4")),
-            os_factor: 0,
-            resample_carry: Vec::new(),
-            resample_carry_len: 0,
-            path: ModelPath::from_path(std::path::Path::new("/tmp/audit.nam")).expect("path"),
-            quality: 1.0,
-            input_mult_adj: 1.0,
-            output_mult_adj: 1.0,
-            architecture: "Linear".to_string(),
-            topology: "audit".to_string(),
-            dispatch_profile: "specialized",
-            supports_quality: false,
-            cost_ns_per_sample: 0.0,
-            details: String::new(),
-        })
+        Box::new(
+            LoadedNam::for_test(
+                model,
+                RATE,
+                Some(4096),
+                std::path::Path::new("/tmp/audit.nam"),
+            )
+            .with_topology("audit"),
+        )
+    }
+
+    fn cabinet_with_partition(partition: usize) -> Box<CabSimAdapter> {
+        let mut ir = vec![0.0f32; 128];
+        ir[0] = 1.0;
+        let conv = ConvEngine::new(&ir, partition).expect("conv");
+        Box::new(CabSimAdapter::new(Box::new(conv)).expect("adapter"))
     }
 
     fn cabinet() -> Box<CabSimAdapter> {
-        let mut ir = vec![0.0f32; 128];
-        ir[0] = 1.0;
-        let conv = ConvEngine::new(&ir, 64).expect("conv");
-        Box::new(CabSimAdapter::new(Box::new(conv)).expect("adapter"))
+        cabinet_with_partition(64)
     }
 
     /// Same order as `run_loop`: cab poll and latency, then `process`.
@@ -1116,7 +1067,7 @@ mod transitions_tests {
         }
     }
 
-    /// AUDIT-5: in bypass, silence in must give silence out, even after the
+    /// In bypass, silence in must give silence out, even after the
     /// cabinet latency (dry delay) goes 64 -> 0 -> 64.
     #[test]
     fn bypass_dry_delay_does_not_replay_stale_audio() {
@@ -1126,7 +1077,7 @@ mod transitions_tests {
                 engine.controls.set_bypass(true);
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
-                    let _ = cab_tx.push(CabCommand::Set(cabinet()));
+                    let _ = cab_tx.push(CabCommand::Set(cabinet(), 128));
                 }
                 engine.controls.set_cab_enabled(!(10..50).contains(&index));
             },
@@ -1148,6 +1099,226 @@ mod transitions_tests {
         );
     }
 
+    /// f1a: cutting the cabinet while bypassed must not step the audible dry
+    /// signal.  The partition latency is 2048 frames, so a retarget of the dry
+    /// delay would move the read point by 42 ms in one sample.
+    #[test]
+    fn f1a_cabinet_cut_while_bypassed_keeps_the_dry_signal_continuous() {
+        let out = run(
+            60,
+            |index, engine, cab_tx| {
+                engine.controls.set_bypass(true);
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    let _ = cab_tx.push(CabCommand::Set(cabinet_with_partition(2048), 128));
+                }
+                if index == 30 {
+                    engine.controls.set_cab_enabled(false);
+                }
+            },
+            sine,
+        );
+        let step = max_step(&out);
+        assert!(
+            step <= 0.02,
+            "cabinet cut while bypassed: step {step:.4} exceeds 0.02"
+        );
+    }
+
+    /// f1b: enabling the cabinet while bypassed must not step the dry signal
+    /// either; this replays the previous 2048 frames when the read point moves
+    /// backwards.
+    #[test]
+    fn f1b_cabinet_enable_while_bypassed_keeps_the_dry_signal_continuous() {
+        let out = run(
+            60,
+            |index, engine, cab_tx| {
+                engine.controls.set_bypass(true);
+                engine.controls.set_cab_enabled(false);
+                if index == 30 {
+                    engine.controls.set_cab_enabled(true);
+                    let _ = cab_tx.push(CabCommand::Set(cabinet_with_partition(2048), 128));
+                }
+            },
+            sine,
+        );
+        let step = max_step(&out);
+        assert!(
+            step <= 0.02,
+            "cabinet enabled while bypassed: step {step:.4} exceeds 0.02"
+        );
+    }
+
+    /// f1c: the pending dry delay must be applied while the dry signal is
+    /// inaudible, so that engaging bypass plays the input delayed by the
+    /// current chain latency (2x oversampling, 12 frames, no cabinet).
+    #[test]
+    fn f1c_bypass_plays_the_input_at_the_current_dry_delay() {
+        let out = run(
+            40,
+            |index, engine, cab_tx| {
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    engine.controls.set_oversample(1);
+                    let _ = cab_tx.push(CabCommand::Set(cabinet_with_partition(2048), 128));
+                }
+                if index == 8 {
+                    engine.controls.set_cab_enabled(false);
+                }
+                if index == 16 {
+                    engine.controls.set_bypass(true);
+                }
+            },
+            sine,
+        );
+        let delay = 12usize;
+        for (n, sample) in out
+            .iter()
+            .enumerate()
+            .take(40 * BLOCK as usize)
+            .skip(24 * BLOCK as usize)
+        {
+            let expected =
+                0.5 * (2.0 * std::f32::consts::PI * 200.0 * (n - delay) as f32 / RATE as f32).sin();
+            assert!(
+                (sample - expected).abs() <= 1.0e-6,
+                "bypassed sample {n}: {sample} != {expected} (delay {delay})"
+            );
+        }
+    }
+
+    /// f1d: when a chain change is held during bypass, the release crossfade
+    /// mixes two different alignments.  The step must stay bounded by the
+    /// steady slopes it mixes, not by the size of the delay change.
+    #[test]
+    fn f1d_release_after_a_held_dry_delay_keeps_the_step_bounded() {
+        let out = run(
+            48,
+            |index, engine, cab_tx| {
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    engine.controls.set_oversample(1);
+                    let _ = cab_tx.push(CabCommand::Set(cabinet_with_partition(2048), 128));
+                }
+                if index == 8 {
+                    engine.controls.set_bypass(true);
+                }
+                if index == 12 {
+                    engine.controls.set_cab_enabled(false);
+                }
+                if index == 20 {
+                    engine.controls.set_bypass(false);
+                }
+            },
+            sine,
+        );
+        let block = BLOCK as usize;
+        let dry_steady = max_step(&out[12 * block..16 * block]);
+        let processed_steady = max_step(&out[30 * block..48 * block]);
+        let release = max_step(&out[19 * block..24 * block]);
+        let bound = 1.5 * dry_steady.max(processed_steady);
+        assert!(
+            release <= bound,
+            "release step {release:.4} exceeds {bound:.4} (dry {dry_steady:.4}, processed {processed_steady:.4})"
+        );
+    }
+
+    /// g1: a chain change in the same block as the bypass engagement must use
+    /// the new delay.  The dry weight is zero at the start of that block, and
+    /// the first dry sample enters the mix at 1/480, so the change is faded in.
+    #[test]
+    fn g1_chain_change_on_bypass_engagement_uses_the_new_dry_delay() {
+        let out = run(
+            40,
+            |index, engine, cab_tx| {
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    engine.controls.set_oversample(1);
+                    let _ = cab_tx.push(CabCommand::Set(cabinet_with_partition(2048), 128));
+                }
+                if index == 8 {
+                    engine.controls.set_cab_enabled(false);
+                    engine.controls.set_bypass(true);
+                }
+            },
+            sine,
+        );
+        let delay = 12usize;
+        for (n, sample) in out
+            .iter()
+            .enumerate()
+            .take(40 * BLOCK as usize)
+            .skip(16 * BLOCK as usize)
+        {
+            let expected =
+                0.5 * (2.0 * std::f32::consts::PI * 200.0 * (n - delay) as f32 / RATE as f32).sin();
+            assert!(
+                (sample - expected).abs() <= 1.0e-6,
+                "engagement block sample {n}: {sample} != {expected} (delay {delay})"
+            );
+        }
+    }
+
+    /// g2: a session that starts in bypass must use the full chain delay from
+    /// its first block.  The delay line is zero-primed, so there is no audible
+    /// history to jump.  The cabinet latency is a property of its convolution
+    /// partition and is known as soon as the cab is installed, before the
+    /// level warm-up finishes.
+    #[test]
+    fn g2_bypassed_session_start_uses_the_full_chain_delay() {
+        let out = run(
+            40,
+            |index, engine, cab_tx| {
+                engine.controls.set_bypass(true);
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    let _ = cab_tx.push(CabCommand::Set(cabinet_with_partition(2048), 128));
+                }
+            },
+            sine,
+        );
+        let delay = 2048usize;
+        for (n, sample) in out
+            .iter()
+            .enumerate()
+            .take(40 * BLOCK as usize)
+            .skip(delay + BLOCK as usize)
+        {
+            let expected =
+                0.5 * (2.0 * std::f32::consts::PI * 200.0 * (n - delay) as f32 / RATE as f32).sin();
+            assert!(
+                (sample - expected).abs() <= 1.0e-6,
+                "bypassed start sample {n}: {sample} != {expected} (delay {delay})"
+            );
+        }
+    }
+
+    /// g3: releasing bypass after a bypassed session start must not step more
+    /// than the steady signals it crossfades.
+    #[test]
+    fn g3_release_after_a_bypassed_session_start_keeps_the_step_bounded() {
+        let out = run(
+            48,
+            |index, engine, cab_tx| {
+                engine.controls.set_bypass(index < 20);
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    let _ = cab_tx.push(CabCommand::Set(cabinet_with_partition(2048), 128));
+                }
+            },
+            sine,
+        );
+        let block = BLOCK as usize;
+        let dry_steady = max_step(&out[8 * block..20 * block]);
+        let processed_steady = max_step(&out[30 * block..48 * block]);
+        let release = max_step(&out[19 * block..24 * block]);
+        let bound = 1.5 * dry_steady.max(processed_steady);
+        assert!(
+            release <= bound,
+            "release step {release:.4} exceeds {bound:.4} (dry {dry_steady:.4}, processed {processed_steady:.4})"
+        );
+    }
+
     fn resampled_model() -> Box<LoadedNam> {
         let system = SystemSnapshot::capture();
         let json = br#"{"version":"0.7.0","architecture":"Linear",
@@ -1161,30 +1332,24 @@ mod transitions_tests {
         model.set_max_buffer_size(max_block).expect("max buffer");
         model.reset(44_100, max_block).expect("reset");
         let dispatch_profile = crate::nam::model::dispatch_profile(&model);
-        Box::new(LoadedNam {
-            model,
-            sample_rate: 44_100,
-            resampler: Some(NamResampler::new_simple(RATE, 44_100).expect("resampler")),
-            os_x2: Box::new(OversampleEngine::new(OversampleFactor::X2, max_block).expect("x2")),
-            os_x4: Box::new(OversampleEngine::new(OversampleFactor::X4, max_block).expect("x4")),
-            os_factor: 0,
-            resample_carry: vec![0.0; max_block + 512],
-            resample_carry_len: 0,
-            path: ModelPath::from_path(std::path::Path::new("/tmp/resampled-44100.nam"))
-                .expect("path"),
-            quality: 1.0,
-            input_mult_adj: pair.input_mult_adj,
-            output_mult_adj: pair.output_mult_adj,
-            architecture: pair.architecture,
-            topology: "resampled".to_string(),
-            dispatch_profile,
-            supports_quality: false,
-            cost_ns_per_sample: 0.0,
-            details: String::new(),
-        })
+        Box::new(
+            LoadedNam::for_test(
+                model,
+                44_100,
+                Some(max_block),
+                std::path::Path::new("/tmp/resampled-44100.nam"),
+            )
+            .with_os_window(max_block)
+            .with_resampler(NamResampler::new_simple(RATE, 44_100).expect("resampler"))
+            .with_resample_carry(max_block + 512)
+            .with_architecture(pair.architecture)
+            .with_topology("resampled")
+            .with_dispatch_profile(dispatch_profile)
+            .with_calibration(pair.input_mult_adj, pair.output_mult_adj),
+        )
     }
 
-    /// D3/D6: a resampled model ignores oversampling, so changing the factor
+    /// A resampled model ignores oversampling, so changing the factor
     /// with bypass active (the dry path is the output) must not alter a bit.
     #[test]
     fn oversampling_change_is_silent_for_a_resampled_model() {
@@ -1215,7 +1380,16 @@ mod transitions_tests {
             .fold(0.0, f32::max)
     }
 
-    /// AUDIT-4: switching oversampling while playing a 200 Hz sine must not
+    fn min_window_rms(samples: &[f32], window: usize) -> f32 {
+        samples
+            .chunks_exact(window)
+            .map(|chunk| {
+                (chunk.iter().map(|sample| sample * sample).sum::<f32>() / window as f32).sqrt()
+            })
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    /// Switching oversampling while playing a 200 Hz sine must not
     /// produce a step larger than the sine's own largest step.
     #[test]
     fn audit_oversampling_switch_is_click_free() {
@@ -1234,7 +1408,7 @@ mod transitions_tests {
         );
     }
 
-    /// D1: the three factor changes must stay below 1.5x the steady step.
+    /// The three factor changes must stay below 1.5x the steady step.
     #[test]
     fn oversampling_switch_is_click_free() {
         for (from, to) in [(0u8, 1u8), (1, 2), (2, 0)] {
@@ -1261,7 +1435,208 @@ mod transitions_tests {
         }
     }
 
-    /// D7: the applied factor changes at the switch (block b + 4), and the
+    fn run_oversampling_switch_with_cabinet(
+        factor: u8,
+        cabinet: fn() -> Box<CabSimAdapter>,
+        ir_len: usize,
+        switch_at: usize,
+        blocks: usize,
+    ) -> Vec<f32> {
+        run(
+            blocks,
+            move |index, engine, cab_tx| {
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    let _ = cab_tx.push(CabCommand::Set(cabinet(), ir_len));
+                }
+                if index == switch_at {
+                    engine.controls.set_oversample(factor);
+                }
+            },
+            sine,
+        )
+    }
+
+    /// A deterministic, exponentially decaying noise IR of 4096 samples,
+    /// built with the production partition size.
+    fn realistic_cabinet() -> Box<CabSimAdapter> {
+        let mut ir = vec![0.0f32; 4096];
+        let length = ir.len();
+        let mut state: u32 = 0x1234_5678;
+        for (index, sample) in ir.iter_mut().enumerate() {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = (state >> 8) as f32 / 16_777_215.0 * 2.0 - 1.0;
+            let decay = (-5.0 * index as f32 / length as f32).exp();
+            *sample = noise * decay;
+        }
+        let energy = ir.iter().map(|sample| sample * sample).sum::<f32>().sqrt();
+        for sample in &mut ir {
+            *sample /= energy;
+        }
+        let conv = ConvEngine::new(&ir, 64).expect("conv");
+        Box::new(CabSimAdapter::new(Box::new(conv)).expect("adapter"))
+    }
+
+    /// r1: a 2x switch with a 2048-frame cabinet partition must not step the
+    /// output.  The new oversampling filters start from silence; if that
+    /// start-up reaches the cabinet, its impulse response carries it past the
+    /// end of the fade.
+    #[test]
+    fn r1_oversampling_switch_2x_with_a_long_cabinet_partition_is_smooth() {
+        let out =
+            run_oversampling_switch_with_cabinet(1, || cabinet_with_partition(2048), 128, 30, 60);
+        let block = BLOCK as usize;
+        let steady = max_step(&out[8 * block..16 * block]);
+        let seam = max_step(&out[8 * block..]);
+        assert!(
+            seam <= 1.5 * steady,
+            "2x switch with a 2048-frame partition: step {seam:.6} vs steady {steady:.6}"
+        );
+    }
+
+    /// r2: the same scenario at 4x.
+    #[test]
+    fn r2_oversampling_switch_4x_with_a_long_cabinet_partition_is_smooth() {
+        let out =
+            run_oversampling_switch_with_cabinet(2, || cabinet_with_partition(2048), 128, 30, 60);
+        let block = BLOCK as usize;
+        let steady = max_step(&out[8 * block..16 * block]);
+        let seam = max_step(&out[8 * block..]);
+        assert!(
+            seam <= 1.5 * steady,
+            "4x switch with a 2048-frame partition: step {seam:.6} vs steady {steady:.6}"
+        );
+    }
+
+    /// r3: the same switch with a realistic 4096-sample IR and the production
+    /// 64-frame partition.  The IR needs 4096 samples of warm-up, so the switch
+    /// happens at block 50, once the cabinet is settled; steady is measured just
+    /// before it and the fade-in ends at block 62.
+    #[test]
+    fn r3_realistic_ir_oversampling_switch_is_smooth_after_the_transition() {
+        let out = run_oversampling_switch_with_cabinet(1, realistic_cabinet, 4096, 50, 80);
+        let block = BLOCK as usize;
+        let steady = max_step(&out[40 * block..50 * block]);
+        let after = max_step(&out[62 * block..]);
+        assert!(
+            after <= 1.5 * steady,
+            "realistic IR: step {after:.6} after the transition vs steady {steady:.6}"
+        );
+    }
+
+    /// c1: replacing a settled IR with a realistic 4096-sample IR must not
+    /// step the output, and once the fade is over the output must equal the
+    /// settled convolution of the new IR (the engine has its full history).
+    #[test]
+    fn c1_replacing_an_ir_with_a_realistic_one_has_no_step() {
+        let block = BLOCK as usize;
+        let blocks = 80;
+        let replacement = std::cell::RefCell::new(Some(realistic_cabinet()));
+        let out = run(
+            blocks,
+            move |index, engine, cab_tx| {
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    let _ = cab_tx.push(CabCommand::Set(cabinet(), 128));
+                }
+                if index == 20 {
+                    if let Some(cab) = replacement.borrow_mut().take() {
+                        let _ = cab_tx.push(CabCommand::Set(cab, 4096));
+                    }
+                }
+            },
+            sine,
+        );
+        let reference_cab = std::cell::RefCell::new(Some(realistic_cabinet()));
+        let reference = run(
+            blocks,
+            move |index, engine, cab_tx| {
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    if let Some(cab) = reference_cab.borrow_mut().take() {
+                        let _ = cab_tx.push(CabCommand::Set(cab, 4096));
+                    }
+                }
+            },
+            sine,
+        );
+        let steady = max_step(&out[64 * block..80 * block]);
+        let seam = max_step(&out[19 * block..64 * block]);
+        assert!(
+            seam <= 1.5 * steady,
+            "replacement: step {seam:.6} vs steady {steady:.6}"
+        );
+        // 20 blocks before the switch, then the 4096-sample warm-up, the
+        // 480-sample fade and one block of margin.
+        let start = 20 * block + 4096 + 480 + block;
+        let mut worst = 0.0f32;
+        for index in start..blocks * block {
+            worst = worst.max((out[index] - reference[index]).abs());
+        }
+        assert!(
+            worst <= 1.0e-4,
+            "replacement output differs from the settled convolution by {worst:.6}"
+        );
+    }
+
+    /// c2: cutting and re-enabling a realistic 4096-sample IR must not step
+    /// the output; the warmed-up engine has its history back before the fade.
+    #[test]
+    fn c2_reenabling_a_realistic_ir_has_no_step() {
+        let block = BLOCK as usize;
+        let blocks = 120;
+        let cab = std::cell::RefCell::new(Some(realistic_cabinet()));
+        let out = run(
+            blocks,
+            move |index, engine, cab_tx| {
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    if let Some(cab) = cab.borrow_mut().take() {
+                        let _ = cab_tx.push(CabCommand::Set(cab, 4096));
+                    }
+                }
+                if index == 50 {
+                    engine.controls.set_cab_enabled(false);
+                }
+                if index == 61 {
+                    engine.controls.set_cab_enabled(true);
+                }
+            },
+            sine,
+        );
+        let steady = max_step(&out[100 * block..120 * block]);
+        let seam = max_step(&out[60 * block..100 * block]);
+        assert!(
+            seam <= 1.5 * steady,
+            "re-enable: step {seam:.6} vs steady {steady:.6}"
+        );
+        let reference_cab = std::cell::RefCell::new(Some(realistic_cabinet()));
+        let reference = run(
+            blocks,
+            move |index, engine, cab_tx| {
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    if let Some(cab) = reference_cab.borrow_mut().take() {
+                        let _ = cab_tx.push(CabCommand::Set(cab, 4096));
+                    }
+                }
+            },
+            sine,
+        );
+        // Re-enable at block 61, then the 4096-sample warm-up, the 480-sample
+        // fade and one block of margin.
+        let start = 61 * block + 4096 + 480 + block;
+        let mut worst = 0.0f32;
+        for index in start..blocks * block {
+            worst = worst.max((out[index] - reference[index]).abs());
+        }
+        assert!(
+            worst <= 1.0e-4,
+            "re-enabled output differs from the settled convolution by {worst:.6}"
+        );
+    }
+
+    /// The applied factor changes at the switch (block b + 4), and the
     /// transition is over after 12 blocks.
     #[test]
     fn oversampling_transition_lasts_twelve_blocks() {
@@ -1287,7 +1662,7 @@ mod transitions_tests {
         );
     }
 
-    /// D1: the hold phase is exactly 512 frames at 48 kHz / 128.
+    /// The hold phase is exactly 512 frames at 48 kHz / 128.
     #[test]
     fn oversampling_transition_holds_exactly_512_zero_frames() {
         let out = run(
@@ -1347,7 +1722,7 @@ mod transitions_tests {
         assert!(out.iter().all(|sample| sample.is_finite()));
     }
 
-    /// D6: no deferral during a cabinet ramp; the final gain covers both.
+    /// No deferral during a cabinet ramp; the final gain covers both.
     #[test]
     fn oversampling_switch_during_a_cab_ramp_has_no_click() {
         let out = run(
@@ -1355,7 +1730,7 @@ mod transitions_tests {
             |index, engine, cab_tx| {
                 if index == 2 {
                     engine.controls.set_cab_enabled(true);
-                    let _ = cab_tx.push(CabCommand::Set(cabinet()));
+                    let _ = cab_tx.push(CabCommand::Set(cabinet(), 128));
                 }
                 engine.controls.set_oversample(u8::from(index >= 3));
             },
@@ -1368,27 +1743,53 @@ mod transitions_tests {
         );
     }
 
-    /// D3: the dry delay keeps its history when the oversampling factor
-    /// changes.  The transition mutes the switch for 12 blocks, so the impulse
-    /// must be read after the fade-in: the cabinet partition is 2048 (dry
-    /// delay 2048 + 12 = 2060), and an impulse 100 frames before the switch
-    /// emerges 2060 frames later, 425 frames after the fade-in ends, at full
-    /// level.  A dry-delay reset at the switch would erase the impulse.
+    /// f1e: an oversampling transition in bypass must not mute the dry signal.
+    /// The transition gain belongs to the processed chain; the dry signal stays
+    /// audible throughout.  The 0.20 floor is below the smallest 64-frame RMS
+    /// of a 200 Hz sine at 0.5 (0.2254) and far above the zero of a muted hold.
+    #[test]
+    fn f1e_oversampling_change_in_bypass_keeps_the_dry_signal_audible() {
+        let out = run(
+            30,
+            |index, engine, _| {
+                engine.controls.set_bypass(true);
+                engine.controls.set_oversample(u8::from(index >= 5));
+            },
+            sine,
+        );
+        let min_rms = min_window_rms(&out, 64);
+        assert!(
+            min_rms >= 0.20,
+            "a 64-frame window fell to RMS {min_rms:.4} during the oversampling transition"
+        );
+        let step = max_step(&out);
+        assert!(
+            step <= 0.02,
+            "oversampling change in bypass: step {step:.4} exceeds 0.02"
+        );
+    }
+
+    /// The dry delay keeps its history when the oversampling factor
+    /// changes while bypass holds it.  The chain starts unbypassed at 2x with
+    /// a cabinet partition of 2048 (dry delay 2048 + 12 = 2060); bypass is
+    /// engaged at block 20 together with a switch to 4x, so the dry delay is
+    /// held at 2060.  An impulse 100 frames before the switch must emerge at
+    /// full level 2060 frames later; a dry-delay reset at the switch would
+    /// erase it.
     #[test]
     fn oversampling_switch_keeps_the_dry_history() {
         let out = run(
             40,
             |index, engine, cab_tx| {
-                engine.controls.set_bypass(true);
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
-                    let mut ir = vec![0.0f32; 128];
-                    ir[0] = 1.0;
-                    let conv = ConvEngine::new(&ir, 2048).expect("conv");
-                    let cab = CabSimAdapter::new(Box::new(conv)).expect("adapter");
-                    let _ = cab_tx.push(CabCommand::Set(Box::new(cab)));
+                    engine.controls.set_oversample(1);
+                    let _ = cab_tx.push(CabCommand::Set(cabinet_with_partition(2048), 128));
                 }
-                engine.controls.set_oversample(u8::from(index >= 20));
+                if index == 20 {
+                    engine.controls.set_bypass(true);
+                    engine.controls.set_oversample(2);
+                }
             },
             |index, buffer| {
                 buffer.fill(0.0);

@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Borders, Padding, Paragraph, Tabs};
 use ratatui::{Frame, Terminal};
 
@@ -26,21 +25,13 @@ use crate::models::ModelEntry;
 use crate::settings::Settings;
 use crate::shared::{lock, EngineShared, UiQueues};
 use crate::system::SystemReport;
-#[cfg(test)]
-use crate::telemetry::EngineState;
-use crate::telemetry::LoadMeter;
-#[cfg(test)]
-use crate::telemetry::ModelState;
-#[cfg(test)]
-use audio_controls::PERIOD_LADDER;
+use crate::telemetry::{EngineState, LoadMeter};
 use neural_amp_modeler_rs::common::params::AdaptiveComputeMode;
-#[cfg(test)]
-use neural_amp_modeler_rs::common::params::SlimOverride;
 use widgets::{
     adaptive_label, adaptive_state_label, centered_rect, control_item, draw_control_list,
-    draw_page_info, engine_state_label, level_bar, level_bar_width, level_color, level_db,
-    meter_bar, model_color, model_name, model_state_label, os_label, peak_ratio, shorten,
-    slim_label, ASCII_BARS,
+    draw_page_info, draw_page_info_unwrapped, engine_state_label, level_bar, level_bar_width,
+    level_db, meter_bar, model_name, model_state_label, os_label, peak_ratio, shorten, slim_label,
+    wrap_segments, ASCII_BARS,
 };
 
 mod actions;
@@ -48,10 +39,14 @@ mod audio_controls;
 mod cabinet;
 mod devices;
 mod draw;
+mod model_preview;
 mod model_select;
 mod pages;
 mod presets;
 mod system;
+#[cfg(test)]
+mod test_support;
+mod theme;
 mod widgets;
 
 const REFRESH: Duration = Duration::from_millis(66);
@@ -106,13 +101,19 @@ impl Page {
 #[cfg(test)]
 const PAGE_COUNT: usize = Page::ALL.len();
 
+pub struct UiSession {
+    pub result: io::Result<()>,
+    pub settings: Settings,
+}
+
 pub fn run(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     engine: Arc<EngineShared>,
     queues: UiQueues,
     config: Config,
     models_dirs: Vec<PathBuf>,
-) -> io::Result<()> {
+    stored_device: String,
+) -> UiSession {
     let mut app = App::new(
         engine,
         queues,
@@ -120,6 +121,7 @@ pub fn run(
         models_dirs,
         Settings::presets_dir(Settings::config_root().as_deref()),
     );
+    app.stored_device = stored_device;
     let mut last_draw = Instant::now() - REFRESH;
     let result = (|| -> io::Result<()> {
         loop {
@@ -141,12 +143,10 @@ pub fn run(
         }
         Ok(())
     })();
-    if let Err(error) = app.save_settings() {
-        app.engine.log(format!("settings save: {error}"));
-    }
+    let settings = app.current_settings();
     let _ = app.commands.push(AudioCommand::Quit);
     app.engine.shutdown.store(true, Ordering::Release);
-    result
+    UiSession { result, settings }
 }
 
 struct App {
@@ -157,6 +157,9 @@ struct App {
     models_dirs: Vec<PathBuf>,
     models: Vec<ModelEntry>,
     filtered: Vec<usize>,
+    model_previews: std::collections::HashMap<PathBuf, model_preview::PreviewEntry>,
+    #[cfg(test)]
+    preview_reads: usize,
     filter: String,
     selector_open: bool,
     selected_model: usize,
@@ -165,6 +168,8 @@ struct App {
     system_report: Option<SystemReport>,
     #[cfg(test)]
     system_collector: Option<Box<dyn FnMut() -> SystemReport>>,
+    #[cfg(test)]
+    model_selector_guard: Option<crate::ui::test_support::TempDir>,
     page: Page,
     device_open: bool,
     devices: Vec<DeviceInfo>,
@@ -178,20 +183,30 @@ struct App {
     cab_latency: u32,
     cab_clearing: bool,
     help_open: bool,
+    log_open: bool,
+    log_scroll: usize,
+    log_page_height: usize,
+    details_open: bool,
+    details_scroll: usize,
     preset_dir: Option<PathBuf>,
     presets: Vec<String>,
     preset_open: bool,
     preset_input: String,
     status: String,
+    version: String,
+    codename: String,
     quit: bool,
     period: u32,
     periods: u32,
     buffer: u32,
     input_channel: u32,
     device: String,
+    stored_device: String,
+    last_running_device: Option<String>,
     rt_priority: i32,
     no_rt: bool,
     rt_hardening: bool,
+    no_color: bool,
     audio_dirty: bool,
     dsp_load: f32,
     load_meter: LoadMeter,
@@ -213,9 +228,11 @@ impl App {
         let buffer = config.buffer;
         let input_channel = config.input_channel;
         let device = config.device.clone();
+        let stored_device = device.clone();
         let rt_priority = config.rt_priority;
         let no_rt = config.no_rt;
         let rt_hardening = config.rt_hardening;
+        let no_color = theme::no_color(std::env::var("NO_COLOR").ok().as_deref());
         let initial_ir = config.initial_ir.clone();
         let ir_normalize = config.ir_normalize;
         let ir_dirs = config.resolved_ir_dirs();
@@ -232,6 +249,9 @@ impl App {
             models_dirs,
             models: Vec::new(),
             filtered: Vec::new(),
+            model_previews: std::collections::HashMap::new(),
+            #[cfg(test)]
+            preview_reads: 0,
             filter: String::new(),
             selector_open: false,
             selected_model: 0,
@@ -240,6 +260,8 @@ impl App {
             system_report: None,
             #[cfg(test)]
             system_collector: None,
+            #[cfg(test)]
+            model_selector_guard: None,
             page: Page::Amp,
             device_open: false,
             devices: Vec::new(),
@@ -253,6 +275,11 @@ impl App {
             cab_latency: 0,
             cab_clearing: false,
             help_open: false,
+            log_open: false,
+            log_scroll: 0,
+            log_page_height: 1,
+            details_open: false,
+            details_scroll: 0,
             preset_dir,
             presets,
             preset_open: false,
@@ -264,10 +291,15 @@ impl App {
             buffer,
             input_channel,
             device,
+            stored_device,
+            last_running_device: None,
             rt_priority,
             no_rt,
             rt_hardening,
+            no_color,
             audio_dirty: false,
+            version: crate::version::VERSION.to_string(),
+            codename: crate::version::CODENAME.to_string(),
             dsp_load: 0.0,
             load_meter: LoadMeter::new(),
             housekeeping_pinned: false,
@@ -293,17 +325,31 @@ impl App {
         app
     }
 
-    fn current_settings(&self) -> Settings {
+    /// Keeps the card of the last session the engine reported as running.
+    ///
+    /// Saving `active_device` directly would also save a device that opened but
+    /// never ran, and the requested device when the open failed.  The UI sees
+    /// the Running state at 15 Hz and is the only writer of this field.
+    fn remember_running_device(&mut self) {
+        if self.engine.telemetry.engine_state() != EngineState::Running {
+            return;
+        }
+        let active = lock(&self.engine.active_device).clone();
+        if !active.is_empty() {
+            self.last_running_device = Some(active);
+        }
+    }
+
+    fn current_settings(&mut self) -> Settings {
+        self.remember_running_device();
         let telemetry = &self.engine.telemetry;
         let actual_period = telemetry.period_frames.load(Ordering::Relaxed);
         let actual_buffer = telemetry.buffer_frames.load(Ordering::Relaxed);
         let actual_input = telemetry.input_channel.load(Ordering::Relaxed);
-        let active_device = lock(&self.engine.active_device);
-        let device = if active_device.is_empty() {
-            self.device.clone()
-        } else {
-            active_device.clone()
-        };
+        let device = crate::settings::device_to_save(
+            self.last_running_device.as_deref(),
+            &self.stored_device,
+        );
         let rt_priority = telemetry.rt_priority.load(Ordering::Relaxed);
         let model = lock(&self.engine.desired_model).clone();
         let model_basename = model
@@ -363,17 +409,16 @@ impl App {
         }
     }
 
-    fn save_settings(&self) -> Result<(), String> {
-        self.current_settings()
-            .save(Settings::config_root().as_deref())
-    }
-
     fn handle_key(&mut self, key: KeyEvent) {
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
             return;
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
             self.request_quit();
+            return;
+        }
+        if self.log_open {
+            self.handle_log_key(key);
             return;
         }
         if self.help_open {
@@ -401,7 +446,63 @@ impl App {
             self.handle_ir_key(key);
             return;
         }
+        if self.details_open {
+            self.handle_details_key(key);
+            return;
+        }
         self.handle_main_key(key);
+    }
+
+    fn open_log(&mut self) {
+        self.log_open = true;
+        self.log_scroll = usize::MAX;
+    }
+
+    fn handle_log_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('l') | KeyCode::Char('q') => {
+                self.log_open = false;
+                self.log_scroll = 0;
+            }
+            KeyCode::Up => self.log_scroll = self.log_scroll.saturating_sub(1),
+            KeyCode::Down => self.log_scroll = self.log_scroll.saturating_add(1),
+            KeyCode::PageUp => {
+                self.log_scroll = self.log_scroll.saturating_sub(self.log_page_height.max(1));
+            }
+            KeyCode::PageDown => {
+                self.log_scroll = self.log_scroll.saturating_add(self.log_page_height.max(1));
+            }
+            KeyCode::Home => self.log_scroll = 0,
+            KeyCode::End => self.log_scroll = usize::MAX,
+            _ => {}
+        }
+    }
+
+    fn handle_details_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.details_open = false;
+                self.details_scroll = 0;
+            }
+            KeyCode::Up => {
+                self.details_scroll = self.details_scroll.saturating_sub(1);
+            }
+            KeyCode::Down => {
+                self.details_scroll = self.details_scroll.saturating_add(1);
+            }
+            KeyCode::Tab => {
+                self.details_open = false;
+                self.details_scroll = 0;
+                self.switch_page(true);
+            }
+            KeyCode::BackTab => {
+                self.details_open = false;
+                self.details_scroll = 0;
+                self.switch_page(false);
+            }
+            KeyCode::Char('q') => self.request_quit(),
+            _ => {}
+        }
     }
 
     fn handle_main_key(&mut self, key: KeyEvent) {
@@ -414,6 +515,7 @@ impl App {
                 self.collect_system()
             }
             KeyCode::Char('r') | KeyCode::F(5) => self.reload_models(true),
+            KeyCode::Char('l') => self.open_log(),
             KeyCode::Char('?') => self.help_open = true,
             KeyCode::Char('b') | KeyCode::Char(' ') => {
                 let bypass = self.engine.controls.bypass();
@@ -459,7 +561,7 @@ impl App {
             Page::Dsp => 9,
             Page::Cabinet => 4,
             Page::Audio => 8,
-            Page::Model => 2,
+            Page::Model => 3,
             Page::Presets => self.presets.len() + 1,
             _ => pages::system::selectable_count(self.system_report.as_ref()),
         }
@@ -472,6 +574,8 @@ impl App {
             self.page.previous()
         };
         self.selected_control = 0;
+        self.details_open = false;
+        self.details_scroll = 0;
         if self.page == Page::System {
             self.collect_system();
         }
@@ -501,6 +605,7 @@ impl App {
         }
         self.dsp_history.push_back(load);
         self.sync_after_rollback();
+        self.remember_running_device();
         self.settle_cab_clear();
 
         if area.width < 60 || area.height < 18 {
@@ -555,6 +660,9 @@ impl App {
         if self.help_open {
             self.draw_help(frame, area);
         }
+        if self.log_open {
+            self.draw_log(frame, area);
+        }
     }
 
     fn draw_tabs(&self, frame: &mut Frame<'_>, area: Rect) {
@@ -562,12 +670,8 @@ impl App {
             .select(self.page.index())
             .divider("|")
             .padding(" ", " ")
-            .style(Style::new().fg(Color::DarkGray))
-            .highlight_style(
-                Style::new()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-            );
+            .style(theme::MUTED)
+            .highlight_style(theme::ACTIVE_TAB);
         frame.render_widget(tabs, area);
     }
 
@@ -583,17 +687,37 @@ impl App {
         }
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::new().fg(Color::Blue))
+            .border_style(theme::FRAME)
             .padding(Padding::horizontal(1))
             .title_alignment(Alignment::Center)
             .title(format!(" Settings — {} ", self.page.label()));
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        let (list_area, info_area) = if inner.height >= 9 {
-            let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(4)]).split(inner);
-            (chunks[0], Some(chunks[1]))
+        if self.page == Page::Model && self.details_open {
+            pages::model::draw_details(frame, inner, self);
+            return;
+        }
+        let audio_page = self.page == Page::Audio;
+        let (list_area, info_area) = if audio_page {
+            if inner.height >= 7 + 8 {
+                let chunks =
+                    Layout::vertical([Constraint::Min(8), Constraint::Length(7)]).split(inner);
+                (chunks[0], Some(chunks[1]))
+            } else {
+                (inner, None)
+            }
         } else {
-            (inner, None)
+            let model_page = self.page == Page::Model;
+            let info_height = if model_page { 7 } else { 4 };
+            let minimum = if model_page { 7 + self.page_len() } else { 9 };
+            if usize::from(inner.height) < minimum {
+                (inner, None)
+            } else {
+                let chunks =
+                    Layout::vertical([Constraint::Min(3), Constraint::Length(info_height)])
+                        .split(inner);
+                (chunks[0], Some(chunks[1]))
+            }
         };
 
         let items = match self.page {
@@ -615,14 +739,19 @@ impl App {
             Page::Amp => pages::amp::info(&data),
             Page::Dsp => pages::dsp::info(self, &data),
             Page::Cabinet => pages::cabinet::info(self, area),
-            Page::Audio => pages::audio::info(self, &data),
-            Page::Model => pages::model::info(self, area, &data),
+            Page::Audio => pages::audio::info_wrapped(self, &data, info_area.width as usize),
+            Page::Model => pages::model::info(self, info_area, &data),
             Page::Presets => pages::presets::info(self),
             _ => Vec::new(),
         };
-        draw_page_info(frame, info_area, info);
+        if audio_page || self.page == Page::Model {
+            draw_page_info_unwrapped(frame, info_area, info);
+        } else {
+            draw_page_info(frame, info_area, info);
+        }
     }
 }
 
 #[cfg(test)]
+#[expect(clippy::too_many_lines)]
 mod tests;

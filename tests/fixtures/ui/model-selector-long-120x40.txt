@@ -1,40 +1,40 @@
-┌───────────────────────────── nam-tui 0.3.0-dev.2 "Finländaren"  •  NAM guitar processor ─────────────────────────────┐|
+┌─────────────────────────────── nam-tui 0.0.0-test "Snapshot"  •  NAM guitar processor ───────────────────────────────┐|
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality 1.00                                                 │|
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked                        │|
-│ DSP 10.0%  p99 0.0%  max 0 µs  •  OS 4x  •  CAB on  •  lat 12.0 ms  •  xr 0/0                                        │|
+│ DSP 10.0%  p99 0.0%  max 0 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0                                     │|
 │ Loader act┌ Models — Enter: load  Esc: close ────────────────────────────────────────────────────────────┐           │|
 └───────────│Filter: Type to filter…    (30 models)                                                        │───────────┘|
  Amp | DSP |│                                                                                              │            |
 ┌───────────│  Model                               Path                                                   .│───────────┐|
-│ ██████████│  model-05                            model-05.nam                                           .│           │|
-│ ██████████│  model-06                            model-06.nam                                           #│           │|
-│ Clip 0/0  │  model-07                            model-07.nam                                           #│           │|
-│ Lat 12.0 m│  model-08                            model-08.nam                                           #│           │|
-│ ┌ DSP load│  model-09                            model-09.nam                                           #│           │|
-│ │         │  model-10                            model-10.nam                                           #│           │|
-│ │         │  model-11                            model-11.nam                                           #│           │|
-│ │         │  model-12                            model-12.nam                                           #│           │|
-│ │         │  model-13                            model-13.nam                                           #│           │|
-│ │        #│  model-14                            model-14.nam                                           #│           │|
-│ │        #│  model-15                            model-15.nam                                           #│           │|
-│ │       ##│  model-16                            model-16.nam                                           #│           │|
-│ │       ##│  model-17                            model-17.nam                                           #│           │|
-│ │      ###│  model-18                            model-18.nam                                           .│           │|
-│ │      ###│  model-19                            model-19.nam                                           .│           │|
-│ │     ####│  model-20                            model-20.nam                                           .│           │|
-│ │     ####│  model-21                            model-21.nam                                           .│           │|
-│ │    #####│  model-22                            model-22.nam                                           .│           │|
-│ │    #####│  model-23                            model-23.nam                                           .│           │|
-│ │   ######│  model-24                            model-24.nam                                           .│           │|
-│ │   ######│  model-25                            model-25.nam                                           .│           │|
-│ │  #######│  model-26                            model-26.nam                                           .│           │|
-│ │  #######│  model-27                            model-27.nam                                           .│           │|
-│ │ ########│  model-28                            model-28.nam                                           .│           │|
-│ │ ########│> model-29                            model-29.nam                                           .│           │|
-│ └─────────│↑↓ select  •  Enter load  •  Backspace clear  •  F5 rescan                                    │           │|
+│ Input    -│  model-11                            model-11.nam                                           .│           │|
+│ Output   -│  model-12                            model-12.nam                                           .│           │|
+│ Clip 0/0  │  model-13                            model-13.nam                                           .│           │|
+│ Lat 12.0 m│  model-14                            model-14.nam                                           .│           │|
+│ ┌ DSP load│  model-15                            model-15.nam                                           #│           │|
+│ │         │  model-16                            model-16.nam                                           #│           │|
+│ │         │  model-17                            model-17.nam                                           #│           │|
+│ │         │  model-18                            model-18.nam                                           #│           │|
+│ │         │  model-19                            model-19.nam                                           #│           │|
+│ │        #│  model-20                            model-20.nam                                           #│           │|
+│ │        #│  model-21                            model-21.nam                                           #│           │|
+│ │       ##│  model-22                            model-22.nam                                           #│           │|
+│ │       ##│  model-23                            model-23.nam                                           .│           │|
+│ │      ###│  model-24                            model-24.nam                                           .│           │|
+│ │      ###│  model-25                            model-25.nam                                           .│           │|
+│ │     ####│  model-26                            model-26.nam                                           .│           │|
+│ │     ####│  model-27                            model-27.nam                                           .│           │|
+│ │    #####│  model-28                            model-28.nam                                           .│           │|
+│ │    #####│> model-29                            model-29.nam                                           .│           │|
+│ │   ######│                                                                                              │           │|
+│ │   ######│Cannot read this file.                                                                        │           │|
+│ │  #######│                                                                                              │           │|
+│ │  #######│                                                                                              │           │|
+│ │ ########│                                                                                              │           │|
+│ │ ########│                                                                                              │           │|
+│ └─────────│↑↓ select  •  Enter load  •  Ctrl-U clear  •  F5 rescan                                       │           │|
 └───────────│                                                                                              │───────────┘|
 ┌ Status ───└──────────────────────────────────────────────────────────────────────────────────────────────┘───────────┐|
 │ > Ready.                                                                                                             │|
 │ Model: wavenet_small loaded                                                                                          │|
-│ Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit                                                         │|
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  l log  ? help  q quit                                                  │|
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘|

@@ -3,7 +3,12 @@ use crate::ui::{pages, App};
 
 impl App {
     pub(super) fn real_system_report(&self) -> SystemReport {
-        pages::system::collect(&self.engine, self.audio_device(), self.rt_priority)
+        pages::system::collect(
+            &self.engine,
+            self.audio_device(),
+            self.rt_priority,
+            self.config.no_rt,
+        )
     }
 
     #[cfg(test)]

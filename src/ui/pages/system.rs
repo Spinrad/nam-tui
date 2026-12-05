@@ -6,7 +6,9 @@
 use std::sync::atomic::Ordering;
 
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+#[cfg(test)]
+use ratatui::style::Color;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Padding, Paragraph, Wrap};
 use ratatui::Frame;
@@ -17,11 +19,15 @@ use crate::system::rules;
 use crate::system::strings;
 use crate::system::{Permission, Scope, Status, SystemCheck, SystemReport};
 use crate::telemetry::EngineState;
+use crate::text::plural;
+use crate::ui::theme;
+use crate::ui::widgets::wrapped_lines;
 
 const MAX_DETAIL_HEIGHT: u16 = 6;
 
 /// Every check shown by the TUI, grouped by section like the report.
-fn visible_checks(report: &SystemReport) -> Vec<&SystemCheck> {
+/// Shows every check the TUI renders, including TuiOnly and the ids hidden from --check.
+pub(crate) fn visible_checks(report: &SystemReport) -> Vec<&SystemCheck> {
     let mut checks = Vec::new();
     for &section in rules::SECTION_IDS {
         checks.extend(
@@ -59,12 +65,12 @@ pub(crate) fn move_selection(
 
 fn status_style(status: Status) -> Style {
     match status {
-        Status::Ok => Style::new().fg(Color::Green),
-        Status::Info => Style::new(),
-        Status::Hint => Style::new().fg(Color::Cyan),
-        Status::Warn => Style::new().fg(Color::Yellow),
-        Status::Fail => Style::new().fg(Color::Red),
-        Status::Unknown => Style::new().fg(Color::DarkGray),
+        Status::Ok => theme::SUCCESS,
+        Status::Info => theme::TEXT,
+        Status::Hint => theme::LABEL,
+        Status::Warn => theme::WARNING,
+        Status::Fail => theme::ERROR_PLAIN,
+        Status::Unknown => theme::MUTED,
     }
 }
 
@@ -88,7 +94,7 @@ fn section_line(section: &'static str) -> Line<'static> {
         strings::text("section", section)
             .unwrap_or(section)
             .to_string(),
-        Style::new().add_modifier(Modifier::BOLD),
+        theme::VALUE,
     ))
 }
 
@@ -115,40 +121,7 @@ fn detail_texts(check: &SystemCheck) -> Vec<String> {
     texts
 }
 
-fn wrapped_lines(text: &str, width: u16) -> usize {
-    let width = width as usize;
-    if width == 0 {
-        return 1;
-    }
-    let mut lines = 1;
-    let mut column = 0;
-    for word in text.split_whitespace() {
-        let length = word.chars().count();
-        if column == 0 {
-            column = length;
-        } else if column + 1 + length <= width {
-            column += 1 + length;
-        } else {
-            lines += 1;
-            column = length;
-        }
-        while column > width {
-            lines += 1;
-            column -= width;
-        }
-    }
-    lines
-}
-
-fn plural<'a>(count: u32, singular: &'a str, plural: &'a str) -> &'a str {
-    if count == 1 {
-        singular
-    } else {
-        plural
-    }
-}
-
-fn summary(problems: u32, warnings: u32, tips: u32) -> String {
+fn summary(problems: u32, warnings: u32, tips: u32, unknown: u32) -> String {
     let mut parts = Vec::new();
     if problems > 0 {
         parts.push(format!(
@@ -166,25 +139,34 @@ fn summary(problems: u32, warnings: u32, tips: u32) -> String {
         parts.push(format!("{tips} {}", plural(tips, "tip", "tips")));
     }
     if parts.is_empty() {
-        "All checks passed.".to_string()
+        if unknown > 0 {
+            format!(
+                "No problems found; {unknown} {} could not be read.",
+                plural(unknown, "check", "checks")
+            )
+        } else {
+            "All checks passed.".to_string()
+        }
     } else {
         format!("{}.", parts.join(", "))
     }
 }
 
-fn summary_counts(checks: &[&SystemCheck]) -> (u32, u32, u32) {
+fn summary_counts(checks: &[&SystemCheck]) -> (u32, u32, u32, u32) {
     let mut problems = 0;
     let mut warnings = 0;
     let mut tips = 0;
+    let mut unknown = 0;
     for check in checks {
         match check.status {
             Status::Fail => problems += 1,
             Status::Warn => warnings += 1,
             Status::Hint => tips += 1,
+            Status::Unknown => unknown += 1,
             _ => {}
         }
     }
-    (problems, warnings, tips)
+    (problems, warnings, tips, unknown)
 }
 
 fn engine_running(engine: &EngineShared) -> bool {
@@ -224,13 +206,21 @@ fn not_pinned_off() -> SystemCheck {
 }
 
 /// TuiOnly checks filled from the state published by the audio engine.
-pub(crate) fn engine_checks(engine: &EngineShared) -> Vec<SystemCheck> {
+pub(crate) fn engine_checks(engine: &EngineShared, no_rt: bool) -> Vec<SystemCheck> {
     let telemetry = &engine.telemetry;
     if !engine_running(engine) {
+        let (mlockall, scheduler) = if no_rt {
+            (rules::rt_mlockall_off(), rules::rt_scheduler_off())
+        } else {
+            (
+                not_running("rt.mlockall", "rt", Scope::TuiOnly, "mlockall"),
+                not_running("rt.scheduler", "rt", Scope::TuiOnly, "sched_getscheduler"),
+            )
+        };
         return vec![
             not_running("rt.core", "rt", Scope::Both, "nam-rs"),
-            not_running("rt.mlockall", "rt", Scope::TuiOnly, "mlockall"),
-            not_running("rt.scheduler", "rt", Scope::TuiOnly, "sched_getscheduler"),
+            mlockall,
+            scheduler,
         ];
     }
 
@@ -248,8 +238,14 @@ pub(crate) fn engine_checks(engine: &EngineShared) -> Vec<SystemCheck> {
     } else {
         not_pinned_off()
     };
-    let mlockall = rules::rt_mlockall(telemetry.mlock.load(Ordering::Relaxed));
-    let scheduler = rules::rt_scheduler(Some(telemetry.rt_policy.load(Ordering::Relaxed) as i32));
+    let (mlockall, scheduler) = if no_rt {
+        (rules::rt_mlockall_off(), rules::rt_scheduler_off())
+    } else {
+        (
+            rules::rt_mlockall(telemetry.mlock.load(Ordering::Relaxed)),
+            rules::rt_scheduler(Some(telemetry.rt_policy.load(Ordering::Relaxed) as i32)),
+        )
+    };
     vec![core, mlockall, scheduler]
 }
 
@@ -258,6 +254,7 @@ pub(crate) fn collect(
     engine: &EngineShared,
     device: String,
     requested_rt_priority: i32,
+    no_rt: bool,
 ) -> SystemReport {
     let audio_core =
         if engine_running(engine) && engine.telemetry.rt_hardening.load(Ordering::Relaxed) {
@@ -272,7 +269,7 @@ pub(crate) fn collect(
         device,
     })
     .collect();
-    report.checks.extend(engine_checks(engine));
+    report.checks.extend(engine_checks(engine, no_rt));
     report
 }
 
@@ -295,7 +292,7 @@ pub(crate) fn draw(
 ) {
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::new().fg(Color::Blue))
+        .border_style(theme::FRAME)
         .padding(Padding::horizontal(1))
         .title_alignment(Alignment::Center)
         .title(" System ");
@@ -373,7 +370,7 @@ pub(crate) fn draw(
     }
 
     let list = List::new(items)
-        .highlight_style(Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED))
+        .highlight_style(theme::FOCUS)
         .highlight_symbol("> ");
     let mut state = ListState::default();
     state.select(selected_item);
@@ -383,7 +380,7 @@ pub(crate) fn draw(
     frame.render_widget(
         Block::default()
             .borders(Borders::TOP)
-            .border_style(Style::new().fg(Color::Blue)),
+            .border_style(theme::FRAME),
         chunks[1],
     );
 
@@ -391,11 +388,15 @@ pub(crate) fn draw(
         frame.render_widget(detail, chunks[2]);
     }
 
-    let (problems, warnings, tips) = summary_counts(&checks);
-    frame.render_widget(Paragraph::new(summary(problems, warnings, tips)), chunks[3]);
+    let (problems, warnings, tips, unknown) = summary_counts(&checks);
+    frame.render_widget(
+        Paragraph::new(summary(problems, warnings, tips, unknown)),
+        chunks[3],
+    );
 }
 
 #[cfg(test)]
+#[expect(clippy::too_many_lines)]
 mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
@@ -737,13 +738,53 @@ mod tests {
 
     #[test]
     fn summary_lists_non_zero_counters_with_plurals() {
-        assert_eq!(summary(1, 3, 0), "1 problem, 3 warnings.");
-        assert_eq!(summary(0, 1, 8), "1 warning, 8 tips.");
-        assert_eq!(summary(0, 0, 8), "8 tips.");
-        assert_eq!(summary(0, 0, 0), "All checks passed.");
-        assert_eq!(summary(2, 1, 1), "2 problems, 1 warning, 1 tip.");
-        assert_eq!(summary(1, 1, 1), "1 problem, 1 warning, 1 tip.");
-        assert_eq!(summary(0, 2, 0), "2 warnings.");
+        assert_eq!(summary(1, 3, 0, 0), "1 problem, 3 warnings.");
+        assert_eq!(summary(0, 1, 8, 0), "1 warning, 8 tips.");
+        assert_eq!(summary(0, 0, 8, 0), "8 tips.");
+        assert_eq!(summary(0, 0, 0, 0), "All checks passed.");
+        assert_eq!(summary(2, 1, 1, 0), "2 problems, 1 warning, 1 tip.");
+        assert_eq!(summary(1, 1, 1, 0), "1 problem, 1 warning, 1 tip.");
+        assert_eq!(summary(0, 2, 0, 0), "2 warnings.");
+    }
+
+    #[test]
+    fn summary_counts_includes_unreadable_rows() {
+        let report = report();
+        let checks = visible_checks(&report);
+        let (problems, warnings, tips, unknown) = summary_counts(&checks);
+        assert_eq!((problems, warnings, tips, unknown), (1, 4, 1, 1));
+    }
+
+    #[test]
+    fn summary_reports_unreadable_checks() {
+        assert_eq!(
+            summary(0, 0, 0, 1),
+            "No problems found; 1 check could not be read."
+        );
+        assert_eq!(
+            summary(0, 0, 0, 2),
+            "No problems found; 2 checks could not be read."
+        );
+    }
+
+    #[test]
+    fn no_rt_checks_are_informational() {
+        let engine = EngineShared::new();
+        let checks = engine_checks(&engine, true);
+        let mlockall = checks
+            .iter()
+            .find(|check| check.id == "rt.mlockall")
+            .expect("mlockall check");
+        assert_eq!(mlockall.status, Status::Info);
+        assert_eq!(mlockall.value, "off (--no-rt)");
+        assert_eq!(mlockall.recommendation_id, None);
+        let scheduler = checks
+            .iter()
+            .find(|check| check.id == "rt.scheduler")
+            .expect("scheduler check");
+        assert_eq!(scheduler.status, Status::Info);
+        assert_eq!(scheduler.value, "SCHED_OTHER (--no-rt)");
+        assert_eq!(scheduler.recommendation_id, None);
     }
 
     #[test]
@@ -865,6 +906,32 @@ mod tests {
     }
 
     #[test]
+    fn tui_and_check_differ_by_tui_only_rows_and_hidden_ids() {
+        use std::collections::BTreeSet;
+
+        let report = report();
+        let tui: BTreeSet<&str> = visible_checks(&report)
+            .into_iter()
+            .map(|check| check.id)
+            .collect();
+        let checked: BTreeSet<&str> = crate::check::visible_checks(&report)
+            .into_iter()
+            .map(|check| check.id)
+            .collect();
+        let difference: BTreeSet<&str> = tui.difference(&checked).copied().collect();
+        let expected: BTreeSet<&str> = report
+            .checks
+            .iter()
+            .filter(|check| check.scope == Scope::TuiOnly)
+            .map(|check| check.id)
+            .chain(["kernel.release", "rt.rtprio", "rt.memlock"])
+            .collect();
+
+        assert_eq!(difference, expected);
+        assert!(checked.is_subset(&tui));
+    }
+
+    #[test]
     fn report_lists_every_section_and_status() {
         let report = report();
         let buffer = render_size(Some(&report), 0, 120, 40);
@@ -930,7 +997,7 @@ mod tests {
         engine.telemetry.mlock.store(true, Ordering::Relaxed);
         *lock(&engine.housekeeping_cpus) = vec![0, 1, 2];
 
-        let checks = engine_checks(&engine);
+        let checks = engine_checks(&engine, false);
         let core = find(&checks, "rt.core");
         assert_eq!(core.status, Status::Ok);
         assert_eq!(
@@ -956,7 +1023,7 @@ mod tests {
         engine.telemetry.rt_hardening.store(true, Ordering::Relaxed);
         engine.telemetry.mlock.store(true, Ordering::Relaxed);
 
-        let checks = engine_checks(&engine);
+        let checks = engine_checks(&engine, false);
         for id in ["rt.core", "rt.mlockall", "rt.scheduler"] {
             let check = find(&checks, id);
             assert_eq!(check.status, Status::Unknown, "{id} status");
@@ -975,7 +1042,7 @@ mod tests {
             .store(false, Ordering::Relaxed);
         engine.telemetry.rt_cpu.store(3, Ordering::Relaxed);
 
-        let core = engine_checks(&engine)
+        let core = engine_checks(&engine, false)
             .into_iter()
             .find(|check| check.id == "rt.core")
             .expect("rt.core");

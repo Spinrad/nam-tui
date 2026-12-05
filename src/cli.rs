@@ -73,6 +73,7 @@ impl Default for Config {
 }
 
 impl Config {
+    #[cfg(test)]
     pub fn buffer_frames(&self) -> u32 {
         self.buffer
     }
@@ -93,16 +94,30 @@ impl Config {
         models::default_models_dir().into_iter().collect()
     }
 
-    pub fn validate(&self) -> Result<()> {
+    /// Selects the one mode requested by the flags.  Combining modes is a
+    /// usage error, never a silent priority choice.
+    pub fn mode(&self) -> Result<Mode> {
+        match (self.check, self.list_devices, self.bench) {
+            (false, false, false) => Ok(Mode::Run),
+            (true, false, false) => Ok(Mode::Check),
+            (false, true, false) => Ok(Mode::ListDevices),
+            (false, false, true) => Ok(Mode::Bench),
+            _ => Err(AppError::usage(
+                "choose one of --check, --list-devices and --bench",
+            )),
+        }
+    }
+
+    pub fn validate(&mut self) -> Result<()> {
+        self.mode()?;
         if self.json && !self.check {
-            return Err(AppError::cli("--json is only valid with --check."));
+            return Err(AppError::cli("--json is only valid with --check"));
         }
-        if !self.device.starts_with("hw:") || self.device.len() <= 3 {
-            return Err(AppError::config(
-                "the device must be an ALSA hardware PCM of the form hw:CARD,DEV \
-                 (default/plughw/dmix plugins are not accepted)",
-            ));
+        if self.bench_cpu.is_some() && !self.bench {
+            return Err(AppError::cli("--bench-cpu is only valid with --bench"));
         }
+        self.device =
+            crate::device_spec::canonical_device(&self.device).map_err(AppError::config)?;
         if self.period < 8 {
             return Err(AppError::config("the period must be at least 8 frames"));
         }
@@ -141,6 +156,14 @@ impl Config {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Run,
+    Check,
+    ListDevices,
+    Bench,
+}
+
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum ParseOutcome {
@@ -149,10 +172,7 @@ pub enum ParseOutcome {
     Version,
 }
 
-pub fn parse_env_with_base(base: Config) -> Result<ParseOutcome> {
-    parse_from_with_base(std::env::args_os().skip(1), base)
-}
-
+#[cfg(test)]
 pub fn parse_from<I>(args: I) -> Result<ParseOutcome>
 where
     I: IntoIterator<Item = OsString>,
@@ -160,7 +180,7 @@ where
     parse_from_with_base(args, Config::default())
 }
 
-pub fn parse_from_with_base<I>(args: I, mut config: Config) -> Result<ParseOutcome>
+fn parse_args<I>(args: I, mut config: Config) -> Result<ParseOutcome>
 where
     I: IntoIterator<Item = OsString>,
 {
@@ -286,7 +306,6 @@ where
                 let value = take_value("--bench-cpu")?;
                 config.bench_cpu = Some(parse_u32(&value, "--bench-cpu")? as usize);
             }
-            "-h" | "--help" | "-V" | "--version" => unreachable!("handled above"),
             other => {
                 return Err(AppError::usage(format!(
                     "unknown option \"{other}\" (see --help)"
@@ -316,15 +335,39 @@ where
             }
         }
     }
-    config.validate()?;
     Ok(ParseOutcome::Run(config))
+}
+
+pub fn parse_from_with_base<I>(args: I, config: Config) -> Result<ParseOutcome>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let mut outcome = parse_args(args, config)?;
+    if let ParseOutcome::Run(config) = &mut outcome {
+        config.validate()?;
+    }
+    Ok(outcome)
+}
+
+/// Detects help and version using the default configuration, so that callers
+/// can answer them without reading settings.  Invalid arguments keep their
+/// existing precedence because the same parser runs here.
+pub fn detect_help_or_version<I>(args: I) -> Result<Option<ParseOutcome>>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    match parse_args(args, Config::default())? {
+        ParseOutcome::Help => Ok(Some(ParseOutcome::Help)),
+        ParseOutcome::Version => Ok(Some(ParseOutcome::Version)),
+        ParseOutcome::Run(_) => Ok(None),
+    }
 }
 
 fn parse_u32(value: &OsString, option: &str) -> Result<u32> {
     value
         .to_str()
         .and_then(|v| v.parse::<u32>().ok())
-        .ok_or_else(|| AppError::usage(format!("{option} expects a positive integer")))
+        .ok_or_else(|| AppError::usage(format!("{option} expects a non-negative integer")))
 }
 
 /// Rejects `--rt-cpu` combinations that cannot pin the audio thread.
@@ -350,12 +393,14 @@ pub fn help_text() -> String {
         "\
 nam-tui {version} — minimal TUI for nam-rs, straight to ALSA
 
-USAGE: nam-tui [--device <PCM>] [OPTIONS]
+USAGE: nam-tui [--device <CARD>] [OPTIONS]
 
 OPTIONS:
-  --device <PCM>      ALSA hardware PCM, e.g. hw:CARD=U192k,DEV=0 or
-                      hw:1,0 (default: hw:0,0; see --list-devices)
-  --period N          Period in frames (default: {period}, max {max_block})
+  --device <CARD>     Sound card: a name (U192k) or number (4), optionally with
+                      a device (U192k,1), or a full hw: PCM (default: hw:0,0;
+                      see --list-devices)
+  --period N          Period in frames (default: {period}, max {max_block});
+                      the buffer keeps its number of periods
   --buffer N          Buffer in frames (default: {buffer}, 2-8 periods)
   --periods N         Shortcut: buffer = period x N (2-8)
   --rate N            Sample rate; only 48000 is supported
@@ -363,22 +408,27 @@ OPTIONS:
   --model PATH        Initial model (default: first model found)
   --models-dir DIR    Model directory (repeatable)
   --ir-dir DIR        Cabinet IR directory (repeatable)
-  --input-channel N   Captured input channel (default: 0)
+  --input-channel N   Captured input channel, 0-31 (default: 0)
   --list-devices      List ALSA cards and hw: PCMs
   --check             Startup check (does not start the UI)
   --json              With --check, print the report as JSON on stdout
   --no-rt             Run without real-time scheduling (SCHED_FIFO)
   --rt-hardening      Real-time hardening through nam-rs: audio core
                       selection and pinning, PM QoS, transparent huge pages off
-  --rt-cpu N          Pin the audio thread to this CPU instead of letting nam-rs choose one (requires --rt-hardening)
+  --rt-cpu N          Pin the audio thread to CPU N instead of letting nam-rs
+                      choose one (requires --rt-hardening)
   --rt-priority N     SCHED_FIFO priority (1-99, default: {priority})
   --metrics           Enable per-stage timers
   --metrics-json PATH Enable timers and write a JSON snapshot
+                      (implies --metrics)
   --bench             Offline benchmark, no audio device needed
-  --bench-json PATH   Write the benchmark result as JSON
+  --bench-json PATH   Write the benchmark result as JSON (implies --bench)
   --bench-cpu N       Pin the benchmark thread to CPU N
   -h, --help          Show this help
   -V, --version       Show the version
+
+Saved settings (settings.json) replace these defaults; options given on the
+command line replace both.
 
 Default models: ~/.local/share/nam/models
 Default IRs: ~/.local/share/nam/irs
@@ -527,8 +577,108 @@ mod tests {
         let help = help_text();
         assert!(help.contains("--rt-cpu N"));
         assert!(help.contains(
-            "Pin the audio thread to this CPU instead of letting nam-rs choose one (requires --rt-hardening)"
+            "Pin the audio thread to CPU N instead of letting nam-rs\n                      choose one (requires --rt-hardening)"
         ));
+    }
+
+    #[test]
+    fn help_and_version_inline_values_are_unknown_options() {
+        for argument in ["--help=1", "-h=x", "--version=1", "-V=x"] {
+            let error = parse_from([OsString::from(argument)]).expect_err(argument);
+            assert!(
+                error.to_string().contains("unknown option"),
+                "{argument}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_mode_is_selected() {
+        assert_eq!(parse(&[]).expect("run").mode().expect("mode"), Mode::Run);
+        assert_eq!(
+            parse(&["--check"]).expect("check").mode().expect("mode"),
+            Mode::Check
+        );
+        assert_eq!(
+            parse(&["--list-devices"])
+                .expect("list")
+                .mode()
+                .expect("mode"),
+            Mode::ListDevices
+        );
+        assert_eq!(
+            parse(&["--bench"]).expect("bench").mode().expect("mode"),
+            Mode::Bench
+        );
+    }
+
+    #[test]
+    fn combined_modes_are_rejected() {
+        for arguments in [
+            &["--check", "--bench"][..],
+            &["--list-devices", "--bench"][..],
+            &["--check", "--list-devices"][..],
+            &["--check", "--list-devices", "--bench"][..],
+        ] {
+            let error = parse(arguments).expect_err("combined modes");
+            assert_eq!(
+                error.to_string(),
+                "Invalid option: choose one of --check, --list-devices and --bench"
+            );
+        }
+    }
+
+    #[test]
+    fn messages_are_honest() {
+        let error = parse(&["--period", "x"]).expect_err("bad period");
+        assert_eq!(
+            error.to_string(),
+            "Invalid option: --period expects a non-negative integer"
+        );
+        let error = parse(&["--device", "default"]).expect_err("bad device");
+        assert_eq!(
+            error.to_string(),
+            "Invalid configuration: the device must be an ALSA hardware PCM, such as hw:CARD=U192k,DEV=0 or hw:1,0 (see --list-devices)"
+        );
+        let error = parse(&["--json"]).expect_err("json without check");
+        assert_eq!(error.to_string(), "--json is only valid with --check");
+    }
+
+    #[test]
+    fn help_documents_new_option_text() {
+        let help = help_text();
+        assert!(help.contains(
+            "  --period N          Period in frames (default: 128, max 1024);\n                      the buffer keeps its number of periods"
+        ));
+        assert!(help.contains("  --input-channel N   Captured input channel, 0-31 (default: 0)"));
+        assert!(help.contains(
+            "  --metrics-json PATH Enable timers and write a JSON snapshot\n                      (implies --metrics)"
+        ));
+        assert!(help.contains(
+            "  --bench-json PATH   Write the benchmark result as JSON (implies --bench)"
+        ));
+        assert!(help.contains(
+            "Saved settings (settings.json) replace these defaults; options given on the\ncommand line replace both.\n\nDefault models:"
+        ));
+    }
+
+    #[test]
+    fn help_lines_fit_eighty_columns() {
+        for line in help_text().lines() {
+            assert!(
+                line.chars().count() <= 80,
+                "{} columns: {line}",
+                line.chars().count()
+            );
+        }
+    }
+
+    #[test]
+    fn json_options_imply_their_modes() {
+        let config = parse(&["--metrics-json", "/tmp/metrics.json"]).expect("metrics json");
+        assert!(config.metrics);
+        let config = parse(&["--bench-json", "/tmp/bench.json"]).expect("bench json");
+        assert!(config.bench);
     }
 
     #[test]
@@ -541,7 +691,7 @@ mod tests {
     #[test]
     fn json_requires_check() {
         let error = parse(&["--json"]).expect_err("json without check");
-        assert_eq!(error.to_string(), "--json is only valid with --check.");
+        assert_eq!(error.to_string(), "--json is only valid with --check");
         let config = parse(&["--check", "--json"]).expect("json with check");
         assert!(config.check);
         assert!(config.json);
@@ -550,6 +700,12 @@ mod tests {
     #[test]
     fn help_documents_json() {
         assert!(help_text().contains("With --check, print the report as JSON on stdout"));
+    }
+
+    #[test]
+    fn bench_cpu_requires_bench() {
+        let error = parse(&["--bench-cpu", "2"]).expect_err("bench cpu without bench");
+        assert_eq!(error.to_string(), "--bench-cpu is only valid with --bench");
     }
 
     #[test]
@@ -586,6 +742,28 @@ mod tests {
     fn rejects_single_period() {
         let error = parse(&["--periods", "1"]).expect_err("must fail");
         assert!(error.to_string().contains('2'));
+    }
+
+    #[test]
+    fn validate_canonicalizes_every_device_form() {
+        for (input, expected) in [
+            ("4", "hw:4,0"),
+            ("4,1", "hw:4,1"),
+            ("U192k", "hw:CARD=U192k,DEV=0"),
+            ("hw:U192k,1", "hw:CARD=U192k,DEV=1"),
+            ("hw:4", "hw:4,0"),
+            ("hw:CARD=U192k,DEV=0", "hw:CARD=U192k,DEV=0"),
+            ("hw:1,0,0", "hw:1,0,0"),
+        ] {
+            let mut config = Config {
+                device: input.to_string(),
+                ..Config::default()
+            };
+            config.validate().unwrap_or_else(|error| {
+                panic!("{input:?} was refused: {error}");
+            });
+            assert_eq!(config.device, expected, "input {input:?}");
+        }
     }
 
     #[test]

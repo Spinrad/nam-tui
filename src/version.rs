@@ -1,8 +1,6 @@
 //! Build-time version metadata and the release codename.
 
 pub const VERSION: &str = env!("NAM_TUI_BUILD_VERSION");
-pub const COMMIT: &str = env!("NAM_TUI_BUILD_COMMIT");
-pub const BUILD_DATE: &str = env!("NAM_TUI_BUILD_DATE");
 pub const CODENAME: &str = "Finländaren";
 
 /// Human-readable version used by `--version`, help and the TUI title.

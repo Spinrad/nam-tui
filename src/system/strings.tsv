@@ -49,9 +49,9 @@ recommendation	smt.sibling_busy	Optional: the audio core shares a physical core 
 recommendation	thp.always	Optional: transparent huge pages are set to always, so the kernel may compact memory in the background. madvise avoids this.
 recommendation	irq.on_audio_core	Optional: interrupts from the card's USB controller can run on the audio core. Move them to another core through /proc/irq/<N>/smp_affinity_list.
 recommendation	irq.not_threaded	The card's interrupts are not handled by kernel threads, so their priority cannot be tuned. Boot with threadirqs or use an RT kernel.
-recommendation	core.heuristic	No isolated core was found, so nam-rs chose a core by heuristic. Isolating a core with isolcpus= and nohz_full=, or choosing one with --rt-cpu, gives steadier timing.
+recommendation	core.heuristic	No isolated core was found, so nam-rs chose a core with a heuristic. Isolating a core with isolcpus= and nohz_full=, or choosing one with --rt-cpu, gives steadier timing.
 recommendation	rtprio.low	Your RTPRIO limit is below the priority nam-tui requests, so the audio thread cannot get it. Raise rtprio for your user in /etc/security/limits.d/, then log in again.
-recommendation	memlock.low	Your MEMLOCK limit is below 64 MiB, so nam-tui may not be able to lock its memory. Raise memlock for your user in /etc/security/limits.d/, then log in again.
+recommendation	memlock.low	Set the MEMLOCK limit to unlimited (for example `@audio - memlock unlimited` in /etc/security/limits.d/audio.conf): nam-tui locks memory only when the limit is unlimited.
 recommendation	mlockall.failed	nam-tui could not lock its memory, so page faults can interrupt the audio thread. Raise the MEMLOCK limit, then restart nam-tui.
 recommendation	scheduler.not_fifo	The audio thread is not running with SCHED_FIFO, so other tasks can delay it. Check the RTPRIO limit, then restart nam-tui.
 recommendation	card.busy	Another program is using the card, so nam-tui cannot open it. Close that program, or make your sound server release the card, then try again.

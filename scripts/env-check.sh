@@ -5,6 +5,31 @@
 
 set -u
 
+usage() {
+    cat <<'USAGE'
+usage: scripts/env-check.sh [--help]
+
+Checks the build environment: Rust, ALSA headers, CPU target and real-time
+limits. It changes nothing. For a runtime check of your system, run
+nam-tui --check.
+USAGE
+}
+
+if [ "$#" -gt 0 ]; then
+    for argument in "$@"; do
+        case "$argument" in
+            --help|-h)
+                usage
+                exit 0
+                ;;
+            *)
+                printf "env-check: unexpected argument '%s'; see --help.\n" "$argument" >&2
+                exit 1
+                ;;
+        esac
+    done
+fi
+
 if [ -t 1 ]; then
     C_OK=$'\033[32m'; C_WARN=$'\033[33m'; C_ERR=$'\033[31m'; C_OFF=$'\033[0m'
 else
@@ -196,7 +221,7 @@ else
 fi
 if [ -e /dev/snd ]; then
     ok "/dev/snd accessible"
-    printf '  Info  ALSA cards:\n'
+    printf '  Info  ALSA playback devices (aplay -l):\n'
     if have aplay; then
         aplay -l 2>&1 | sed 's/^/        /' | head -20
     else
@@ -205,10 +230,14 @@ if [ -e /dev/snd ]; then
 else
     err "/dev/snd missing: hardware PCMs are not accessible"
 fi
-if modinfo snd-aloop >/dev/null 2>&1; then
-    ok "snd-aloop module available (load not attempted)"
+if have modinfo; then
+    if modinfo snd-aloop >/dev/null 2>&1; then
+        ok "snd-aloop module available (load not attempted)"
+    else
+        warn "snd-aloop module not found (software loopback tests unavailable)"
+    fi
 else
-    warn "snd-aloop module not found (software loopback tests unavailable)"
+    warn "modinfo not found (kmod): snd-aloop not checked"
 fi
 
 section "Real-time and memory"

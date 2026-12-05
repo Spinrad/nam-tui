@@ -1,0 +1,40 @@
+┌─────────────────────────────── nam-tui 0.0.0-test "Snapshot"  •  NAM guitar processor ───────────────────────────────┐|
+│ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality 1.00                                                 │|
+│ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked                        │|
+│ DSP 10.0%  p99 0.0%  max 0 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0                                     │|
+│ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                                    │|
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘|
+ Amp | DSP | Cabinet | Audio | Model | Presets | System                                                                 |
+┌────────────────── Signal ──────────────────┐┌─────────────────────────── Settings — Model ───────────────────────────┐|
+│ Input    -7.5 dB  █████████████████████░░░ ││ Declared by the creator                                                │|
+│ Output   -8.6 dB  █████████████████████░░░ ││   Name          Test Model                                             │|
+│ Clip 0/0  •  OS 4x  •  CAB on              ││   Author        Steve                                                  │|
+│ Lat 12.0 ms  •  P128 B256 (2 p.)           ││   Gear          Darkglass Electronics Microtubes 900 v2                │|
+│ ┌ DSP load — 10.0% avg ──────────────────┐ ││   Type          amp, clean                                             │|
+│ │                                        │ ││   Date          2024-10-09                                             │|
+│ │                                        │ ││   Levels        in 18.3 dBu, out 12.3 dBu                              │|
+│ │         #         #         #         #│ ││   Loudness      -20.0 dB                                               │|
+│ │         #         #         #         #│ ││   Validation ESR 0.1335                                                │|
+│ │        ##        ##        ##        ##│ ││ Read from the file                                                     │|
+│ │        ##        ##        ##        ##│ ││   File          wavenet_small.nam                                      │|
+│ │       ###       ###       ###       ###│ ││   Format        .nam                                                   │|
+│ │       ###       ###       ###       ###│ ││   Architecture  WaveNet / A1 small, specialized                        │|
+│ │      ####      ####      ####      ####│ ││   Rate          48000 Hz                                               │|
+│ │      ####      ####      ####      ####│ ││   Quality       fixed                                                  │|
+│ │     #####     #####     #####     #####│ ││ Measured at load                                                       │|
+│ │     #####     #####     #####     #####│ ││   Cost          120 ns/sample (~61 µs/block at 4x)                     │|
+│ │    ######    ######    ######    ######│ ││   Budget        2% of a P128 block                                     │|
+│ │    ######    ######    ######    ######│ ││   Memory        0.0 MiB                                                │|
+│ │   #######   #######   #######   #######│ ││ Applied                                                                │|
+│ │   #######   #######   #######   #######│ ││   Calibration   input -6.3 dB, output +2.0 dB                          │|
+│ │  ########  ########  ########  ########│ ││                                                                        │|
+│ │  ########  ########  ########  ########│ ││                                                                        │|
+│ │ ######### ######### ######### #########│ ││                                                                        │|
+│ │ ######### ######### ######### #########│ ││                                                                        │|
+│ └────────────────────────────────────────┘ ││ ↑↓ scroll  •  Esc close                                                │|
+└────────────────────────────────────────────┘└────────────────────────────────────────────────────────────────────────┘|
+┌ Status ──────────────────────────────────────────────────────────────────────────────────────────────────────────────┐|
+│ > Ready.                                                                                                             │|
+│ Model: wavenet_small loaded                                                                                          │|
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  l log  ? help  q quit                                                  │|
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘|

@@ -1,5 +1,10 @@
 //! Small, deterministic gain smoothing and bypass crossfade primitives.
 
+/// Converts decibels to a linear gain.
+pub(crate) fn db_to_linear(db: f32) -> f32 {
+    10.0f32.powf(db / 20.0)
+}
+
 /// Returns the absolute peak and the number of samples whose magnitude exceeds
 /// full scale.
 pub fn block_peak(samples: &[f32]) -> (f32, u32) {
@@ -60,6 +65,7 @@ impl SmoothedValue {
         self.current
     }
 
+    #[cfg(test)]
     pub fn process_block(&mut self, target: f32, frames: u32) -> f32 {
         if !target.is_finite() {
             return self.current;
@@ -87,6 +93,14 @@ impl BypassCrossfade {
             wet: if bypassed { 0.0 } else { 1.0 },
             step: 1.0 / samples,
         }
+    }
+
+    /// True when the dry signal had no weight in the previous mix: the
+    /// crossfade was fully wet at the start of the block.  Retargeting the dry
+    /// delay then cannot step an audible signal: the dry enters the next block
+    /// one crossfade step (1/480) at a time.
+    pub fn dry_weight_is_zero(&self) -> bool {
+        self.wet == 1.0
     }
 
     /// Mixes dry input and processed output in place on `processed`.

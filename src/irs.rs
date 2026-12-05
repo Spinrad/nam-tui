@@ -44,7 +44,7 @@ pub fn scan_irs(dirs: &[PathBuf]) -> Vec<PathBuf> {
     found
 }
 
-fn is_wav(path: &Path) -> bool {
+pub(crate) fn is_wav(path: &Path) -> bool {
     path.extension()
         .and_then(|value| value.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))

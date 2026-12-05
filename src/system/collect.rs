@@ -127,6 +127,11 @@ pub struct Collector {
     ctx: CollectContext,
 }
 
+enum CardIrqReadError {
+    NoPciController,
+    Read(String),
+}
+
 impl Collector {
     pub fn new(root: SysRoot, ctx: CollectContext) -> Self {
         Self { root, ctx }
@@ -344,6 +349,7 @@ impl Collector {
 
     fn smt(&self) -> SystemCheck {
         let mut failures = Vec::new();
+        let mut invalid = false;
         let active = match self.root.sys("devices/system/cpu/smt/active") {
             Ok(value) => Some(value.trim() == "0"),
             Err(kind) => {
@@ -355,20 +361,34 @@ impl Collector {
         let siblings = match self.root.sys(&format!(
             "devices/system/cpu/cpu{core}/topology/thread_siblings_list"
         )) {
-            Ok(value) => super::parse::parse_cpu_list(&value),
+            Ok(value) => match super::parse::try_parse_cpu_list(&value) {
+                Ok(cpus) => cpus,
+                Err(_) => {
+                    failures.push(ErrorKind::InvalidData);
+                    invalid = true;
+                    Vec::new()
+                }
+            },
             Err(kind) => {
                 failures.push(kind);
                 Vec::new()
             }
         };
         let isolated = match self.root.sys("devices/system/cpu/isolated") {
-            Ok(value) => super::parse::parse_cpu_list(&value),
+            Ok(value) => match super::parse::try_parse_cpu_list(&value) {
+                Ok(cpus) => cpus,
+                Err(_) => {
+                    failures.push(ErrorKind::InvalidData);
+                    invalid = true;
+                    Vec::new()
+                }
+            },
             Err(kind) => {
                 failures.push(kind);
                 Vec::new()
             }
         };
-        if let (true, Some(kind)) = (active.is_none(), reported_failure(&failures)) {
+        if let (true, Some(kind)) = (active.is_none() || invalid, reported_failure(&failures)) {
             return unknown("cpu.smt", "cpu", "/sys/devices/system/cpu/smt/active", kind);
         }
         let all_isolated =
@@ -488,9 +508,13 @@ impl Collector {
             .and_then(|n| n.parse().ok())
     }
 
-    fn card_irq_data(&self, card: u32) -> Option<(String, Vec<u32>, String)> {
+    fn card_irq_data(
+        &self,
+        card: u32,
+    ) -> std::result::Result<(String, Vec<u32>, String), CardIrqReadError> {
         let link = self.root.sys.join(format!("class/sound/card{card}/device"));
-        let mut path = std::fs::canonicalize(link).ok()?;
+        let mut path = std::fs::canonicalize(link)
+            .map_err(|error| CardIrqReadError::Read(error.to_string()))?;
         loop {
             let is_pci = path
                 .join("subsystem")
@@ -500,27 +524,39 @@ impl Collector {
             if is_pci {
                 break;
             }
-            path = path.parent()?.to_path_buf();
+            match path.parent() {
+                Some(parent) => path = parent.to_path_buf(),
+                None => return Err(CardIrqReadError::NoPciController),
+            }
         }
-        let address = path.file_name()?.to_string_lossy().to_string();
+        let address = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .ok_or_else(|| CardIrqReadError::Read("the PCI address is missing".to_string()))?;
         let msi = path.join("msi_irqs");
         let mut source = msi.display().to_string();
         let mut irqs = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(&msi) {
-            for entry in entries.flatten() {
-                if let Ok(irq) = entry.file_name().to_string_lossy().parse::<u32>() {
-                    if irq != 0 {
-                        irqs.push(irq);
+        match std::fs::read_dir(&msi) {
+            Ok(entries) => {
+                for entry in entries.flatten() {
+                    if let Ok(irq) = entry.file_name().to_string_lossy().parse::<u32>() {
+                        if irq != 0 {
+                            irqs.push(irq);
+                        }
                     }
                 }
             }
-        } else if let Ok(value) = std::fs::read_to_string(path.join("irq")) {
-            source = path.join("irq").display().to_string();
-            if let Ok(irq) = value.trim().parse::<u32>() {
-                if irq != 0 {
-                    irqs.push(irq);
+            Err(msi_error) => match std::fs::read_to_string(path.join("irq")) {
+                Ok(value) => {
+                    source = path.join("irq").display().to_string();
+                    if let Ok(irq) = value.trim().parse::<u32>() {
+                        if irq != 0 {
+                            irqs.push(irq);
+                        }
+                    }
                 }
-            }
+                Err(_) => return Err(CardIrqReadError::Read(msi_error.to_string())),
+            },
         }
         let interrupts = self
             .root
@@ -536,7 +572,7 @@ impl Collector {
             },
         );
         irqs.sort_unstable();
-        Some((address, irqs, source))
+        Ok((address, irqs, source))
     }
 
     fn scan_processes(&self) -> ProcessTable {
@@ -572,23 +608,44 @@ impl Collector {
                 self.servers(processes),
             ];
         };
-        let Some((address, irqs, source)) = self.card_irq_data(card) else {
-            let mut vectors = unknown("irq.vectors", "irq", "card known", ErrorKind::NotFound);
-            let mut affinity = unknown("irq.affinity", "irq", "card known", ErrorKind::NotFound);
-            let mut threads = unknown("irq.thread", "irq", "card known", ErrorKind::NotFound);
-            for check in [&mut vectors, &mut affinity, &mut threads] {
-                check.value = "no PCI controller found".to_string();
+        let (address, irqs, source) = match self.card_irq_data(card) {
+            Ok(data) => data,
+            Err(CardIrqReadError::NoPciController) => {
+                let mut vectors = unknown("irq.vectors", "irq", "card known", ErrorKind::NotFound);
+                let mut affinity =
+                    unknown("irq.affinity", "irq", "card known", ErrorKind::NotFound);
+                let mut threads = unknown("irq.thread", "irq", "card known", ErrorKind::NotFound);
+                for check in [&mut vectors, &mut affinity, &mut threads] {
+                    check.value = "no PCI controller found".to_string();
+                }
+                return vec![
+                    vectors,
+                    affinity,
+                    threads,
+                    self.holder(card),
+                    self.servers(processes),
+                ];
             }
-            return vec![
-                vectors,
-                affinity,
-                threads,
-                self.holder(card),
-                self.servers(processes),
-            ];
+            Err(CardIrqReadError::Read(error)) => {
+                let value = format!("cannot read the card's interrupts: {error}");
+                let mut vectors = unknown("irq.vectors", "irq", "card known", ErrorKind::Other);
+                let mut affinity = unknown("irq.affinity", "irq", "card known", ErrorKind::Other);
+                let mut threads = unknown("irq.thread", "irq", "card known", ErrorKind::Other);
+                for check in [&mut vectors, &mut affinity, &mut threads] {
+                    check.value = value.clone();
+                }
+                return vec![
+                    vectors,
+                    affinity,
+                    threads,
+                    self.holder(card),
+                    self.servers(processes),
+                ];
+            }
         };
         let mut vectors = crate::system::rules::irq_vectors(&irqs, &address);
         vectors.source = source;
+        let mut invalid_affinity = false;
         let affinity: Vec<(u32, Vec<usize>)> = irqs
             .iter()
             .map(|irq| {
@@ -597,10 +654,25 @@ impl Collector {
                     .proc(&format!("irq/{irq}/effective_affinity_list"))
                     .or_else(|_| self.root.proc(&format!("irq/{irq}/smp_affinity_list")))
                     .unwrap_or_default();
-                (*irq, crate::system::parse::parse_cpu_list(&text))
+                match crate::system::parse::try_parse_cpu_list(&text) {
+                    Ok(cpus) => (*irq, cpus),
+                    Err(_) => {
+                        invalid_affinity = true;
+                        (*irq, Vec::new())
+                    }
+                }
             })
             .collect();
-        let aff = crate::system::rules::irq_affinity(&affinity, self.ctx.audio_core);
+        let aff = if invalid_affinity {
+            unknown(
+                "irq.affinity",
+                "irq",
+                "/proc/irq/N/smp_affinity_list",
+                ErrorKind::InvalidData,
+            )
+        } else {
+            crate::system::rules::irq_affinity(&affinity, self.ctx.audio_core)
+        };
         let threaded: Vec<_> = irqs
             .iter()
             .map(|irq| (*irq, self.find_irq_thread(*irq, processes)))
@@ -1099,6 +1171,30 @@ mod tests {
     }
 
     #[test]
+    fn invalid_smt_cpu_lists_report_unknown() {
+        for (siblings, isolated) in [("0-10000000000\n", "0\n"), ("0\n", "0-10000000000\n")] {
+            let temp = TempRoot::new();
+            temp.write("sys", "devices/system/cpu/smt/active", "1\n");
+            temp.write(
+                "sys",
+                "devices/system/cpu/cpu0/topology/thread_siblings_list",
+                siblings,
+            );
+            temp.write("sys", "devices/system/cpu/isolated", isolated);
+            let check = Collector::new(temp.root(), context()).smt();
+            assert_eq!(
+                check.status,
+                Status::Unknown,
+                "siblings {siblings:?}, isolated {isolated:?}"
+            );
+            assert_eq!(
+                check.value, "unknown",
+                "siblings {siblings:?}, isolated {isolated:?}"
+            );
+        }
+    }
+
+    #[test]
     fn nominal_values_are_collected_from_an_injected_root() {
         let temp = TempRoot::new();
         temp.write("proc", "sys/kernel/osrelease", "6.8.0\n");
@@ -1274,6 +1370,9 @@ mod tests {
         let by_name = Collector::new(temp.root(), device_context("hw:CARD=U192k,DEV=0"));
         assert_eq!(by_name.resolve_card(), Some(2), "hw:CARD=U192k,DEV=0");
 
+        let by_name_dev1 = Collector::new(temp.root(), device_context("hw:CARD=U192k,DEV=1"));
+        assert_eq!(by_name_dev1.resolve_card(), Some(2), "hw:CARD=U192k,DEV=1");
+
         let by_index = Collector::new(temp.root(), device_context("hw:2,0"));
         assert_eq!(by_index.resolve_card(), Some(2), "hw:2,0");
 
@@ -1308,6 +1407,35 @@ mod tests {
             let check = find_check(&report, id);
             assert_eq!(check.status, Status::Unknown, "{id} status");
             assert_eq!(check.value, "no PCI controller found", "{id} value");
+        }
+    }
+
+    #[test]
+    fn card_irq_read_failure_reports_the_error() {
+        let temp = TempRoot::new();
+        temp.link(
+            "sys",
+            "class/sound/card2/device",
+            &temp.0.join("sys/devices/missing"),
+        );
+        temp.write("proc", "asound/card2/id", "U192k\n");
+
+        let report = Collector::new(temp.root(), device_context("hw:CARD=U192k,DEV=0")).collect();
+        for id in ["irq.vectors", "irq.affinity", "irq.thread"] {
+            let check = find_check(&report, id);
+            assert_eq!(check.status, Status::Unknown, "{id} status");
+            assert!(
+                check
+                    .value
+                    .starts_with("cannot read the card's interrupts: "),
+                "{id} value: {}",
+                check.value
+            );
+            assert!(
+                check.value.len() > "cannot read the card's interrupts: ".len(),
+                "{id} value has no error: {}",
+                check.value
+            );
         }
     }
 

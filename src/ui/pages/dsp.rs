@@ -1,11 +1,10 @@
 //! DSP page: gate, activation, oversampling and adaptive modes.
 
 use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
-use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::ListItem;
 
-use crate::ui::{adaptive_label, control_item, os_label, slim_label, App};
+use crate::ui::{adaptive_label, control_item, os_label, slim_label, theme, App};
 
 use super::PageData;
 
@@ -15,37 +14,35 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
         control_item(
             "Gate",
             if controls.gate_enabled() { "ON" } else { "OFF" }.to_string(),
-            Style::new()
-                .fg(if controls.gate_enabled() {
-                    Color::Green
-                } else {
-                    Color::DarkGray
-                })
-                .add_modifier(Modifier::BOLD),
+            if controls.gate_enabled() {
+                theme::ON
+            } else {
+                theme::OFF
+            },
             None,
         ),
         control_item(
             "Threshold",
             format!("{:.1} dB", controls.gate_threshold_db()),
-            Style::new().add_modifier(Modifier::BOLD),
+            theme::VALUE,
             None,
         ),
         control_item(
             "Hysteresis",
             format!("{:.1} dB", controls.gate_hysteresis_db()),
-            Style::new().add_modifier(Modifier::BOLD),
+            theme::VALUE,
             None,
         ),
         control_item(
             "Hold",
             format!("{} ms", controls.gate_hold_ms()),
-            Style::new().add_modifier(Modifier::BOLD),
+            theme::VALUE,
             None,
         ),
         control_item(
             "Release",
             format!("{} ms", controls.gate_release_ms()),
-            Style::new().add_modifier(Modifier::BOLD),
+            theme::VALUE,
             None,
         ),
         control_item(
@@ -55,43 +52,37 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
             } else {
                 "Standard".to_string()
             },
-            Style::new()
-                .fg(if controls.activation_fast() {
-                    Color::Yellow
-                } else {
-                    Color::Green
-                })
-                .add_modifier(Modifier::BOLD),
+            if controls.activation_fast() {
+                theme::WARNING_STRONG
+            } else {
+                theme::ON
+            },
             None,
         ),
         control_item(
             "Oversampling",
             os_label(controls.oversample()).to_string(),
-            Style::new().add_modifier(Modifier::BOLD),
+            theme::VALUE,
             None,
         ),
         control_item(
             "Adaptive quality",
             adaptive_label(controls.adaptive_mode()).to_string(),
-            Style::new()
-                .fg(if controls.adaptive_mode() == AdaptiveComputeMode::Off {
-                    Color::DarkGray
-                } else {
-                    Color::Yellow
-                })
-                .add_modifier(Modifier::BOLD),
+            if controls.adaptive_mode() == AdaptiveComputeMode::Off {
+                theme::OFF
+            } else {
+                theme::WARNING_STRONG
+            },
             None,
         ),
         control_item(
             "Quality lock",
             slim_label(controls.slim_override()).to_string(),
-            Style::new()
-                .fg(if controls.slim_override() == SlimOverride::Auto {
-                    Color::DarkGray
-                } else {
-                    Color::Yellow
-                })
-                .add_modifier(Modifier::BOLD),
+            if controls.slim_override() == SlimOverride::Auto {
+                theme::OFF
+            } else {
+                theme::WARNING_STRONG
+            },
             None,
         ),
     ]

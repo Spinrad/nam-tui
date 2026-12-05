@@ -5,16 +5,17 @@ use crate::error::AppError;
 pub mod buffers;
 pub mod cab;
 pub mod convert;
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 pub mod dsp;
 pub mod duplex;
 pub mod engine;
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 pub mod gate;
 
 pub const MAX_BLOCK: u32 = 1024;
 /// Model buffers must cover 4x oversampling of the largest ALSA block.
 pub const MAX_MODEL_BLOCK: u32 = MAX_BLOCK * 4;
 
-pub use crate::shared::EngineConfig;
 pub use engine::run_engine;
 
 /// Errors produced by the session loop.

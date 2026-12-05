@@ -1,0 +1,28 @@
+┌─────────────────────────────── nam-tui 0.0.0-test "Snapshot"  •  NAM guitar processor ───────────────────────────────┐|
+│ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality 1.00                                                 │|
+│ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked                        │|
+│ DSP 10.0%  p99 0.0%  max 0 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0                                     │|
+│ Loader active  •┌ Log ─────────────────────────────────────────────────────────────────────────────┐                 │|
+└─────────────────│wavenet_small loaded                                                              │─────────────────┘|
+ Amp | DSP | Cabin│Preset loaded: test (press a to apply the audio settings)                         │                  |
+┌─────────────────│Audio restart: negotiating the new configuration…                                 │─────────────────┐|
+│ Input    -7.5 dB│Applied: THP/PM QoS/affinity  •  CPU 1023 / TID 4194304  •  err sched -1 aff -1   │                 │|
+│ Output   -8.6 dB│RT selection: isolated no  •  housekeeping -  •  reason least loaded              │                 │|
+│ Clip 0/0  •  OS │Memory not locked: the memlock limit is 65536 KiB; set it to unlimited to lock    │                 │|
+│ Lat 12.0 ms  •  │memory.                                                                           │                 │|
+│ ┌ DSP load — 10.│Configuration refused: restored the previous audio configuration.                 │                 │|
+│ │         .     │Bypass: on                                                                        │                 │|
+│ │        -#     │Bypass: off                                                                       │                 │|
+│ │       +##     │No cabinet loaded: choose an IR.                                                  │                 │|
+│ │      =###     │Command queue full: try again.                                                    │                 │|
+│ │    .#####    .│Audio engine stopped: restart nam-tui.                                            │                 │|
+│ │   -######   -#│wavenet_small loaded                                                              │                 │|
+│ │  +#######  +##│Audio alloc 0/0                                                                   │                 │|
+│ │ =######## =###│                                                                                  │                 │|
+│ └───────────────│                                                                                  │                 │|
+└─────────────────│↑↓ scroll  •  Esc close                                                           │─────────────────┘|
+┌ Status ─────────└──────────────────────────────────────────────────────────────────────────────────┘─────────────────┐|
+│ > Ready.                                                                                                             │|
+│ Model: wavenet_small loaded                                                                                          │|
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  l log  ? help  q quit                                                  │|
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘|

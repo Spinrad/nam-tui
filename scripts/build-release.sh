@@ -4,7 +4,7 @@ set -euo pipefail
 
 usage() {
     cat <<'USAGE'
-usage: scripts/build-release.sh [--list] [--from <repository>] [<tag>]
+usage: scripts/build-release.sh [--help] [--list] [--from <repository>] [<tag>]
   --list               list the release tags available in the repository
   --from <repository>  where to take the release from (default:
                        https://github.com/Spinrad/nam-tui; use --from .
@@ -20,7 +20,9 @@ cd "$root"
 
 list=false
 from=""
+from_given=false
 tag=""
+tag_given=false
 while [ $# -gt 0 ]; do
     case "$1" in
         --list)
@@ -29,10 +31,15 @@ while [ $# -gt 0 ]; do
             ;;
         --from)
             [ $# -ge 2 ] || { usage >&2; exit 1; }
+            if [ "$from_given" = true ]; then
+                printf 'build-release: --from given twice.\n' >&2
+                exit 1
+            fi
             from=$2
+            from_given=true
             shift 2
             ;;
-        --help)
+        -h|--help)
             usage
             exit 0
             ;;
@@ -43,10 +50,24 @@ while [ $# -gt 0 ]; do
         *)
             [ -z "$tag" ] || { usage >&2; exit 1; }
             tag=$1
+            tag_given=true
             shift
             ;;
     esac
 done
+
+if [ "$list" = true ] && [ -n "$tag" ]; then
+    printf 'build-release: --list takes no tag.\n' >&2
+    exit 1
+fi
+
+report_unreadable_repository() {
+    if [ "$from_given" = true ]; then
+        printf 'build-release: cannot read the repository given with --from: %s\n' "$1" >&2
+    else
+        printf 'build-release: cannot reach %s. To build from a local clone, use --from <path>.\n' "$1" >&2
+    fi
+}
 
 remote_tags() {
     git ls-remote --tags --refs "$1" 'refs/tags/v*' \
@@ -56,7 +77,7 @@ remote_tags() {
 if [ "$list" = true ]; then
     source="${from:-$public_url}"
     if ! git ls-remote --tags --refs "$source" 'refs/tags/v*' >/dev/null 2>&1; then
-        printf 'build-release: cannot reach %s. To build from a local clone, use --from <path>.\n' "$source" >&2
+        report_unreadable_repository "$source"
         exit 1
     fi
     remote_tags "$source"
@@ -74,12 +95,12 @@ if [ -d "$source" ] && [ "$(cd "$source" && pwd -P)" = "$(cd "$root" && pwd -P)"
 fi
 
 if [ "$local_source" = true ] && [ -n "$(git status --porcelain)" ]; then
-    printf 'working tree is not clean; refusing to build\n' >&2
+    printf 'build-release: the working tree is not clean; commit or set aside your changes first.\n' >&2
     exit 1
 fi
 
 if ! git ls-remote --tags --refs "$source" 'refs/tags/v*' >/dev/null 2>&1; then
-    printf 'build-release: cannot reach %s. To build from a local clone, use --from <path>.\n' "$source" >&2
+    report_unreadable_repository "$source"
     exit 1
 fi
 
@@ -91,6 +112,9 @@ fi
 
 if [ "$found" != true ]; then
     printf 'build-release: release %s not found in %s.\n' "$tag" "$source" >&2
+    if [ "$tag_given" = false ]; then
+        printf '(No tag given: %s comes from Cargo.toml and is not published yet. To build the current tree, use scripts/build-snapshot.sh.)\n' "$tag" >&2
+    fi
     tags=$(remote_tags "$source")
     if [ -n "$tags" ]; then
         printf 'Available releases:\n%s\n' "$tags" >&2
@@ -98,6 +122,17 @@ if [ "$found" != true ]; then
         printf 'No release tags found in %s.\n' "$source" >&2
     fi
     exit 1
+fi
+
+sbom_generator=""
+if command -v cargo-cyclonedx >/dev/null 2>&1; then
+    if ! command -v jq >/dev/null 2>&1; then
+        printf 'build-release: cargo-cyclonedx is installed but jq is not; install jq to write the SBOM.\n' >&2
+        exit 1
+    fi
+    sbom_generator="cargo-cyclonedx"
+elif command -v cargo-sbom >/dev/null 2>&1; then
+    sbom_generator="cargo-sbom"
 fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/nam-tui-release.XXXXXX")
@@ -138,11 +173,29 @@ fi
 cat > "$stage/run.sh" <<'RUN'
 #!/bin/sh
 set -u
-cd "$(dirname "$0")"
-if ! grep -qw avx2 /proc/cpuinfo || ! grep -qw fma /proc/cpuinfo; then
-    echo "nam-tui requires an x86-64-v3 CPU with AVX2 and FMA; this CPU is missing one of them." >&2
-    exit 1
-fi
+cd "$(dirname "$0")" || exit 1
+require_x86_64_v3() {
+    missing=
+    for flag in avx avx2 bmi1 bmi2 f16c fma lzcnt movbe; do
+        case "$flag" in
+            lzcnt)
+                if ! grep -qw lzcnt /proc/cpuinfo && ! grep -qw abm /proc/cpuinfo; then
+                    missing="$missing $flag"
+                fi
+                ;;
+            *)
+                if ! grep -qw "$flag" /proc/cpuinfo; then
+                    missing="$missing $flag"
+                fi
+                ;;
+        esac
+    done
+    if [ -n "$missing" ]; then
+        printf 'nam-tui needs an x86-64-v3 CPU; this one lacks:%s\n' "$missing" >&2
+        exit 1
+    fi
+}
+require_x86_64_v3
 ./nam-tui --check "$@" || true
 exec ./nam-tui --rt-hardening "$@"
 RUN
@@ -163,13 +216,13 @@ exec scripts/bench.sh "$@"
 RUNBENCH
 chmod 755 "$stage/run-bench.sh"
 
-if command -v cargo-cyclonedx >/dev/null 2>&1; then
+if [ "$sbom_generator" = "cargo-cyclonedx" ]; then
     (cd "$clone" && cargo cyclonedx --format json --describe crate)
     timestamp=$(date -u -d "@$source_date_epoch" +%Y-%m-%dT%H:%M:%SZ)
     jq --arg ts "$timestamp" '.metadata.timestamp = $ts' \
         "$clone/nam-tui.cdx.json" > "$stage/sbom.cdx.json"
     sed -i "s#$clone#/build/nam-tui#g" "$stage/sbom.cdx.json"
-elif command -v cargo-sbom >/dev/null 2>&1; then
+elif [ "$sbom_generator" = "cargo-sbom" ]; then
     (cd "$clone" && cargo sbom > "$stage/sbom.spdx.json")
 else
     printf 'SBOM: neither cargo-cyclonedx nor cargo-sbom is available\n' > "$stage/SBOM-UNAVAILABLE.txt"
@@ -199,3 +252,6 @@ tar --sort=name --mtime="@$source_date_epoch" --owner=0 --group=0 \
     | gzip -n > "$archive"
 (cd "$out" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 printf '%s\n' "$archive"
+if [ -z "$sbom_generator" ]; then
+    printf 'build-release: no SBOM tool found (cargo-cyclonedx with jq, or cargo-sbom); the archive contains SBOM-UNAVAILABLE.txt instead.\n' >&2
+fi

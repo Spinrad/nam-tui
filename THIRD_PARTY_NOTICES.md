@@ -42,8 +42,8 @@ registry/cache used to build the project.
 | `cc` (build only) | 1.11.3 | MIT OR Apache-2.0 |
 
 `Cargo.lock` is the authoritative list of transitive dependencies and their
-exact versions. The generated `sbom.cdx.json` in the release archive is the
-authoritative, machine-readable inventory. `cargo deny list` in this tree
+exact versions. In published release archives, the generated `sbom.cdx.json` is
+the authoritative, machine-readable inventory. `cargo deny list` in this tree
 reports the following license families: MIT, Apache-2.0, Apache-2.0 WITH
 LLVM-exception, BSD-3-Clause, BSL-1.0 (`ryu`), Unlicense (`memchr`),
 Unicode-3.0 (`unicode-ident`) and Zlib (`foldhash`). This notice does not

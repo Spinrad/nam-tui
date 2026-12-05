@@ -23,6 +23,57 @@ const QUALITY_EPSILON: f32 = 0.005;
 /// block larger than this still fades smoothly.
 const MODEL_FADE_FRAMES: usize = 480;
 
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+fn optional_bits(value: Option<f32>) -> u32 {
+    value.map_or(f32::NAN.to_bits(), f32::to_bits)
+}
+
+/// Publishes the loader facts into telemetry without allocating.  Shared by the
+/// manager and by the snapshot harness so tests exercise the real path.
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+pub(crate) fn publish_facts(
+    telemetry: &crate::telemetry::Telemetry,
+    facts: &crate::nam::model::ModelFacts,
+) {
+    telemetry
+        .model_has_metadata
+        .store(facts.has_metadata, Ordering::Relaxed);
+    telemetry.model_name.write(facts.name.as_bytes());
+    telemetry.model_author.write(facts.author.as_bytes());
+    telemetry.model_gear.write(facts.gear.as_bytes());
+    telemetry.model_kind.write(facts.kind.as_bytes());
+    telemetry.model_date.write(facts.date.as_bytes());
+    telemetry
+        .model_input_dbu
+        .store(optional_bits(facts.input_dbu), Ordering::Relaxed);
+    telemetry
+        .model_output_dbu
+        .store(optional_bits(facts.output_dbu), Ordering::Relaxed);
+    telemetry
+        .model_loudness
+        .store(optional_bits(facts.loudness), Ordering::Relaxed);
+    telemetry
+        .model_training_esr
+        .store(optional_bits(facts.training_esr), Ordering::Relaxed);
+    telemetry.model_file_name.write(facts.file_name.as_bytes());
+    telemetry.model_format.write(facts.format.as_bytes());
+    telemetry
+        .model_quality_steps
+        .store(facts.quality_steps, Ordering::Relaxed);
+    telemetry
+        .model_quality_count
+        .store(facts.quality_count, Ordering::Relaxed);
+    telemetry
+        .model_memory_bytes
+        .store(facts.memory_bytes, Ordering::Relaxed);
+    telemetry
+        .model_input_mult_adj
+        .store(facts.input_mult_adj.to_bits(), Ordering::Relaxed);
+    telemetry
+        .model_output_mult_adj
+        .store(facts.output_mult_adj.to_bits(), Ordering::Relaxed);
+}
+
 const BACKOFF_INITIAL: Duration = Duration::from_secs(30);
 const BACKOFF_MAX: Duration = Duration::from_secs(600);
 const BACKOFF_SLOTS: usize = 4;
@@ -37,6 +88,7 @@ struct BackoffEntry {
 }
 
 impl Default for BackoffEntry {
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn default() -> Self {
         Self {
             level: f32::NAN,
@@ -54,16 +106,19 @@ struct QualityBackoff {
 }
 
 impl QualityBackoff {
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn clear(&mut self) {
         self.entries = [BackoffEntry::default(); BACKOFF_SLOTS];
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn find(&self, level: f32) -> Option<usize> {
         self.entries.iter().position(|entry| {
             entry.level.is_finite() && (entry.level - level).abs() <= QUALITY_EPSILON
         })
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn record_failure(&mut self, level: f32, now: Instant) {
         let index = self.find(level).unwrap_or_else(|| {
             self.entries
@@ -85,6 +140,7 @@ impl QualityBackoff {
         entry.settled_at = None;
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn is_blocked(&self, desired: f32, now: Instant) -> bool {
         self.entries.iter().any(|entry| {
             entry.level.is_finite()
@@ -93,6 +149,7 @@ impl QualityBackoff {
         })
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn mark_rise(&mut self, level: f32, now: Instant) {
         if let Some(index) = self.find(level) {
             let entry = &mut self.entries[index];
@@ -101,6 +158,7 @@ impl QualityBackoff {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn clear_successful(&mut self, level: f32, now: Instant) {
         if let Some(index) = self.find(level) {
             let entry = &mut self.entries[index];
@@ -113,6 +171,7 @@ impl QualityBackoff {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn remaining_secs(&self, now: Instant) -> u32 {
         self.entries
             .iter()
@@ -151,6 +210,7 @@ impl QualityGovernor {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn observe_user(&mut self, user: f32, now: Instant) {
         if (user - self.last_user).abs() > QUALITY_EPSILON {
             self.last_user = user;
@@ -160,6 +220,7 @@ impl QualityGovernor {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn select(
         &mut self,
         user: f32,
@@ -218,6 +279,7 @@ impl QualityGovernor {
         self.effective
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn on_model_installed(&mut self, quality: f32, now: Instant) {
         self.effective = quality;
         self.last_change = Some(now);
@@ -225,6 +287,7 @@ impl QualityGovernor {
         self.suppress_failure = false;
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn backoff_remaining(&self, now: Instant) -> u32 {
         self.backoff.remaining_secs(now)
     }
@@ -292,7 +355,7 @@ impl<'a> ModelManager<'a> {
                 engine.telemetry.model_path.clear();
                 engine.telemetry.model_arch.clear();
                 engine.telemetry.model_topology.clear();
-                engine.telemetry.model_details.clear();
+                engine.telemetry.clear_model_facts();
                 engine
                     .telemetry
                     .quality_supported
@@ -311,6 +374,7 @@ impl<'a> ModelManager<'a> {
         manager
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn oversample_latency(&self, factor: u8) -> u32 {
         self.slot
             .current
@@ -319,11 +383,13 @@ impl<'a> ModelManager<'a> {
             .map_or(0, |model| model.oversample_latency(factor))
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn current(&self) -> Option<&LoadedNam> {
         self.slot.current.as_deref()
     }
 
     /// Current and outgoing models, borrowed disjointly for the crossfade.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn current_and_fade_mut(&mut self) -> (Option<&mut LoadedNam>, Option<&mut LoadedNam>) {
         (
             self.slot.current.as_deref_mut(),
@@ -332,14 +398,17 @@ impl<'a> ModelManager<'a> {
     }
 
     /// Returns `(new_gain_at_block_start, gain_step, remaining_frames)`.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn fade_state(&self) -> Option<(f32, f32, usize)> {
         self.slot.fade_state()
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn advance_fade(&mut self, frames: usize) {
         self.slot.advance_fade(frames);
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn resampler_latency(&self, host_rate: u32) -> u32 {
         self.slot
             .current
@@ -351,6 +420,7 @@ impl<'a> ModelManager<'a> {
             .unwrap_or(0)
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn uses_resampler(&self) -> bool {
         self.slot
             .current
@@ -361,6 +431,7 @@ impl<'a> ModelManager<'a> {
 
     /// True when at least one model is rendered and every rendered model uses
     /// the resampler, so oversampling cannot change the output.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn all_resampled(&self) -> bool {
         let mut any = false;
         for model in self.slot.current.iter().chain(self.slot.fading.iter()) {
@@ -372,6 +443,7 @@ impl<'a> ModelManager<'a> {
         any
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn request_user_load(&mut self, engine: &EngineShared, path: ModelPath) {
         if self.request(engine, path, engine.controls.quality(), LoadKind::User) {
             self.quality_disabled = false;
@@ -381,12 +453,14 @@ impl<'a> ModelManager<'a> {
 
     /// Processes loader outcomes, loader failures and the quality debounce.
     /// Called once per audio cycle before waiting for capture.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn poll(&mut self, engine: &EngineShared, block_frames: usize) {
         self.check_loader(engine);
         self.accept_loaded(engine);
         self.poll_quality(engine, block_frames);
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn check_loader(&mut self, engine: &EngineShared) {
         let alive = engine.loader_alive.load(Ordering::Acquire);
         engine
@@ -421,6 +495,7 @@ impl<'a> ModelManager<'a> {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn accept_loaded(&mut self, engine: &EngineShared) {
         if self.slot.retired.is_full() {
             return;
@@ -461,7 +536,7 @@ impl<'a> ModelManager<'a> {
                     engine.telemetry.set_model_state(ModelState::Failed);
                     engine.telemetry.model_arch.clear();
                     engine.telemetry.model_topology.clear();
-                    engine.telemetry.model_details.clear();
+                    engine.telemetry.clear_model_facts();
                     engine
                         .telemetry
                         .quality_supported
@@ -472,6 +547,7 @@ impl<'a> ModelManager<'a> {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn poll_quality(&mut self, engine: &EngineShared, block_frames: usize) {
         let mode = engine.controls.adaptive_mode();
         let slim = engine.controls.slim_override();
@@ -576,6 +652,7 @@ impl<'a> ModelManager<'a> {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn publish_quality(&self, engine: &EngineShared, ceiling: f32, effective: f32, state: u8) {
         engine
             .telemetry
@@ -591,6 +668,7 @@ impl<'a> ModelManager<'a> {
             .store(state, Ordering::Relaxed);
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn request(
         &mut self,
         engine: &EngineShared,
@@ -656,6 +734,7 @@ impl<'a> ModelManager<'a> {
         true
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn publish(&self, engine: &EngineShared) {
         let Some(model) = self.slot.current.as_ref() else {
             return;
@@ -673,10 +752,7 @@ impl<'a> ModelManager<'a> {
             .telemetry
             .model_profile
             .write(model.dispatch_profile.as_bytes());
-        engine
-            .telemetry
-            .model_details
-            .write(model.details.as_bytes());
+        publish_facts(&engine.telemetry, &model.facts);
         engine
             .telemetry
             .applied_quality
@@ -719,6 +795,7 @@ impl<'a, const N: usize> ModelSlot<'a, N> {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn install(&mut self, new: Box<LoadedNam>) -> bool {
         self.drain_parking();
         if let Some(old) = self.current.take() {
@@ -731,6 +808,7 @@ impl<'a, const N: usize> ModelSlot<'a, N> {
         true
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn fade_state(&self) -> Option<(f32, f32, usize)> {
         if self.fading.is_none() || self.fade_remaining == 0 {
             return None;
@@ -740,6 +818,7 @@ impl<'a, const N: usize> ModelSlot<'a, N> {
         Some((progress, 1.0 / total, self.fade_remaining))
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn advance_fade(&mut self, frames: usize) {
         self.drain_parking();
         if self.fading.is_none() {
@@ -755,6 +834,7 @@ impl<'a, const N: usize> ModelSlot<'a, N> {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn drain_parking(&mut self) {
         for slot in &mut self.parking {
             let Some(model) = slot.take() else { continue };
@@ -765,6 +845,7 @@ impl<'a, const N: usize> ModelSlot<'a, N> {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn retire(&mut self, model: Box<LoadedNam>) {
         if let Err(model) = self.retired.push(model) {
             if let Some(slot) = self.parking.iter_mut().find(|slot| slot.is_none()) {
@@ -794,6 +875,7 @@ impl<const N: usize> Drop for ModelSlot<'_, N> {
 }
 
 impl ModelManager<'_> {
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub(crate) fn parking_leaks(&self) -> u64 {
         self.slot.leaks
     }
@@ -804,7 +886,6 @@ mod tests {
     use super::*;
     use crate::ipc::SpscQueue;
     use crate::shared::{lock, EngineShared};
-    use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
     use neural_amp_modeler_rs::prelude::*;
 
     fn synthetic_model(path: &str) -> Box<LoadedNam> {
@@ -815,26 +896,7 @@ mod tests {
             load_and_build_model_from_bytes(json, &system, false, LoadOptions::default())
                 .expect("synthetic model");
         let model = pair.model_l.take().expect("model");
-        Box::new(LoadedNam {
-            model,
-            sample_rate: 48_000,
-            resampler: None,
-            os_x2: Box::new(OversampleEngine::new(OversampleFactor::X2, 1024).expect("x2")),
-            os_x4: Box::new(OversampleEngine::new(OversampleFactor::X4, 1024).expect("x4")),
-            os_factor: 0,
-            resample_carry: Vec::new(),
-            resample_carry_len: 0,
-            path: ModelPath::from_path(Path::new(path)).expect("path"),
-            quality: 1.0,
-            input_mult_adj: 1.0,
-            output_mult_adj: 1.0,
-            architecture: "Linear".to_string(),
-            topology: "test".to_string(),
-            dispatch_profile: "specialized",
-            supports_quality: false,
-            cost_ns_per_sample: 0.0,
-            details: String::new(),
-        })
+        Box::new(LoadedNam::for_test(model, 48_000, None, Path::new(path)))
     }
 
     #[test]
@@ -923,6 +985,72 @@ mod tests {
         assert!(retired_rx.is_empty());
         drop(manager);
         drop(retired_rx.pop().expect("current model retired"));
+    }
+
+    #[test]
+    fn installing_a_model_with_metadata_does_not_allocate_on_audio() {
+        use crate::nam::model::{FixedText, ModelFacts};
+
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (mut outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+        let mut model = synthetic_model("/tmp/metadata.nam");
+        let mut facts = ModelFacts::empty();
+        facts.has_metadata = true;
+        facts.name = FixedText::from_text("Test Model");
+        facts.author = FixedText::from_text("Steve");
+        facts.gear = FixedText::from_text("Darkglass Electronics / Microtubes 900 v2");
+        facts.kind = FixedText::from_text("amp, clean");
+        facts.date = FixedText::from_text("2024-10-09");
+        facts.input_dbu = Some(18.3);
+        facts.output_dbu = Some(12.3);
+        facts.loudness = Some(-20.0);
+        facts.training_esr = Some(0.1334);
+        facts.file_name = FixedText::from_text("metadata.nam");
+        facts.format = FixedText::from_text(".nam");
+        facts.quality_steps = 2;
+        facts.memory_bytes = 123_456;
+        model.facts = facts;
+        assert!(outcomes_tx.push(LoadOutcome::Loaded(model)).is_ok());
+
+        crate::alloc_audit::enter_audio();
+        let before_allocations = crate::alloc_audit::allocations();
+        let before_deallocations = crate::alloc_audit::deallocations();
+        manager.poll(&engine, 128);
+        let after_allocations = crate::alloc_audit::allocations();
+        let after_deallocations = crate::alloc_audit::deallocations();
+        crate::alloc_audit::leave_audio();
+
+        assert_eq!(
+            after_allocations,
+            before_allocations,
+            "install allocated {} time(s)",
+            after_allocations - before_allocations
+        );
+        assert_eq!(
+            after_deallocations,
+            before_deallocations,
+            "install deallocated {} time(s)",
+            after_deallocations - before_deallocations
+        );
+        assert_eq!(engine.telemetry.model_name.read(), "Test Model");
+        assert_eq!(engine.telemetry.model_author.read(), "Steve");
+        assert_eq!(
+            engine.telemetry.model_quality_steps.load(Ordering::Relaxed),
+            2
+        );
     }
 
     #[test]
@@ -1282,5 +1410,115 @@ mod tests {
         slot.advance_fade(MODEL_FADE_FRAMES / 2);
         assert!(slot.fade_state().is_none());
         drop(retired_rx.pop().expect("old retired"));
+    }
+
+    fn facts_named(name: &str) -> crate::nam::model::ModelFacts {
+        use crate::nam::model::{FixedText, ModelFacts};
+
+        let mut facts = ModelFacts::empty();
+        facts.has_metadata = true;
+        facts.name = FixedText::from_text(name);
+        facts.author = FixedText::from_text("Author");
+        facts.gear = FixedText::from_text("Gear");
+        facts.kind = FixedText::from_text("amp");
+        facts.date = FixedText::from_text("2026-12-03");
+        facts.input_dbu = Some(12.0);
+        facts.output_dbu = Some(8.0);
+        facts.loudness = Some(-18.5);
+        facts.training_esr = Some(0.125);
+        facts.file_name = FixedText::from_text("stale.nam");
+        facts.format = FixedText::from_text(".nam");
+        facts.quality_steps = 2;
+        facts.quality_count = 3;
+        facts.memory_bytes = 1_048_576;
+        facts.input_mult_adj = 1.5;
+        facts.output_mult_adj = 0.5;
+        facts
+    }
+
+    fn assert_facts_are_empty(engine: &EngineShared) {
+        let telemetry = &engine.telemetry;
+        assert!(!telemetry.model_has_metadata.load(Ordering::Relaxed));
+        assert_eq!(telemetry.model_name.read(), "");
+        assert_eq!(telemetry.model_author.read(), "");
+        assert_eq!(telemetry.model_gear.read(), "");
+        assert_eq!(telemetry.model_kind.read(), "");
+        assert_eq!(telemetry.model_date.read(), "");
+        assert!(f32::from_bits(telemetry.model_input_dbu.load(Ordering::Relaxed)).is_nan());
+        assert!(f32::from_bits(telemetry.model_output_dbu.load(Ordering::Relaxed)).is_nan());
+        assert!(f32::from_bits(telemetry.model_loudness.load(Ordering::Relaxed)).is_nan());
+        assert!(f32::from_bits(telemetry.model_training_esr.load(Ordering::Relaxed)).is_nan());
+        assert_eq!(telemetry.model_file_name.read(), "");
+        assert_eq!(telemetry.model_format.read(), "");
+        assert_eq!(telemetry.model_quality_steps.load(Ordering::Relaxed), 0);
+        assert_eq!(telemetry.model_quality_count.load(Ordering::Relaxed), 0);
+        assert_eq!(telemetry.model_memory_bytes.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            f32::from_bits(telemetry.model_input_mult_adj.load(Ordering::Relaxed)),
+            1.0
+        );
+        assert_eq!(
+            f32::from_bits(telemetry.model_output_mult_adj.load(Ordering::Relaxed)),
+            1.0
+        );
+    }
+
+    #[test]
+    fn failed_load_without_a_current_model_clears_the_published_facts() {
+        use crate::nam::model::FixedText;
+
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (mut outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+
+        publish_facts(&engine.telemetry, &facts_named("Published"));
+        assert_eq!(engine.telemetry.model_name.read(), "Published");
+
+        assert!(outcomes_tx
+            .push(LoadOutcome::Failed {
+                kind: LoadKind::User,
+                message: FixedText::from_text("bad model"),
+            })
+            .is_ok());
+        manager.poll(&engine, 128);
+
+        assert_eq!(engine.telemetry.model_state(), ModelState::Failed);
+        assert_facts_are_empty(&engine);
+    }
+
+    #[test]
+    fn starting_without_a_model_clears_stale_published_facts() {
+        let engine = EngineShared::new();
+        publish_facts(&engine.telemetry, &facts_named("Stale"));
+        assert_eq!(engine.telemetry.model_name.read(), "Stale");
+
+        let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (_outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let rt_status = RtStatusFlags::new();
+        let _manager = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+
+        assert_eq!(engine.telemetry.model_state(), ModelState::None);
+        assert_facts_are_empty(&engine);
     }
 }

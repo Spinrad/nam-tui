@@ -1,6 +1,6 @@
 //! User-facing error type.
 //!
-//! Error strings are French because they are part of the terminal UI/CLI.
+//! Error strings are user-facing English text.
 //! Source code and comments remain English.
 
 use std::fmt;
@@ -48,6 +48,7 @@ impl AppError {
         Self::Usage(message.into())
     }
 
+    #[cfg(test)]
     pub fn diagnostic(message: impl Into<String>) -> Self {
         Self::Diagnostic(message.into())
     }

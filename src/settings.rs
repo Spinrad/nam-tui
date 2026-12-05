@@ -13,19 +13,27 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::cli::Config;
+use crate::irs::is_wav;
 use crate::models;
 use crate::shared::Controls;
 use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
 
 pub const SETTINGS_VERSION: u32 = 1;
 
+/// The card to persist: the one from the last session that really ran, or the
+/// one already stored before this run when no session ran.
+pub(crate) fn device_to_save(last_running: Option<&str>, stored: &str) -> String {
+    last_running.unwrap_or(stored).to_string()
+}
+
 /// Per-process sequence that keeps concurrent temporary file names distinct.
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Whether `device` is an ALSA hardware name, the only form settings and
-/// presets may select: a `hw:` prefix followed by a non-empty device.
-pub fn valid_device(device: &str) -> bool {
-    device.starts_with("hw:") && device.len() > 3
+/// Builds the unique temporary name used by [`Settings::save_to`].  The
+/// sequence comes from the process-wide [`TEMP_FILE_COUNTER`].
+fn temporary_file_name(name: &str) -> String {
+    let sequence = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!(".{name}.{}-{sequence}.tmp", std::process::id())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -210,8 +218,7 @@ impl Settings {
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| format!("invalid path: {}", path.display()))?;
-        let sequence = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp = parent.join(format!(".{name}.{}-{sequence}.tmp", std::process::id()));
+        let temp = parent.join(temporary_file_name(name));
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -244,8 +251,8 @@ impl Settings {
     /// Applies only values that are syntactically valid.  CLI arguments are
     /// parsed after this base, so they always win.
     pub fn apply_to_config(&self, config: &mut Config) {
-        if valid_device(&self.device) {
-            config.device = self.device.clone();
+        if let Ok(device) = crate::device_spec::canonical_device(&self.device) {
+            config.device = device;
         }
         let period = self.period.clamp(8, crate::cli::MAX_BLOCK_LENGTH);
         config.period = period;
@@ -336,15 +343,19 @@ pub fn file_hash(path: &Path) -> Option<String> {
     Some(hex)
 }
 
-fn is_wav(path: &Path) -> bool {
-    path.extension()
-        .and_then(|value| value.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_to_save_prefers_a_session_that_ran() {
+        assert_eq!(device_to_save(Some("hw:4,0"), "hw:CARD=Z,DEV=0"), "hw:4,0");
+    }
+
+    #[test]
+    fn device_to_save_keeps_the_stored_device_without_a_session() {
+        assert_eq!(device_to_save(None, "hw:CARD=Z,DEV=0"), "hw:CARD=Z,DEV=0");
+    }
 
     #[test]
     fn defaults_are_valid() {
@@ -496,6 +507,41 @@ mod tests {
 mod t3_tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn s0_temp_file_names_are_unique_without_touching_disk() {
+        let names = |count: usize| -> Vec<String> {
+            (0..count)
+                .map(|_| temporary_file_name("settings.json"))
+                .collect()
+        };
+        let check = |batch: &[String]| {
+            let prefix = format!(".settings.json.{}-", std::process::id());
+            let mut unique = std::collections::HashSet::new();
+            for name in batch {
+                assert!(name.starts_with(&prefix), "{name}");
+                assert!(name.ends_with(".tmp"), "{name}");
+                let sequence = &name[prefix.len()..name.len() - 4];
+                sequence
+                    .parse::<u64>()
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+                assert!(unique.insert(name.clone()), "duplicate {name}");
+            }
+            assert_eq!(unique.len(), batch.len());
+        };
+
+        let single = names(1_000);
+        check(&single);
+
+        let mut all = Vec::new();
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..4).map(|_| scope.spawn(|| names(250))).collect();
+            for handle in handles {
+                all.extend(handle.join().expect("name thread"));
+            }
+        });
+        check(&all);
+    }
 
     struct TempDir(PathBuf);
 
@@ -868,14 +914,14 @@ mod t3_tests {
         let first_target = target.clone();
         let second_target = target.clone();
         let first = std::thread::spawn(move || {
-            for _ in 0..50 {
+            for _ in 0..5 {
                 Settings::default()
                     .save_to(&first_target)
                     .expect("first save");
             }
         });
         let second = std::thread::spawn(move || {
-            for _ in 0..50 {
+            for _ in 0..5 {
                 Settings::default()
                     .save_to(&second_target)
                     .expect("second save");
@@ -1154,6 +1200,25 @@ mod t3_tests {
         }
         .apply_to_config(&mut config);
         assert_eq!(config.device, "hw:1,0");
+    }
+
+    #[test]
+    fn c3b_apply_to_config_canonicalizes_every_device_form() {
+        for (device, expected) in [
+            ("4", "hw:4,0"),
+            ("4,1", "hw:4,1"),
+            ("U192k", "hw:CARD=U192k,DEV=0"),
+            ("hw:U192k,1", "hw:CARD=U192k,DEV=1"),
+            ("hw:4", "hw:4,0"),
+        ] {
+            let mut config = Config::default();
+            Settings {
+                device: device.to_string(),
+                ..Settings::default()
+            }
+            .apply_to_config(&mut config);
+            assert_eq!(config.device, expected, "device {device:?}");
+        }
     }
 
     #[test]

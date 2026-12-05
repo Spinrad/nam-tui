@@ -17,11 +17,12 @@ use neural_amp_modeler_rs::dsp::utils::DelayLine;
 use neural_amp_modeler_rs::models::NamModel;
 
 use crate::alloc_audit;
+use crate::alsa::devices;
 use crate::alsa::pcm::StreamConfig;
 use crate::audio::buffers::Buffers;
 use crate::audio::cab::{CabCommand, CabSlot};
 use crate::audio::convert;
-use crate::audio::dsp::{block_peak, BypassCrossfade, SmoothedValue};
+use crate::audio::dsp::{block_peak, db_to_linear, BypassCrossfade, SmoothedValue};
 use crate::audio::duplex::{handle_stream_error, Duplex};
 use crate::audio::gate::{Gate, GateSettings};
 use crate::audio::{LoopError, MAX_MODEL_BLOCK};
@@ -130,10 +131,14 @@ pub fn run_engine(
                 if should_rollback(failure.setup, fallback.is_some(), fallback_attempted) =>
             {
                 fallback_attempted = true;
+                log_duplex_devices(&engine);
                 let restore = fallback.take().expect("fallback was checked");
                 config = restore_after_refusal(&engine, restore, &failure.error);
             }
             Err(failure) => {
+                if failure.setup {
+                    log_duplex_devices(&engine);
+                }
                 engine.telemetry.set_engine_state(EngineState::Error);
                 engine.set_fatal(failure.error.to_string());
                 break;
@@ -153,6 +158,7 @@ pub fn run_engine(
         .write("audio engine stopped".as_bytes());
 }
 
+#[expect(clippy::too_many_lines, reason = "long function, split planned")]
 fn run_inner(
     engine: Arc<EngineShared>,
     config: &EngineConfig,
@@ -188,6 +194,9 @@ fn run_inner(
         config.input_channel,
     )
     .map_err(SessionFailure::setup)?;
+    // Declared after the duplex streams so it is destroyed before them: ALSA
+    // is closed under SCHED_OTHER, including on an early return.
+    let _normal_scheduling = rt::NormalSchedulingGuard::new();
     *lock(&engine.active_device) = config.device.clone();
     let capture_config = duplex.capture_config();
     let playback_config = duplex.playback_config();
@@ -237,23 +246,59 @@ fn run_inner(
     let mut buffers = Buffers::new();
     let mut dry_delay = DelayLine::with_capacity(4096, 0);
 
-    duplex
-        .arm(buffers.silence.as_slice())
-        .map_err(SessionFailure::setup)?;
+    let mut report = rt::prepare(config.no_rt, config.rt_hardening, config.rt_cpu, rt_status);
+    let _pm_qos = report.pm_qos.take();
+    publish_rt_text(&engine, &report);
+    *lock(&engine.housekeeping_cpus) = report.housekeeping_cpus.clone();
+    engine
+        .telemetry
+        .mlock
+        .store(report.mlock, Ordering::Relaxed);
+    engine
+        .telemetry
+        .rt_isolated
+        .store(report.is_isolated, Ordering::Relaxed);
+    engine
+        .telemetry
+        .rt_hardening
+        .store(report.hardening, Ordering::Relaxed);
+    engine
+        .telemetry
+        .rt_hardening_succeeded
+        .store(report.hardening_succeeded, Ordering::Relaxed);
+    engine
+        .telemetry
+        .rt_hardening_failed
+        .store(report.hardening_failed, Ordering::Relaxed);
+    engine
+        .telemetry
+        .rt_nohz_full
+        .store(report.nohz_full, Ordering::Relaxed);
+    engine.telemetry.rt_core_reason.store(
+        report.core_reason.map_or(0, |reason| reason.as_u8()),
+        Ordering::Relaxed,
+    );
+    for message in &report.messages {
+        engine.log(message.clone());
+    }
+
+    duplex.prepare_and_link().map_err(SessionFailure::setup)?;
     duplex.update_telemetry(&engine);
     if !duplex.is_linked() {
         engine.log("Capture/playback link unavailable: streams start separately.".to_string());
     }
+    duplex
+        .start(buffers.silence.as_slice())
+        .map_err(SessionFailure::setup)?;
 
-    let mut report = rt::configure(
-        config.no_rt,
-        config.rt_priority,
-        config.rt_hardening,
-        config.rt_cpu,
-        rt_status,
-    );
-    let _normal_scheduling = rt::NormalSchedulingGuard::new();
-    let _pm_qos = report.pm_qos.take();
+    let promotion = rt::promote(&mut report, config.no_rt, config.rt_priority, rt_status);
+    if let Err(error) = promotion {
+        // The promotion was refused, so the thread is still in SCHED_OTHER and
+        // may log here.
+        engine.log(format!(
+            "SCHED_FIFO unavailable (error {error}); using normal scheduling."
+        ));
+    }
     engine
         .telemetry
         .rt_policy
@@ -282,36 +327,11 @@ fn run_inner(
         rt_status.rt_affinity_err.load(Ordering::Relaxed),
         Ordering::Relaxed,
     );
-    engine
-        .telemetry
-        .rt_isolated
-        .store(report.is_isolated, Ordering::Relaxed);
-    engine
-        .telemetry
-        .rt_hardening
-        .store(report.hardening, Ordering::Relaxed);
-    engine
-        .telemetry
-        .rt_nohz_full
-        .store(report.nohz_full, Ordering::Relaxed);
-    engine.telemetry.rt_core_reason.store(
-        report.core_reason.map_or(0, |reason| reason.as_u8()),
-        Ordering::Relaxed,
-    );
-    publish_rt_text(&engine, &report);
-    *lock(&engine.housekeeping_cpus) = report.housekeeping_cpus.clone();
-    engine
-        .telemetry
-        .mlock
-        .store(report.mlock, Ordering::Relaxed);
-    for message in &report.messages {
-        engine.log(message.clone());
-    }
     if !config.no_rt && !report.rt_enabled {
         engine
             .telemetry
             .notice
-            .write("SCHED_FIFO unavailable: higher risk of xruns".as_bytes());
+            .write(rt::SCHED_FIFO_NOTICE.as_bytes());
     }
 
     let loop_result = run_loop(
@@ -329,6 +349,14 @@ fn run_inner(
     // Leave SCHED_FIFO before the error is converted, logged, or ALSA is closed.
     crate::rt::set_normal_scheduling();
     loop_result.map_err(|error| SessionFailure::runtime(AppError::from(error)))
+}
+
+/// Logs the PCMs that look usable, for a session that could not open its
+/// device.  The caller runs after the failed session returned, with no stream
+/// running and the thread back in SCHED_OTHER, so this may read the card list
+/// and allocate the message.
+fn log_duplex_devices(engine: &EngineShared) {
+    engine.log(devices::duplex_device_message(&devices::enumerate_cards()));
 }
 
 fn restore_after_refusal(
@@ -352,10 +380,12 @@ fn should_rollback(setup: bool, has_fallback: bool, attempted: bool) -> bool {
     setup && has_fallback && !attempted
 }
 
+#[expect(clippy::too_many_lines, reason = "long function, split planned")]
 #[expect(
     clippy::too_many_arguments,
     reason = "session loop borrows duplex, buffers, models and cab separately; grouping them needs the engine.rs refactor tracked in the roadmap"
 )]
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 fn run_loop(
     engine: &Arc<EngineShared>,
     config: &EngineConfig,
@@ -634,11 +664,13 @@ struct BlockProcessor {
     input_smoother: SmoothedValue,
     output_smoother: SmoothedValue,
     bypass: BypassCrossfade,
+    dry_delay_initialized: bool,
     rate: u32,
 }
 
 #[cfg(target_arch = "x86_64")]
 #[allow(deprecated)]
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 fn ensure_ftz_daz(engine: &EngineShared) {
     // SAFETY: MXCSR is per-thread; only DAZ/FTZ control bits are touched and the value is written back.
     unsafe {
@@ -655,9 +687,11 @@ fn ensure_ftz_daz(engine: &EngineShared) {
 }
 
 #[cfg(not(target_arch = "x86_64"))]
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 fn ensure_ftz_daz(_engine: &EngineShared) {}
 
 impl BlockProcessor {
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn new(engine: &EngineShared, rate: u32) -> Self {
         Self {
             gate: Gate::new(),
@@ -668,6 +702,7 @@ impl BlockProcessor {
             input_smoother: SmoothedValue::new(engine.controls.input_db(), 0.010, rate),
             output_smoother: SmoothedValue::new(engine.controls.output_db(), 0.010, rate),
             bypass: BypassCrossfade::new(engine.controls.bypass(), rate, 0.010),
+            dry_delay_initialized: false,
             rate,
         }
     }
@@ -677,6 +712,7 @@ impl BlockProcessor {
     /// A request that arrives while a transition is running waits for the end
     /// of the fade-in; the factor applied at the switch is the value requested
     /// at that instant.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn advance_oversample(
         &mut self,
         requested: u8,
@@ -715,7 +751,14 @@ impl BlockProcessor {
         }
     }
 
-    /// Applies the switch envelope to the final output, after the bypass mix.
+    /// Applies the switch envelope to the processed signal before the cabinet.
+    ///
+    /// The cabinet must receive an already faded signal: the new oversampling
+    /// filters start from silence, and the cabinet's impulse response would
+    /// otherwise carry that start-up past the end of the fade.  The envelope
+    /// belongs to the processed chain only, so a bypassed dry signal stays
+    /// audible.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn apply_oversample_gain(&self, samples: &mut [f32]) {
         match self.oversample_phase {
             OversamplePhase::Idle => {}
@@ -740,13 +783,16 @@ impl BlockProcessor {
     /// Processes one block whose mono input is already in `buffers.input`.
     ///
     /// Applies the gate, input gain and model inference (including the
-    /// crossfade), the cabinet IR, bypass mixing, metering and playback
-    /// conversion.  `input_start` carries the start of the input stage timer so
-    /// the measured stage bounds are unchanged by the extraction.
+    /// crossfade), the oversampling switch envelope, the cabinet IR, bypass
+    /// mixing, metering and playback conversion.  `input_start` carries the
+    /// start of the input stage timer so the measured stage bounds are
+    /// unchanged by the extraction.
+    #[expect(clippy::too_many_lines, reason = "long function, split planned")]
     #[expect(
         clippy::too_many_arguments,
         reason = "hot path: the buffers are borrowed separately; grouping them needs a refactor of engine.rs, tracked in the roadmap"
     )]
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn process(
         &mut self,
         engine: &EngineShared,
@@ -854,7 +900,16 @@ impl BlockProcessor {
         } else {
             0
         }) + cab_latency as usize;
-        dry_delay.set_delay(dry_delay_frames);
+        // Retarget the dry delay only when the dry signal had no weight in the
+        // previous mix: moving the read point in one sample would otherwise
+        // skip or replay up to a cabinet partition of audio.  A new session
+        // starts with a zero-primed line, so its first block takes the target
+        // directly; there is no audible history to jump.
+        let dry_weight_is_zero = self.bypass.dry_weight_is_zero();
+        if !self.dry_delay_initialized || dry_weight_is_zero {
+            dry_delay.set_delay(dry_delay_frames);
+            self.dry_delay_initialized = true;
+        }
         dry_delay.process_block(
             &buffers.input[..block as usize],
             &mut buffers.bypass_dry[..block as usize],
@@ -954,6 +1009,12 @@ impl BlockProcessor {
             );
         }
 
+        // The envelope must reach the cabinet input: the new oversampling
+        // filters start from silence, and the cabinet's impulse response would
+        // otherwise carry that start-up past the end of the fade.  It applies
+        // to the processed chain only, so a bypassed dry signal stays audible.
+        self.apply_oversample_gain(processed);
+
         let cab_start = stage_metrics.then(Instant::now);
         cab.process(processed, cab_enabled, Some(rt_status));
         if let Some(start) = cab_start {
@@ -967,7 +1028,6 @@ impl BlockProcessor {
         check_rt_status(engine, rt_status);
         self.bypass
             .mix(engine.controls.bypass(), dry, processed, block);
-        self.apply_oversample_gain(processed);
         if self.oversample_phase != OversamplePhase::Idle {
             self.oversample_position += block as usize;
         }
@@ -1001,6 +1061,7 @@ impl BlockProcessor {
     clippy::too_many_arguments,
     reason = "resampler and oversampling scratch buffers are borrowed separately to avoid aliasing; grouping them needs an engine refactor"
 )]
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 fn render_model(
     model: &mut LoadedNam,
     input: &[f32],
@@ -1079,6 +1140,7 @@ fn render_model(
     }
 }
 
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 fn check_rt_status(engine: &EngineShared, rt_status: &RtStatusFlags) {
     let flags = [
         RT_STATUS_HOST_CONTRACT_VIOLATION,
@@ -1100,6 +1162,7 @@ fn check_rt_status(engine: &EngineShared, rt_status: &RtStatusFlags) {
     }
 }
 
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 fn oversample_telemetry(uses_resampler: bool, factor: u8, latency: u32) -> (u8, u32) {
     if uses_resampler {
         (0, 0)
@@ -1108,10 +1171,7 @@ fn oversample_telemetry(uses_resampler: bool, factor: u8, latency: u32) -> (u8, 
     }
 }
 
-fn db_to_linear(db: f32) -> f32 {
-    10.0f32.powf(db / 20.0)
-}
-
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 fn update_delays(
     engine: &EngineShared,
     capture_delay: Option<i32>,
@@ -1158,6 +1218,7 @@ fn update_delays(
 struct AudioGuard;
 
 impl AudioGuard {
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn enter() -> Self {
         alloc_audit::enter_audio();
         Self
@@ -1165,6 +1226,7 @@ impl AudioGuard {
 }
 
 impl Drop for AudioGuard {
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn drop(&mut self) {
         alloc_audit::leave_audio();
     }
@@ -1173,6 +1235,18 @@ impl Drop for AudioGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplex_log_names_the_usable_devices() {
+        let engine = EngineShared::new();
+        log_duplex_devices(&engine);
+        let message = engine.last_log().expect("the log line");
+        assert!(
+            message == "No duplex device found. See --list-devices."
+                || message.starts_with("Duplex devices here: "),
+            "{message}"
+        );
+    }
 
     #[test]
     fn oversample_telemetry_restores_the_normal_path() {
@@ -1224,6 +1298,8 @@ mod tests {
             priority: 75,
             mlock: false,
             hardening: true,
+            hardening_succeeded: 0,
+            hardening_failed: 0,
             housekeeping_cpus: vec![0, 1, 4, 5, 6, 7],
             is_isolated: true,
             nohz_full: false,
@@ -1243,8 +1319,6 @@ mod resampler_tests {
     use super::*;
     use std::path::Path;
 
-    use crate::ipc::ModelPath;
-    use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
     use neural_amp_modeler_rs::dsp::resampler::NamResampler;
     use neural_amp_modeler_rs::models::NamModel;
     use neural_amp_modeler_rs::prelude::*;
@@ -1276,26 +1350,10 @@ mod resampler_tests {
         model.set_max_buffer_size(4096).expect("max block");
         model.reset(44_100, 4096).expect("reset");
         let resampler = NamResampler::new_simple(48_000, 44_100).expect("resampler");
-        let mut loaded = LoadedNam {
-            model,
-            sample_rate: 44_100,
-            resampler: Some(resampler),
-            os_x2: Box::new(OversampleEngine::new(OversampleFactor::X2, 1024).expect("x2")),
-            os_x4: Box::new(OversampleEngine::new(OversampleFactor::X4, 1024).expect("x4")),
-            os_factor: 0,
-            resample_carry: vec![0.0; 4096 + 512],
-            resample_carry_len: 0,
-            path: ModelPath::from_path(Path::new("/tmp/resample.nam")).expect("path"),
-            quality: 1.0,
-            input_mult_adj: 1.0,
-            output_mult_adj: 1.0,
-            architecture: "Linear".to_string(),
-            topology: "test".to_string(),
-            dispatch_profile: "specialized",
-            supports_quality: false,
-            cost_ns_per_sample: 0.0,
-            details: String::new(),
-        };
+        let mut loaded =
+            LoadedNam::for_test(model, 44_100, Some(4096), Path::new("/tmp/resample.nam"))
+                .with_resampler(resampler)
+                .with_resample_carry(4096 + 512);
 
         let input = vec![0.1f32; 1024];
         let mut output = vec![0.0f32; 1024];
@@ -1333,7 +1391,6 @@ mod resampler_tests {
 #[cfg(test)]
 mod overlap_regression_tests {
     use super::*;
-    use crate::ipc::ModelPath;
     use neural_amp_modeler_rs::models::NamModel;
     use neural_amp_modeler_rs::prelude::*;
 
@@ -1348,26 +1405,8 @@ mod overlap_regression_tests {
         let mut model = pair.model_l.take().expect("mono model");
         model.set_max_buffer_size(1024).expect("max block");
         model.reset(48_000, 1024).expect("reset");
-        LoadedNam {
-            model,
-            sample_rate: 48_000,
-            resampler: None,
-            os_x2: Box::new(OversampleEngine::new(OversampleFactor::X2, 1024).expect("x2")),
-            os_x4: Box::new(OversampleEngine::new(OversampleFactor::X4, 1024).expect("x4")),
-            os_factor: 0,
-            resample_carry: Vec::new(),
-            resample_carry_len: 0,
-            path: ModelPath::from_path(std::path::Path::new(path)).expect("path"),
-            quality: 1.0,
-            input_mult_adj: 1.0,
-            output_mult_adj: 1.0,
-            architecture: "Linear".to_string(),
-            topology: "identity".to_string(),
-            dispatch_profile: "specialized",
-            supports_quality: false,
-            cost_ns_per_sample: 0.0,
-            details: String::new(),
-        }
+        LoadedNam::for_test(model, 48_000, Some(1024), std::path::Path::new(path))
+            .with_topology("identity")
     }
 
     fn render(

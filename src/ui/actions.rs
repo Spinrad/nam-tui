@@ -86,6 +86,10 @@ impl App {
             }
             (Page::Model, 0) => self.open_selector(),
             (Page::Model, 1) => self.reload_models(true),
+            (Page::Model, 2) => {
+                self.details_open = true;
+                self.details_scroll = 0;
+            }
             (Page::Presets, 0) if self.presets.is_empty() => self.open_preset_save(),
             (Page::Presets, _) if self.selected_control < self.presets.len() => {
                 self.load_preset(self.selected_control);

@@ -42,6 +42,7 @@ pub fn text(kind: &str, id: &str) -> Option<&'static str> {
 }
 
 /// All ids present for a kind.
+#[cfg(test)]
 pub fn ids(kind: &str) -> Vec<&'static str> {
     rows()
         .iter()

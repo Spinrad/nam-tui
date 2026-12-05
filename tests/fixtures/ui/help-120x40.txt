@@ -1,28 +1,28 @@
-┌───────────────────────────── nam-tui 0.3.0-dev.2 "Finländaren"  •  NAM guitar processor ─────────────────────────────┐|
+┌─────────────────────────────── nam-tui 0.0.0-test "Snapshot"  •  NAM guitar processor ───────────────────────────────┐|
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality 1.00                                                 │|
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked                        │|
-│ DSP 10.0%  p99 0.0%  max 0 µs  •  OS 4x  •  CAB on  •  lat 12.0 ms  •  xr 0/0                                        │|
+│ DSP 10.0%  p99 0.0%  max 0 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0                                     │|
 │ Loader active  •┌ Help ────────────────────────────────────────────────────────────────────────────┐                 │|
-└─────────────────│Tab/Shift-Tab: pages; ↑↓ control; ←→ adjust (Shift = end)                         │─────────────────┘|
+└─────────────────│Tab/Shift-Tab: pages; ↑↓ control; ←→ adjust (Shift: finer)                        │─────────────────┘|
  Amp | DSP | Cabin│b or Space: toggle bypass                                                         │                  |
 ┌─────────────────│Period/Periods/Buffer/Channel: arrows, then press a to apply                      │─────────────────┐|
-│ █████████████Inp│m: select a .nam / .namb model                                                    │                 │|
-│ ████████████Outp│Pages: Amp, DSP, Cabinet, Audio, Model, Presets, System                           │                 │|
+│ Input    -7.5 dB│m: select a .nam / .namb model                                                    │                 │|
+│ Output   -8.6 dB│Pages: Amp, DSP, Cabinet, Audio, Model, Presets, System                           │                 │|
 │ Clip 0/0  •  OS │Presets: Enter loads, s saves the current state                                   │                 │|
-│ Lat 12.0 ms  •  │r or F5: rescan model directories (System page: refresh the report)               │                 │|
-│ ┌ DSP load — 10.│q or Ctrl-C: quit                                                                 │                 │|
+│ Lat 12.0 ms  •  │r/F5: rescan models; on the System page, r refreshes the report                   │                 │|
+│ ┌ DSP load — 10.│q or Ctrl-C: quit; l: read the log                                                │                 │|
 │ │               │                                                                                  │                 │|
 │ │               │Bypass: 10 ms dry/wet crossfade, click-free.                                      │                 │|
 │ │         #     │Quality: off-RT reload; current model keeps playing.                              │                 │|
 │ │         #     │Audio/Cabinet: hw: PCM, RT priority, latency, buffer, .wav IR.                    │                 │|
 │ │        ##     │a: apply audio settings (ALSA restarts; model and IR stay loaded).                │                 │|
 │ │        ##     │Estimated latency excludes ADC/DAC converters.                                    │                 │|
-│ │       ###     │Esc or ?: close this help                                                         │                 │|
+│ │       ###     │Esc, ?, q or Enter: close this help                                               │                 │|
 │ │       ###     │                                                                                  │                 │|
-│ │      ####     │                                                                                  │                 │|
-│ │      ####     │                                                                                  │                 │|
-│ │     #####     │                                                                                  │                 │|
-│ │     #####     │                                                                                  │                 │|
+│ │      ####     │Xruns 0/0        capture / playback xruns                                         │                 │|
+│ │      ####     │Clip 0/0         input / output clips                                             │                 │|
+│ │     #####     │Loads 4/0        model loads started / failed                                     │                 │|
+│ │     #####     │Audio alloc 0/0  audio thread allocations / frees (should be 0)                   │                 │|
 │ │    ######    #│                                                                                  │                 │|
 │ │    ######    #│                                                                                  │                 │|
 │ │   #######   ##│                                                                                  │                 │|
@@ -36,5 +36,5 @@
 ┌ Status ─────────└──────────────────────────────────────────────────────────────────────────────────┘─────────────────┐|
 │ > Ready.                                                                                                             │|
 │ Model: wavenet_small loaded                                                                                          │|
-│ Tab page  ↑↓/←→  a apply  b bypass  m models  ? help  q quit                                                         │|
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  l log  ? help  q quit                                                  │|
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘|

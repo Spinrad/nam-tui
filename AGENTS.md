@@ -4,9 +4,10 @@ Rules for coding agents (and humans) working on nam-tui. Read them before changi
 
 ## Real-time audio path
 
-- The audio thread never allocates, frees, locks, blocks, logs or performs I/O. Use the existing SPSC queues, atomics and preallocated buffers. Models and IRs are built and freed by the loader thread.
+- Once its streams have started, the audio thread never allocates, frees, locks, blocks, logs or performs I/O, recovery included; the only exception is logging a refused `SCHED_FIFO` promotion, which leaves the thread in `SCHED_OTHER`. Set-up work happens before the streams start. Use the existing SPSC queues, atomics and preallocated buffers. Models are built by the loader thread and IRs by the interface thread, never on the audio thread; both are freed by the loader thread.
 - No busy waiting shared between the SCHED_FIFO thread and a SCHED_OTHER thread.
 - The allocation detector tests must stay green.
+- A new function called from the audio loop, from recovery, or between the start of the streams and the loop gets the `#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]` attribute.
 
 ## NeuralAmpModeler-rs
 

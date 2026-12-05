@@ -97,23 +97,28 @@ pub struct Producer<T, const N: usize> {
 }
 
 impl<T, const N: usize> Producer<T, N> {
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub const fn capacity(&self) -> usize {
         N - 1
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn len(&self) -> usize {
         self.inner.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn is_full(&self) -> bool {
         self.len() >= self.capacity()
     }
 
     /// Pushes a value, returning it unchanged when the queue is full.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn push(&mut self, value: T) -> std::result::Result<(), T> {
         let tail = self.inner.tail.0.load(Ordering::Relaxed);
         let head = self.inner.head.0.load(Ordering::Acquire);
@@ -139,23 +144,28 @@ pub struct Consumer<T, const N: usize> {
 }
 
 impl<T, const N: usize> Consumer<T, N> {
+    #[cfg(test)]
     pub const fn capacity(&self) -> usize {
         N - 1
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.inner.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    #[cfg(test)]
     pub fn is_full(&self) -> bool {
         self.len() >= self.capacity()
     }
 
     /// Pops a value, moving it out of the queue.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn pop(&mut self) -> Option<T> {
         let head = self.inner.head.0.load(Ordering::Relaxed);
         let tail = self.inner.tail.0.load(Ordering::Acquire);
@@ -195,6 +205,7 @@ impl ModelPath {
         })
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.len as usize]
     }

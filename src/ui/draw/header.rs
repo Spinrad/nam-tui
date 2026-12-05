@@ -1,19 +1,21 @@
 use std::sync::atomic::Ordering;
 
 use ratatui::layout::{Alignment, Rect};
-use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Padding, Paragraph};
 use ratatui::Frame;
 
 use crate::rt;
-use crate::telemetry::{EngineState, FormatCode};
+use crate::telemetry::FormatCode;
+use crate::text::clean_text;
+use crate::ui::theme;
 use crate::ui::{
-    engine_state_label, level_bar, level_bar_width, level_color, level_db, model_color, model_name,
-    model_state_label, os_label, shorten, App,
+    engine_state_label, level_bar, level_bar_width, level_db, model_name, model_state_label,
+    os_label, shorten, App,
 };
 
 impl App {
+    #[expect(clippy::too_many_lines, reason = "long function, split planned")]
     pub(in crate::ui) fn draw_header(
         &self,
         frame: &mut Frame<'_>,
@@ -67,20 +69,20 @@ impl App {
         let mlock = telemetry.mlock.load(Ordering::Relaxed);
         let loader_alive = telemetry.loader_alive.load(Ordering::Relaxed);
 
-        let label = Style::new().fg(Color::Cyan);
-        let value = Style::new().add_modifier(Modifier::BOLD);
+        let label = theme::LABEL;
+        let value = theme::VALUE;
         let narrow = area.width < 78;
+        let model_name_max = if narrow {
+            24
+        } else if compact {
+            34
+        } else {
+            48
+        };
         let model_name = shorten(
-            &model_name(&model_path),
-            if narrow {
-                24
-            } else if compact {
-                34
-            } else {
-                48
-            },
+            &clean_text(&model_name(&model_path), model_name_max),
+            model_name_max,
         );
-        let model_color = model_color(model_state);
         let arch = if model_arch.is_empty() {
             "—"
         } else {
@@ -131,7 +133,10 @@ impl App {
             Span::styled("Amp  ", label),
             Span::styled(model_name, value),
             Span::raw("  "),
-            Span::styled(model_state_label(model_state), Style::new().fg(model_color)),
+            Span::styled(
+                model_state_label(model_state),
+                theme::model_style(model_state),
+            ),
         ];
         if !compact {
             title_line.push(Span::raw("   "));
@@ -179,9 +184,9 @@ impl App {
 
         if show_levels {
             let clip_style = if input_peak >= 1.0 || output_peak >= 1.0 {
-                Style::new().fg(Color::Yellow)
+                theme::WARNING
             } else {
-                Style::new()
+                theme::TEXT
             };
             if narrow {
                 lines.push(
@@ -198,17 +203,11 @@ impl App {
                 lines.push(
                     Line::from(vec![
                         Span::styled("In  ", label),
-                        Span::styled(
-                            level_bar(input_peak),
-                            Style::new().fg(level_color(input_peak)),
-                        ),
+                        Span::styled(level_bar(input_peak), theme::level_style(input_peak)),
                         Span::raw(format!(" {:>6} dB   Out ", level_db(input_peak))),
-                        Span::styled(
-                            level_bar(output_peak),
-                            Style::new().fg(level_color(output_peak)),
-                        ),
+                        Span::styled(level_bar(output_peak), theme::level_style(output_peak)),
                         Span::raw(format!(
-                            " {:>6} dB   clip in/out {input_clips}/{output_clips}",
+                            " {:>6} dB   Clip {input_clips}/{output_clips}",
                             level_db(output_peak)
                         )),
                     ])
@@ -220,7 +219,7 @@ impl App {
         if compact {
             if narrow {
                 lines.push(Line::from(format!(
-                    "Lat {:.1}ms  DSP {:.0}% p99 {:.0}%  xr {}/{}",
+                    "Lat {:.1} ms  DSP {:.0}% p99 {:.0}%  Xruns {}/{}",
                     estimated_us as f32 / 1000.0,
                     dsp_load,
                     p99_load,
@@ -228,7 +227,7 @@ impl App {
                     playback_xruns
                 )));
                 lines.push(Line::from(format!(
-                    "Load {}  mod {}/{}  RT {}",
+                    "Load {}  Loads {}/{}  RT {}",
                     if loader_alive { "active" } else { "stopped" },
                     model_loads,
                     model_failures,
@@ -236,7 +235,7 @@ impl App {
                 )));
             } else {
                 lines.push(Line::from(format!(
-                    "Lat {:.1} ms  •  DSP {:.1}% p99 {:.1}%  •  xruns {}/{}  •  RT {}",
+                    "Lat {:.1} ms  •  DSP {:.1}% p99 {:.1}%  •  Xruns {}/{}  •  RT {}",
                     estimated_us as f32 / 1000.0,
                     dsp_load,
                     p99_load,
@@ -245,7 +244,7 @@ impl App {
                     rt_text
                 )));
                 lines.push(Line::from(format!(
-                    "Loader {}  •  models {}/{}  •  alloc/dealloc {}/{}  •  engine {}",
+                    "Loader {}  •  Loads {}/{}  •  Audio alloc {}/{}  •  engine {}",
                     if loader_alive { "active" } else { "stopped" },
                     model_loads,
                     model_failures,
@@ -256,7 +255,7 @@ impl App {
             }
         } else {
             lines.push(Line::from(format!(
-                "DSP {:.1}%  p99 {:.1}%  max {:.0} µs  •  OS {}  •  CAB {}  •  lat {:.1} ms  •  xr {}/{}",
+                "DSP {:.1}%  p99 {:.1}%  max {:.0} µs  •  OS {}  •  CAB {}  •  Lat {:.1} ms  •  Xruns {}/{}",
                 dsp_load,
                 p99_load,
                 percentiles.max_us,
@@ -267,7 +266,7 @@ impl App {
                 playback_xruns
             )));
             lines.push(Line::from(format!(
-                "Loader {}  •  models {}/{}  •  alloc {}/{}  •  RT {}  •  mlock {}",
+                "Loader {}  •  Loads {}/{}  •  Audio alloc {}/{}  •  RT {}  •  mlock {}",
                 if loader_alive { "active" } else { "stopped" },
                 model_loads,
                 model_failures,
@@ -278,19 +277,15 @@ impl App {
             )));
         }
 
-        let border = match engine_state {
-            EngineState::Error => Color::Red,
-            EngineState::Starting | EngineState::Recovering => Color::Yellow,
-            _ => Color::Cyan,
-        };
+        let border = theme::engine_border_style(engine_state);
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::new().fg(border))
+            .border_style(border)
             .padding(Padding::horizontal(1))
             .title_alignment(Alignment::Center)
             .title(format!(
-                " nam-tui {}  •  NAM guitar processor ",
-                crate::version::display()
+                " nam-tui {} \"{}\"  •  NAM guitar processor ",
+                self.version, self.codename
             ));
         frame.render_widget(Paragraph::new(Text::from(lines)).block(block), area);
     }

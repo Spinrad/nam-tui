@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deterministic, ALSA-free benchmark campaign on x86_64.
+# Offline benchmark campaign: no sound card needed.
 #
 # Usage:
 #   scripts/bench.sh /path/to/model.nam [more.nam ...]
@@ -7,6 +7,34 @@
 #
 # Outputs timestamped JSON and, when available, perf stat counters.
 set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+usage: scripts/bench.sh [--help] [model.nam ...]
+
+Builds a release binary, then runs the offline benchmark on each model, or on a
+synthetic model when none is given. Results go to target/bench-<time>/, or to
+$BENCH_OUTDIR. Set BENCH_CPU=N to pin the benchmark to CPU N. perf stat
+counters are added when perf is allowed.
+USAGE
+}
+
+models=()
+for argument in "$@"; do
+    case "$argument" in
+        --help|-h)
+            usage
+            exit 0
+            ;;
+        -*)
+            printf "bench: unknown option '%s'; see --help.\n" "$argument" >&2
+            exit 1
+            ;;
+        *)
+            models+=("$argument")
+            ;;
+    esac
+done
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -21,12 +49,6 @@ mkdir -p "$outdir"
 cpu_args=()
 if [ -n "${BENCH_CPU:-}" ]; then
     cpu_args=(--bench-cpu "$BENCH_CPU")
-fi
-
-if [ "$#" -eq 0 ]; then
-    models=()
-else
-    models=("$@")
 fi
 
 run_one() {

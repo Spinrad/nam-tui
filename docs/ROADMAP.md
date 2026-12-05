@@ -31,6 +31,14 @@ Slowly, and with receipts.
 - **A claim needs a test.** A bug fix comes with a test that fails when the
   bug is put back. Expected values are worked out by hand, never copied from
   what the code happens to print.
+- **Let the compiler check what it can.** Functions on the audio thread may not
+  call anything on a list of calls that allocate, format, lock or block: clippy
+  refuses the build if they do, and a run-time counter catches the allocations
+  a list cannot name. The library exports only what the binary and its
+  integration tests use, so dead code shows up as a warning.
+- **Tools, not oracles.** Most of the code is written by AI agents. A suggestion
+  is never accepted because an agent made it, and a good idea is never rejected
+  because an agent made it: either way, it is checked in the code and measured.
 - **Small steps.** Short batches, one commit each, one report each, and a stop
   whenever a rule cannot be followed.
 - **NeuralAmpModeler-rs is used as published.** Never patched, never forked.

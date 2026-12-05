@@ -1,0 +1,24 @@
+┌─────────── nam-tui 0.0.0-test "Snapshot"  •  NAM guitar processor ───────────┐|
+│ Amp  wavenet_small  [active]                                                 │|
+│ NA┌ Log ─────────────────────────────────────────────────────────────────┐   │|
+│ AL│wavenet_small loaded                                                  │   │|
+│ In│Preset loaded: test (press a to apply the audio settings)             │   │|
+│ La│Audio restart: negotiating the new configuration…                     │   │|
+│ Lo│Applied: THP/PM QoS/affinity  •  CPU 1023 / TID 4194304  •  err sched │   │|
+└───│-1 aff -1                                                             │───┘|
+ Amp│RT selection: isolated no  •  housekeeping -  •  reason least loaded  │    |
+┌───│Memory not locked: the memlock limit is 65536 KiB; set it to unlimited│───┐|
+│ > │to lock memory.                                                       │   │|
+│   │Configuration refused: restored the previous audio configuration.     │   │|
+│   │Bypass: on                                                            │   │|
+│   │Bypass: off                                                           │   │|
+│   │No cabinet loaded: choose an IR.                                      │   │|
+│   │Command queue full: try again.                                        │   │|
+│   │Audio engine stopped: restart nam-tui.                                │   │|
+│   │wavenet_small loaded                                                  │   │|
+└───│Audio alloc 0/0                                                       │───┘|
+┌ St│                                                                      │───┐|
+│ > │↑↓ scroll  •  Esc close                                               │   │|
+│ Mo└──────────────────────────────────────────────────────────────────────┘   │|
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  l log  ? help  q quit          │|
+└──────────────────────────────────────────────────────────────────────────────┘|

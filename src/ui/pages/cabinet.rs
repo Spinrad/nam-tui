@@ -1,11 +1,11 @@
 //! Cabinet page: IR, activation and normalization.
 
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::ListItem;
 
-use crate::ui::{control_item, shorten, App};
+use crate::text::clean_text;
+use crate::ui::{control_item, shorten, theme, App};
 
 pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
     let controls = &app.engine.controls;
@@ -15,35 +15,28 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
             app.cab_path
                 .as_ref()
                 .and_then(|path| path.file_name())
-                .map(|name| name.to_string_lossy().into_owned())
+                .map(|name| clean_text(&name.to_string_lossy(), usize::MAX))
                 .unwrap_or_else(|| "none".to_string()),
-            Style::new().add_modifier(Modifier::BOLD),
+            theme::VALUE,
             None,
         ),
         control_item(
             "Cabinet",
             if controls.cab_enabled() { "ON" } else { "OFF" }.to_string(),
-            Style::new()
-                .fg(if controls.cab_enabled() {
-                    Color::Green
-                } else {
-                    Color::DarkGray
-                })
-                .add_modifier(Modifier::BOLD),
+            if controls.cab_enabled() {
+                theme::ON
+            } else {
+                theme::OFF
+            },
             None,
         ),
         control_item(
             "Normalize",
             if app.cab_normalize { "ON" } else { "OFF" }.to_string(),
-            Style::new().add_modifier(Modifier::BOLD),
+            theme::VALUE,
             None,
         ),
-        control_item(
-            "Remove",
-            "(press Enter)".to_string(),
-            Style::new().fg(Color::DarkGray),
-            None,
-        ),
+        control_item("Remove", "(press Enter)".to_string(), theme::MUTED, None),
     ]
 }
 
@@ -53,10 +46,10 @@ pub(crate) fn info(app: &App, area: Rect) -> Vec<Line<'static>> {
             "IR: {}",
             app.cab_path
                 .as_ref()
-                .map(|path| shorten(
-                    &path.display().to_string(),
-                    area.width.saturating_sub(8) as usize
-                ))
+                .map(|path| {
+                    let max = area.width.saturating_sub(8) as usize;
+                    shorten(&clean_text(&path.display().to_string(), max), max)
+                })
                 .unwrap_or_else(|| "none".to_string())
         )),
         Line::from(format!(

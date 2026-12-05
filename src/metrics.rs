@@ -44,6 +44,9 @@ struct AudioSnapshot {
     process_total_ns: u64,
     process_last_ns: u64,
     process_max_ns: u64,
+    p50_us: f32,
+    p95_us: f32,
+    p999_us: f32,
     capture_xruns: u64,
     playback_xruns: u64,
     playback_timeouts: u64,
@@ -154,6 +157,7 @@ impl Snapshot {
         } else {
             config.rt_priority
         };
+        let percentiles = t.percentiles();
         Self {
             schema_version: 1,
             generated_unix_seconds: SystemTime::now()
@@ -178,6 +182,9 @@ impl Snapshot {
                 process_total_ns: t.process_total_ns.load(Ordering::Relaxed),
                 process_last_ns: t.last_process_ns.load(Ordering::Relaxed),
                 process_max_ns: t.process_max_ns.load(Ordering::Relaxed),
+                p50_us: percentiles.p50_us,
+                p95_us: percentiles.p95_us,
+                p999_us: percentiles.p999_us,
                 capture_xruns: t.capture_xruns.load(Ordering::Relaxed),
                 playback_xruns: t.playback_xruns.load(Ordering::Relaxed),
                 playback_timeouts: t.playback_timeouts.load(Ordering::Relaxed),
@@ -327,6 +334,58 @@ mod tests {
         assert_eq!(json["schema_version"], 1);
         assert_eq!(json["audio"]["blocks"], 1);
         assert!(json["kernel"]["osrelease"].is_string());
+    }
+
+    #[test]
+    fn block_time_percentiles_are_published_in_the_snapshot() {
+        let engine = EngineShared::new();
+        for ns in [500_u64, 1_000, 2_000, 4_000, 8_000] {
+            engine.telemetry.record_cycle(ns);
+        }
+        let config = Config::default();
+        let json = serde_json::to_value(Snapshot::capture(&engine, &config)).expect("json");
+        let percentiles = engine.telemetry.percentiles();
+        assert_eq!(
+            json["audio"]["p50_us"].as_f64(),
+            Some(f64::from(percentiles.p50_us))
+        );
+        assert_eq!(
+            json["audio"]["p95_us"].as_f64(),
+            Some(f64::from(percentiles.p95_us))
+        );
+        assert_eq!(
+            json["audio"]["p999_us"].as_f64(),
+            Some(f64::from(percentiles.p999_us))
+        );
+    }
+
+    #[test]
+    fn snapshot_uses_session_values_only_while_a_session_is_active() {
+        let config = Config {
+            input_channel: 1,
+            rt_hardening: false,
+            rt_priority: 40,
+            ..Config::default()
+        };
+        let engine = EngineShared::new();
+        engine.telemetry.input_channel.store(3, Ordering::Relaxed);
+        engine.telemetry.rt_hardening.store(true, Ordering::Relaxed);
+        engine.telemetry.rt_priority.store(70, Ordering::Relaxed);
+
+        engine
+            .telemetry
+            .sample_rate
+            .store(48_000, Ordering::Relaxed);
+        let active = serde_json::to_value(Snapshot::capture(&engine, &config)).expect("json");
+        assert_eq!(active["config"]["input_channel"], 3);
+        assert_eq!(active["config"]["rt_hardening"], true);
+        assert_eq!(active["config"]["rt_priority"], 70);
+
+        engine.telemetry.sample_rate.store(0, Ordering::Relaxed);
+        let idle = serde_json::to_value(Snapshot::capture(&engine, &config)).expect("json");
+        assert_eq!(idle["config"]["input_channel"], 1);
+        assert_eq!(idle["config"]["rt_hardening"], false);
+        assert_eq!(idle["config"]["rt_priority"], 40);
     }
 
     #[test]

@@ -106,6 +106,7 @@ pub struct SharedText {
 struct WriterGuard<'a>(&'a AtomicBool);
 
 impl<'a> WriterGuard<'a> {
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn try_acquire(lock: &'a AtomicBool) -> Option<Self> {
         lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .ok()
@@ -114,6 +115,7 @@ impl<'a> WriterGuard<'a> {
 }
 
 impl Drop for WriterGuard<'_> {
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
@@ -129,6 +131,7 @@ impl SharedText {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn write(&self, value: &[u8]) {
         let Some(_guard) = WriterGuard::try_acquire(&self.writer) else {
             return;
@@ -143,8 +146,41 @@ impl SharedText {
         self.seq.fetch_add(1, Ordering::Release);
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn clear(&self) {
         self.write(&[]);
+    }
+
+    /// Clears the text only when it currently equals `expected`.
+    ///
+    /// The audio thread uses this to withdraw its own scheduling notice after a
+    /// successful re-promotion without erasing a different notice (a DSP
+    /// contract violation, for example).  Like [`write`](Self::write) it never
+    /// allocates and never waits: it takes the writer lock, so a writer that is
+    /// already updating the text makes it drop the clear instead of spinning.
+    /// The comparison is exact, length and bytes, so a text that merely starts
+    /// like the expected one is left alone.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn clear_if_equals(&self, expected: &[u8]) {
+        let Some(_guard) = WriterGuard::try_acquire(&self.writer) else {
+            return;
+        };
+        let length = (self.len.load(Ordering::Acquire) as usize).min(TEXT_CAPACITY);
+        if length != expected.len() {
+            return;
+        }
+        let equal = self
+            .buffer
+            .iter()
+            .zip(expected.iter())
+            .all(|(slot, byte)| slot.load(Ordering::Relaxed) == *byte);
+        if !equal {
+            return;
+        }
+        self.seq.fetch_add(1, Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
+        self.len.store(0, Ordering::Release);
+        self.seq.fetch_add(1, Ordering::Release);
     }
 
     pub fn read(&self) -> String {
@@ -222,6 +258,7 @@ impl LoadMeter {
         self.load
     }
 
+    #[cfg(test)]
     pub fn load(&self) -> f32 {
         self.load
     }
@@ -279,6 +316,8 @@ pub struct Telemetry {
     pub rt_affinity_err: AtomicI32,
     pub rt_isolated: AtomicBool,
     pub rt_hardening: AtomicBool,
+    pub rt_hardening_succeeded: AtomicU8,
+    pub rt_hardening_failed: AtomicU8,
     pub rt_nohz_full: AtomicBool,
     pub rt_core_reason: AtomicU8,
     pub rt_reason: SharedText,
@@ -310,7 +349,23 @@ pub struct Telemetry {
     pub model_failures: AtomicU64,
     pub model_cost_ns: AtomicU32,
     pub model_sample_rate: AtomicU32,
-    pub model_details: SharedText,
+    pub model_has_metadata: AtomicBool,
+    pub model_name: SharedText,
+    pub model_author: SharedText,
+    pub model_gear: SharedText,
+    pub model_kind: SharedText,
+    pub model_date: SharedText,
+    pub model_input_dbu: AtomicU32,
+    pub model_output_dbu: AtomicU32,
+    pub model_loudness: AtomicU32,
+    pub model_training_esr: AtomicU32,
+    pub model_file_name: SharedText,
+    pub model_format: SharedText,
+    pub model_quality_steps: AtomicU8,
+    pub model_quality_count: AtomicU8,
+    pub model_memory_bytes: AtomicU64,
+    pub model_input_mult_adj: AtomicU32,
+    pub model_output_mult_adj: AtomicU32,
     pub loader_progress: AtomicU8,
     pub oversample_factor: AtomicU8,
     pub oversample_latency_frames: AtomicU32,
@@ -374,6 +429,8 @@ impl Telemetry {
             rt_affinity_err: AtomicI32::new(0),
             rt_isolated: AtomicBool::new(false),
             rt_hardening: AtomicBool::new(false),
+            rt_hardening_succeeded: AtomicU8::new(0),
+            rt_hardening_failed: AtomicU8::new(0),
             rt_nohz_full: AtomicBool::new(false),
             rt_core_reason: AtomicU8::new(0),
             rt_reason: SharedText::new(),
@@ -402,7 +459,23 @@ impl Telemetry {
             model_failures: AtomicU64::new(0),
             model_cost_ns: AtomicU32::new(0),
             model_sample_rate: AtomicU32::new(0),
-            model_details: SharedText::new(),
+            model_has_metadata: AtomicBool::new(false),
+            model_name: SharedText::new(),
+            model_author: SharedText::new(),
+            model_gear: SharedText::new(),
+            model_kind: SharedText::new(),
+            model_date: SharedText::new(),
+            model_input_dbu: AtomicU32::new(f32::NAN.to_bits()),
+            model_output_dbu: AtomicU32::new(f32::NAN.to_bits()),
+            model_loudness: AtomicU32::new(f32::NAN.to_bits()),
+            model_training_esr: AtomicU32::new(f32::NAN.to_bits()),
+            model_file_name: SharedText::new(),
+            model_format: SharedText::new(),
+            model_quality_steps: AtomicU8::new(0),
+            model_quality_count: AtomicU8::new(0),
+            model_memory_bytes: AtomicU64::new(0),
+            model_input_mult_adj: AtomicU32::new(f32::to_bits(1.0)),
+            model_output_mult_adj: AtomicU32::new(f32::to_bits(1.0)),
             loader_progress: AtomicU8::new(0),
             oversample_factor: AtomicU8::new(0),
             oversample_latency_frames: AtomicU32::new(0),
@@ -424,6 +497,7 @@ impl Telemetry {
     }
 
     /// Publishes block peaks (linear) and accumulates clipped-sample counts.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn set_levels(
         &self,
         input_peak: f32,
@@ -461,6 +535,7 @@ impl Telemetry {
         self.oversample_factor.load(Ordering::Relaxed).min(2)
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn set_oversample(&self, factor: u8, latency_frames: u32) {
         self.oversample_factor
             .store(factor.min(2), Ordering::Relaxed);
@@ -468,6 +543,7 @@ impl Telemetry {
             .store(latency_frames, Ordering::Relaxed);
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn set_cab(&self, active: bool, latency_frames: u32) {
         self.cab_active.store(active, Ordering::Relaxed);
         self.cab_latency_frames
@@ -478,6 +554,7 @@ impl Telemetry {
         self.cab_active.load(Ordering::Relaxed)
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn set_model_cost_ns(&self, value: f32) {
         let bits = if value.is_finite() {
             value.to_bits()
@@ -487,6 +564,7 @@ impl Telemetry {
         self.model_cost_ns.store(bits, Ordering::Relaxed);
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn set_engine_state(&self, state: EngineState) {
         self.engine_state.store(state as u8, Ordering::Release);
     }
@@ -495,6 +573,7 @@ impl Telemetry {
         EngineState::from_u8(self.engine_state.load(Ordering::Acquire))
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn set_model_state(&self, state: ModelState) {
         self.model_state.store(state as u8, Ordering::Release);
     }
@@ -503,6 +582,7 @@ impl Telemetry {
         ModelState::from_u8(self.model_state.load(Ordering::Acquire))
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn record_cycle(&self, process_ns: u64) {
         let process_ns = process_ns.min(u32::MAX as u64);
         self.blocks.fetch_add(1, Ordering::Relaxed);
@@ -516,9 +596,38 @@ impl Telemetry {
         self.histogram[bucket].fetch_add(1, Ordering::Relaxed);
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn record_stage(&self, sum: &AtomicU64, max: &AtomicU64, ns: u64) {
         sum.fetch_add(ns, Ordering::Relaxed);
         max.fetch_max(ns, Ordering::Relaxed);
+    }
+
+    /// Clears the model facts when the active model goes away.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn clear_model_facts(&self) {
+        self.model_has_metadata.store(false, Ordering::Relaxed);
+        self.model_name.clear();
+        self.model_author.clear();
+        self.model_gear.clear();
+        self.model_kind.clear();
+        self.model_date.clear();
+        self.model_input_dbu
+            .store(f32::NAN.to_bits(), Ordering::Relaxed);
+        self.model_output_dbu
+            .store(f32::NAN.to_bits(), Ordering::Relaxed);
+        self.model_loudness
+            .store(f32::NAN.to_bits(), Ordering::Relaxed);
+        self.model_training_esr
+            .store(f32::NAN.to_bits(), Ordering::Relaxed);
+        self.model_file_name.clear();
+        self.model_format.clear();
+        self.model_quality_steps.store(0, Ordering::Relaxed);
+        self.model_quality_count.store(0, Ordering::Relaxed);
+        self.model_memory_bytes.store(0, Ordering::Relaxed);
+        self.model_input_mult_adj
+            .store(f32::to_bits(1.0), Ordering::Relaxed);
+        self.model_output_mult_adj
+            .store(f32::to_bits(1.0), Ordering::Relaxed);
     }
 
     /// Restarts the block-time statistics for a new audio session.  Event

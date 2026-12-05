@@ -5,4 +5,4 @@ pub mod model;
 
 pub use loader::{spawn_loader, stop_loader};
 pub use manager::ModelManager;
-pub use model::{LoadKind, LoadOutcome, LoadRequest, LoadedNam};
+pub use model::{LoadKind, LoadOutcome, LoadRequest, LoadedNam, ModelFacts};
