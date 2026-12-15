@@ -43,6 +43,8 @@ pkg_version=$(cargo metadata --no-deps --format-version 1 | sed -n 's/.*"version
 version="${pkg_version}+${date_local}.${hash}"
 name="nam-tui-snapshot-${date_local}-${hash}"
 stage="$root/dist/$name"
+# A previous run may have left the stage in dist/; start from an empty one.
+rm -rf "${stage:?}"
 
 export NAM_TUI_SNAPSHOT_VERSION="$version"
 
@@ -83,22 +85,39 @@ exec ./nam-tui --rt-hardening "$@"
 RUN
 chmod 755 "$stage/run.sh"
 
-cat > "$stage/scripts/bench.sh" <<'BENCH'
+# Trees without THIRD_PARTY_LICENSES.md are published releases up to 0.3.0-dev.3: keep their archive layout so they rebuild identically.
+if [ -f "$root/THIRD_PARTY_LICENSES.md" ]; then
+    cp THIRD_PARTY_LICENSES.md AGENTS.md CONTRIBUTING.md RELEASING.md SECURITY.md \
+        CODE_OF_CONDUCT.md "$stage/"
+    cat > "$stage/run-bench.sh" <<'RUNBENCH'
+#!/bin/sh
+# Offline benchmark of the nam-tui binary next to this script. Options are
+# passed to nam-tui --bench, for example --model model.nam. The result goes to
+# bench-<UTC time>.json in the current directory.
+set -eu
+out="bench-$(date -u +%Y%m%dT%H%M%SZ).json"
+exec "$(dirname "$0")/nam-tui" --bench --bench-json "$out" "$@"
+RUNBENCH
+    chmod 755 "$stage/run-bench.sh"
+    rmdir "$stage/scripts"
+else
+    cat > "$stage/scripts/bench.sh" <<'BENCH'
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
 out="bench-$(date -u +%Y%m%dT%H%M%SZ).json"
 exec ./nam-tui --bench --bench-json "$out" "$@"
 BENCH
-chmod 755 "$stage/scripts/bench.sh"
+    chmod 755 "$stage/scripts/bench.sh"
 
-cat > "$stage/run-bench.sh" <<'RUNBENCH'
+    cat > "$stage/run-bench.sh" <<'RUNBENCH'
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
 exec scripts/bench.sh "$@"
 RUNBENCH
-chmod 755 "$stage/run-bench.sh"
+    chmod 755 "$stage/run-bench.sh"
+fi
 
 {
     printf 'version=%s\n' "$version"
@@ -107,15 +126,25 @@ chmod 755 "$stage/run-bench.sh"
     printf 'target=%s\n' "$(rustc -vV | awk '/^host:/{print $2}')"
     printf 'rustc=%s\n' "$(rustc --version)"
     printf 'tests:\n'
-    cargo test --lib 2>&1 | grep -E 'test result'
-    cargo test --test nam_offline 2>&1 | grep -E 'test result'
+    env -u NAM_TUI_SNAPSHOT_VERSION cargo test --lib 2>&1 | grep -E 'test result'
+    env -u NAM_TUI_SNAPSHOT_VERSION cargo test --test nam_offline 2>&1 | grep -E 'test result'
 } > "$stage/BUILD-INFO.txt"
 
-(
-    cd "$stage"
-    sha256sum nam-tui README.md LICENSE THIRD_PARTY_NOTICES.md CHANGELOG.md BUILD-INFO.txt \
-        run.sh run-bench.sh scripts/bench.sh > SHA256SUMS
-)
+if [ -f "$root/THIRD_PARTY_LICENSES.md" ]; then
+    (
+        cd "$stage"
+        sha256sum nam-tui README.md LICENSE THIRD_PARTY_NOTICES.md CHANGELOG.md \
+            THIRD_PARTY_LICENSES.md AGENTS.md CONTRIBUTING.md RELEASING.md \
+            SECURITY.md CODE_OF_CONDUCT.md BUILD-INFO.txt run.sh run-bench.sh \
+            > SHA256SUMS
+    )
+else
+    (
+        cd "$stage"
+        sha256sum nam-tui README.md LICENSE THIRD_PARTY_NOTICES.md CHANGELOG.md BUILD-INFO.txt \
+            run.sh run-bench.sh scripts/bench.sh > SHA256SUMS
+    )
+fi
 tar -C "$root/dist" -czf "$root/dist/$name.tar.gz" "$name"
 (cd "$root/dist" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 printf '%s\n' "$root/dist/$name.tar.gz"

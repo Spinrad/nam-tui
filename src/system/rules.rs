@@ -198,11 +198,18 @@ pub fn cmdline_threadirqs(present: bool, rt: bool) -> SystemCheck {
     } else {
         Status::Hint
     };
+    let value = if present {
+        "present"
+    } else if rt {
+        "implied by PREEMPT_RT"
+    } else {
+        "absent"
+    };
     check(
         "cmdline.threadirqs",
         "kernel",
         status,
-        if present { "present" } else { "absent" },
+        value,
         "/proc/cmdline",
         if status == Status::Hint {
             Some("threadirqs.absent")
@@ -886,6 +893,24 @@ mod tests {
         assert_eq!(cmdline_threadirqs(false, false).status, Status::Hint);
         assert_eq!(cmdline_threadirqs(true, false).status, Status::Ok);
         assert_eq!(cmdline_threadirqs(false, true).status, Status::Ok);
+    }
+
+    #[test]
+    fn threadirqs_matrix_including_preempt_rt() {
+        let implied = cmdline_threadirqs(false, true);
+        assert_eq!(implied.status, Status::Ok);
+        assert_eq!(implied.value, "implied by PREEMPT_RT");
+        assert_eq!(implied.recommendation_id, None);
+
+        let present_on_rt = cmdline_threadirqs(true, true);
+        assert_eq!(present_on_rt.status, Status::Ok);
+        assert_eq!(present_on_rt.value, "present");
+        assert_eq!(present_on_rt.recommendation_id, None);
+
+        let absent = cmdline_threadirqs(false, false);
+        assert_eq!(absent.status, Status::Hint);
+        assert_eq!(absent.value, "absent");
+        assert_eq!(absent.recommendation_id, Some("threadirqs.absent"));
     }
 
     #[test]

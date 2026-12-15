@@ -17,6 +17,7 @@ use neural_amp_modeler_rs::rt_hardening::{
 use crate::shared::{lock, EngineShared};
 use crate::system::parse::format_cpu_list;
 use crate::system::rules::CoreReason;
+use crate::telemetry::Telemetry;
 
 /// Bits for the hardening steps reported in the Audio page "Applied" line.
 pub const HARDENING_THP: u8 = 1;
@@ -507,9 +508,53 @@ pub fn policy_label(policy: i32) -> &'static str {
     }
 }
 
+/// The calling thread's kernel thread ID (TID), the value `chrt -p` and
+/// `perf` expect.  `pthread_self` is an opaque handle, not a TID.
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+pub fn kernel_thread_id() -> i64 {
+    // SAFETY: gettid has no preconditions and cannot fail.
+    unsafe { libc::gettid() as i64 }
+}
+
+/// Publishes the calling thread's TID where the Audio page and `--metrics-json`
+/// read it.  Called on the audio thread before the streams start.
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+pub fn publish_kernel_thread_id(telemetry: &Telemetry) {
+    telemetry
+        .rt_tid
+        .store(kernel_thread_id(), Ordering::Relaxed);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publishes_the_kernel_thread_id_of_the_test_thread() {
+        let telemetry = std::sync::Arc::new(Telemetry::new());
+        let published = std::sync::Arc::clone(&telemetry);
+        let (expected, pthread) = std::thread::spawn(move || {
+            publish_kernel_thread_id(&published);
+            // SAFETY: gettid has no preconditions.
+            let expected = unsafe { libc::gettid() } as i64;
+            // SAFETY: pthread_self has no preconditions.
+            let pthread = unsafe { libc::pthread_self() } as i64;
+            (expected, pthread)
+        })
+        .join()
+        .expect("tid thread");
+        assert_eq!(telemetry.rt_tid.load(Ordering::Relaxed), expected);
+        assert_ne!(
+            expected, pthread,
+            "pthread_self must not be reported as a TID"
+        );
+        let pid_max = std::fs::read_to_string("/proc/sys/kernel/pid_max").expect("pid_max");
+        let pid_max: i64 = pid_max.trim().parse().expect("pid_max value");
+        assert!(
+            expected <= pid_max,
+            "tid {expected} above pid_max {pid_max}"
+        );
+    }
 
     #[test]
     fn memory_lock_never_runs_without_real_time() {

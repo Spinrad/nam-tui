@@ -4,18 +4,18 @@
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  P128 B256 (2 p.)  channel 0  linked    │|
 │ In  #########-   -7.5 dB   Out #########-   -8.6 dB   Clip 0/0               │|
 │ Lat 12.0 ms  •  DSP 10.0% p99 0.0%  •  Xruns 0/0  •  RT SCHED_FIFO 70        │|
-│ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  engine running           │|
-└──────────────────────────────────────────────────────────────────────────────┘|
+│ Loader active  •  Loads 4/0  •  Audio alloc 0/0                              │|
+└─────────────────────────────── engine running ───────────────────────────────┘|
  Amp | DSP | Cabinet | Audio | Model | Presets | System                         |
 ┌─────────────────────────────────── System ───────────────────────────────────┐|
 │   Kernel                                                                     │|
 │ > Info    Kernel: 6.8.0-31-generic                                           │|
-│   OK      Preemption model: PREEMPT voluntary                                │|
+│   Warning Preemption model: PREEMPT voluntary                                │|
 │   Tip     threadirqs: not enabled                                            │|
 │ ──────────────────────────────────────────────────────────────────────────── │|
 │ Kernel: 6.8.0-31-generic                                                     │|
 │ Source: test                                                                 │|
-│ 1 warning, 1 tip.                                                            │|
+│ 2 warnings, 1 tip.                                                           │|
 └──────────────────────────────────────────────────────────────────────────────┘|
 ┌ Status ──────────────────────────────────────────────────────────────────────┐|
 │ > Ready.                                                                     │|

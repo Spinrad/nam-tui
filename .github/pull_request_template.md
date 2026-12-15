@@ -7,7 +7,6 @@
 - [ ] `cargo test --locked`
 - [ ] frozen audio references and allocation audit
 - [ ] `cargo doc --no-deps` with no warnings
-- [ ] `scripts/check-release.sh`
 
 ## Real-time rules
 

@@ -6,6 +6,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use crate::audio::trace::{trace_capacity, TRACE_LIMIT_BYTES};
 use crate::error::{AppError, Result};
 use crate::models;
 
@@ -16,6 +17,22 @@ pub const DEFAULT_BUFFER: u32 = DEFAULT_PERIOD * DEFAULT_PERIODS;
 pub const DEFAULT_RATE: u32 = 48_000;
 pub const DEFAULT_RT_PRIORITY: i32 = 70;
 pub const MAX_BLOCK_LENGTH: u32 = 1024;
+
+/// Command-line options that also exist as saved settings.  A `true` flag
+/// means the option was given for this session only: the saved value stays
+/// unless the interface changes that field during the session.  The device is
+/// deliberately absent; it keeps its own `device_to_save` rule.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CliOverrides {
+    pub period: bool,
+    pub buffer: bool,
+    pub input_channel: bool,
+    pub rt_priority: bool,
+    pub no_rt: bool,
+    pub rt_hardening: bool,
+    pub model: bool,
+    pub model_search_paths: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -38,9 +55,17 @@ pub struct Config {
     pub rt_priority: i32,
     pub metrics: bool,
     pub metrics_json: Option<PathBuf>,
+    pub trace: Option<PathBuf>,
+    pub trace_seconds: u32,
+    /// True when `--trace-seconds` was given on this command line.  The
+    /// options are session-only and have no saved-settings counterpart.
+    pub trace_seconds_given: bool,
+    pub trace_report: Option<PathBuf>,
+    pub trace_export: Option<PathBuf>,
     pub bench: bool,
     pub bench_json: Option<PathBuf>,
     pub bench_cpu: Option<usize>,
+    pub cli_overrides: CliOverrides,
 }
 
 impl Default for Config {
@@ -65,9 +90,15 @@ impl Default for Config {
             rt_priority: DEFAULT_RT_PRIORITY,
             metrics: false,
             metrics_json: None,
+            trace: None,
+            trace_seconds: 10,
+            trace_seconds_given: false,
+            trace_report: None,
+            trace_export: None,
             bench: false,
             bench_json: None,
             bench_cpu: None,
+            cli_overrides: CliOverrides::default(),
         }
     }
 }
@@ -97,13 +128,21 @@ impl Config {
     /// Selects the one mode requested by the flags.  Combining modes is a
     /// usage error, never a silent priority choice.
     pub fn mode(&self) -> Result<Mode> {
-        match (self.check, self.list_devices, self.bench) {
-            (false, false, false) => Ok(Mode::Run),
-            (true, false, false) => Ok(Mode::Check),
-            (false, true, false) => Ok(Mode::ListDevices),
-            (false, false, true) => Ok(Mode::Bench),
+        match (
+            self.check,
+            self.list_devices,
+            self.bench,
+            self.trace_report.is_some(),
+            self.trace_export.is_some(),
+        ) {
+            (false, false, false, false, false) => Ok(Mode::Run),
+            (true, false, false, false, false) => Ok(Mode::Check),
+            (false, true, false, false, false) => Ok(Mode::ListDevices),
+            (false, false, true, false, false) => Ok(Mode::Bench),
+            (false, false, false, true, false) => Ok(Mode::TraceReport),
+            (false, false, false, false, true) => Ok(Mode::TraceExport),
             _ => Err(AppError::usage(
-                "choose one of --check, --list-devices and --bench",
+                "choose one of --check, --list-devices, --bench, --trace-report and --trace-export",
             )),
         }
     }
@@ -149,6 +188,46 @@ impl Config {
                 "the real-time priority must be between 1 and 99",
             ));
         }
+        if self.trace_seconds_given && !(1..=300).contains(&self.trace_seconds) {
+            return Err(AppError::config(
+                "--trace-seconds must be between 1 and 300",
+            ));
+        }
+        if self.trace.is_none() {
+            if self.trace_seconds_given {
+                return Err(AppError::cli("--trace-seconds needs --trace"));
+            }
+        } else {
+            if self.metrics {
+                return Err(AppError::cli(
+                    "--trace cannot be combined with --metrics or --metrics-json",
+                ));
+            }
+            if self.check
+                || self.list_devices
+                || self.bench
+                || self.trace_report.is_some()
+                || self.trace_export.is_some()
+            {
+                return Err(AppError::cli(
+                    "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report or --trace-export",
+                ));
+            }
+            let capacity = trace_capacity(self.trace_seconds, self.rate, self.period);
+            if capacity.bytes > TRACE_LIMIT_BYTES {
+                let mib = capacity.bytes.div_ceil(1024 * 1024);
+                let max_seconds = (1..=self.trace_seconds)
+                    .rev()
+                    .find(|seconds| {
+                        trace_capacity(*seconds, self.rate, self.period).bytes <= TRACE_LIMIT_BYTES
+                    })
+                    .unwrap_or(0);
+                return Err(AppError::config(format!(
+                    "--trace: {} seconds at period {} need {} MiB; the limit is 64 MiB, so use at most {} seconds",
+                    self.trace_seconds, self.period, mib, max_seconds
+                )));
+            }
+        }
         if let Some(path) = &self.model {
             models::validate_model_path(path)?;
         }
@@ -162,6 +241,8 @@ pub enum Mode {
     Check,
     ListDevices,
     Bench,
+    TraceReport,
+    TraceExport,
 }
 
 #[derive(Debug, Clone)]
@@ -180,6 +261,10 @@ where
     parse_from_with_base(args, Config::default())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per command-line option, kept in one place"
+)]
 fn parse_args<I>(args: I, mut config: Config) -> Result<ParseOutcome>
 where
     I: IntoIterator<Item = OsString>,
@@ -233,15 +318,19 @@ where
             "--period" => {
                 let value = take_value("--period")?;
                 config.period = parse_u32(&value, "--period")?;
+                config.cli_overrides.period = true;
+                config.cli_overrides.buffer = true;
                 period_override = true;
             }
             "--buffer" => {
                 let value = take_value("--buffer")?;
                 buffer_override = Some(parse_u32(&value, "--buffer")?);
+                config.cli_overrides.buffer = true;
             }
             "--periods" => {
                 let value = take_value("--periods")?;
                 periods_override = Some(parse_u32(&value, "--periods")?);
+                config.cli_overrides.buffer = true;
             }
             "--rate" => {
                 let value = take_value("--rate")?;
@@ -250,6 +339,7 @@ where
             "--input-channel" => {
                 let value = take_value("--input-channel")?;
                 config.input_channel = parse_u32(&value, "--input-channel")?;
+                config.cli_overrides.input_channel = true;
             }
             "--rt-priority" => {
                 let value = take_value("--rt-priority")?;
@@ -260,14 +350,17 @@ where
                         AppError::usage("--rt-priority expects an integer between 1 and 99")
                     })?;
                 config.rt_priority = parsed;
+                config.cli_overrides.rt_priority = true;
             }
             "--model" => {
                 let value = take_value("--model")?;
                 config.model = Some(PathBuf::from(value));
+                config.cli_overrides.model = true;
             }
             "--models-dir" => {
                 let value = take_value("--models-dir")?;
                 config.models_dirs.push(PathBuf::from(value));
+                config.cli_overrides.model_search_paths = true;
             }
             "--ir-dir" => {
                 let value = take_value("--ir-dir")?;
@@ -284,9 +377,11 @@ where
             }
             "--no-rt" => {
                 config.no_rt = true;
+                config.cli_overrides.no_rt = true;
             }
             "--rt-hardening" => {
                 config.rt_hardening = true;
+                config.cli_overrides.rt_hardening = true;
             }
             "--rt-cpu" => {
                 let value = take_value("--rt-cpu")?;
@@ -296,6 +391,20 @@ where
             "--metrics-json" => {
                 config.metrics = true;
                 config.metrics_json = Some(PathBuf::from(take_value("--metrics-json")?));
+            }
+            "--trace" => {
+                config.trace = Some(PathBuf::from(take_value("--trace")?));
+            }
+            "--trace-seconds" => {
+                let value = take_value("--trace-seconds")?;
+                config.trace_seconds = parse_u32(&value, "--trace-seconds")?;
+                config.trace_seconds_given = true;
+            }
+            "--trace-report" => {
+                config.trace_report = Some(PathBuf::from(take_value("--trace-report")?));
+            }
+            "--trace-export" => {
+                config.trace_export = Some(PathBuf::from(take_value("--trace-export")?));
             }
             "--bench" => config.bench = true,
             "--bench-json" => {
@@ -363,6 +472,25 @@ where
     }
 }
 
+/// Detects the trace-reading modes before settings are loaded.  Those modes
+/// use no saved setting, do not open ALSA and do not start the interface, so
+/// they must not read `settings.json`.
+pub fn detect_standalone<I>(args: I) -> Result<Option<Config>>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    match parse_args(args, Config::default())? {
+        ParseOutcome::Run(mut config) => match config.mode()? {
+            Mode::TraceReport | Mode::TraceExport => {
+                config.validate()?;
+                Ok(Some(config))
+            }
+            _ => Ok(None),
+        },
+        ParseOutcome::Help | ParseOutcome::Version => Ok(None),
+    }
+}
+
 fn parse_u32(value: &OsString, option: &str) -> Result<u32> {
     value
         .to_str()
@@ -421,6 +549,10 @@ OPTIONS:
   --metrics           Enable per-stage timers
   --metrics-json PATH Enable timers and write a JSON snapshot
                       (implies --metrics)
+  --trace PATH         Record when each stage of each block ends, as TSV
+  --trace-seconds N    How long --trace records (1-300, default: 10)
+  --trace-report PATH  Print the summary of a --trace file
+  --trace-export PATH  Write a --trace file as Perfetto JSON to stdout
   --bench             Offline benchmark, no audio device needed
   --bench-json PATH   Write the benchmark result as JSON (implies --bench)
   --bench-cpu N       Pin the benchmark thread to CPU N
@@ -428,7 +560,7 @@ OPTIONS:
   -V, --version       Show the version
 
 Saved settings (settings.json) replace these defaults; options given on the
-command line replace both.
+command line replace both for this session and are not saved, except --device.
 
 Default models: ~/.local/share/nam/models
 Default IRs: ~/.local/share/nam/irs
@@ -610,6 +742,20 @@ mod tests {
             parse(&["--bench"]).expect("bench").mode().expect("mode"),
             Mode::Bench
         );
+        assert_eq!(
+            parse(&["--trace-report", "t.tsv"])
+                .expect("report")
+                .mode()
+                .expect("mode"),
+            Mode::TraceReport
+        );
+        assert_eq!(
+            parse(&["--trace-export", "t.tsv"])
+                .expect("export")
+                .mode()
+                .expect("mode"),
+            Mode::TraceExport
+        );
     }
 
     #[test]
@@ -619,11 +765,18 @@ mod tests {
             &["--list-devices", "--bench"][..],
             &["--check", "--list-devices"][..],
             &["--check", "--list-devices", "--bench"][..],
+            &["--trace-report", "t.tsv", "--trace-export", "t.tsv"][..],
+            &["--check", "--trace-report", "t.tsv"][..],
+            &["--list-devices", "--trace-report", "t.tsv"][..],
+            &["--bench", "--trace-report", "t.tsv"][..],
+            &["--check", "--trace-export", "t.tsv"][..],
+            &["--list-devices", "--trace-export", "t.tsv"][..],
+            &["--bench", "--trace-export", "t.tsv"][..],
         ] {
             let error = parse(arguments).expect_err("combined modes");
             assert_eq!(
                 error.to_string(),
-                "Invalid option: choose one of --check, --list-devices and --bench"
+                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report and --trace-export"
             );
         }
     }
@@ -658,7 +811,7 @@ mod tests {
             "  --bench-json PATH   Write the benchmark result as JSON (implies --bench)"
         ));
         assert!(help.contains(
-            "Saved settings (settings.json) replace these defaults; options given on the\ncommand line replace both.\n\nDefault models:"
+            "Saved settings (settings.json) replace these defaults; options given on the\ncommand line replace both for this session and are not saved, except --device.\n\nDefault models:"
         ));
     }
 
@@ -679,6 +832,90 @@ mod tests {
         assert!(config.metrics);
         let config = parse(&["--bench-json", "/tmp/bench.json"]).expect("bench json");
         assert!(config.bench);
+    }
+
+    #[test]
+    fn parses_trace_options() {
+        let config = parse(&["--trace", "trace.tsv"]).expect("trace");
+        assert_eq!(config.trace, Some(PathBuf::from("trace.tsv")));
+        assert_eq!(config.trace_seconds, 10);
+        assert!(!config.trace_seconds_given);
+        let config =
+            parse(&["--trace", "trace.tsv", "--trace-seconds", "5"]).expect("trace seconds");
+        assert_eq!(config.trace_seconds, 5);
+        assert!(config.trace_seconds_given);
+    }
+
+    #[test]
+    fn trace_options_are_validated() {
+        let error = parse(&["--trace", "t.tsv", "--trace-seconds", "0"]).expect_err("range low");
+        assert_eq!(
+            error.to_string(),
+            "Invalid configuration: --trace-seconds must be between 1 and 300"
+        );
+        let error = parse(&["--trace", "t.tsv", "--trace-seconds", "301"]).expect_err("range high");
+        assert_eq!(
+            error.to_string(),
+            "Invalid configuration: --trace-seconds must be between 1 and 300"
+        );
+        let error = parse(&["--trace-seconds", "5"]).expect_err("needs trace");
+        assert_eq!(error.to_string(), "--trace-seconds needs --trace");
+        let error = parse(&["--trace", "t.tsv", "--metrics"]).expect_err("metrics");
+        assert_eq!(
+            error.to_string(),
+            "--trace cannot be combined with --metrics or --metrics-json"
+        );
+        for argument in ["--check", "--list-devices", "--bench"] {
+            let error = parse(&["--trace", "t.tsv", argument]).expect_err(argument);
+            assert_eq!(
+                error.to_string(),
+                "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report or --trace-export"
+            );
+        }
+        for argument in ["--trace-report", "--trace-export"] {
+            let error = parse(&["--trace", "t.tsv", argument, "t.tsv"]).expect_err(argument);
+            assert_eq!(
+                error.to_string(),
+                "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report or --trace-export"
+            );
+        }
+        let error = parse(&[
+            "--trace",
+            "t.tsv",
+            "--period",
+            "8",
+            "--trace-seconds",
+            "300",
+        ])
+        .expect_err("capacity");
+        assert_eq!(
+            error.to_string(),
+            "Invalid configuration: --trace: 300 seconds at period 8 need 303 MiB; the limit is 64 MiB, so use at most 63 seconds"
+        );
+    }
+
+    #[test]
+    fn help_documents_trace() {
+        let help = help_text();
+        assert!(help
+            .contains("  --trace PATH         Record when each stage of each block ends, as TSV"));
+        assert!(
+            help.contains("  --trace-seconds N    How long --trace records (1-300, default: 10)")
+        );
+        assert!(help.contains("  --trace-report PATH  Print the summary of a --trace file"));
+        assert!(
+            help.contains("  --trace-export PATH  Write a --trace file as Perfetto JSON to stdout")
+        );
+    }
+
+    #[test]
+    fn parses_trace_reading_options() {
+        let config = parse(&["--trace-report", "trace.tsv"]).expect("report");
+        assert_eq!(config.trace_report, Some(PathBuf::from("trace.tsv")));
+        assert_eq!(config.trace_export, None);
+        let config = parse(&["--trace-export=trace.tsv"]).expect("export");
+        assert_eq!(config.trace_export, Some(PathBuf::from("trace.tsv")));
+        assert_eq!(config.trace_report, None);
     }
 
     #[test]

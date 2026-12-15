@@ -319,8 +319,26 @@ fn json_output(
     Ok(out)
 }
 
+/// Host data the launch check needs.  Production reads it once; a test
+/// provides a fixed set so the decision does not depend on the machine.
+pub struct CheckInputs {
+    pub cards: Vec<devices::CardInfo>,
+    pub dev_snd: bool,
+    pub system: SystemReport,
+}
+
+impl CheckInputs {
+    pub fn detect(config: &Config) -> Self {
+        Self {
+            cards: devices::enumerate_cards(),
+            dev_snd: Path::new("/dev/snd").exists(),
+            system: collect_system_report(config),
+        }
+    }
+}
+
 /// Prints the launch diagnostic and returns `true` when no blocking check failed.
-pub fn run(config: &Config) -> bool {
+pub fn run(config: &Config, inputs: &CheckInputs) -> bool {
     let mut report = Report::new();
 
     let (kernel_level, kernel_text) = kernel_line(kernel_release());
@@ -331,24 +349,24 @@ pub fn run(config: &Config) -> bool {
     );
 
     check_cpu(&mut report);
-    check_alsa(&mut report);
+    check_alsa(&mut report, &inputs.cards, &config.device, inputs.dev_snd);
     check_limits(&mut report, config.rt_priority);
     check_scheduling(&mut report, config.no_rt);
     check_directories(&mut report, config);
 
-    let system_report = collect_system_report(config);
+    let system_report = &inputs.system;
     if config.json {
-        match json_output(&report, &system_report, env!("CARGO_PKG_VERSION")) {
+        match json_output(&report, system_report, env!("CARGO_PKG_VERSION")) {
             Ok(json) => print!("{json}"),
             Err(error) => eprintln!("JSON report: {error}"),
         }
     } else {
         print!(
             "{}",
-            format_output(&crate::version::display(), &report, &system_report)
+            format_output(&crate::version::display(), &report, system_report)
         );
     }
-    check_passes(&report, &system_report)
+    check_passes(&report, system_report)
 }
 
 fn check_passes(report: &Report, system: &SystemReport) -> bool {
@@ -545,15 +563,15 @@ fn alsa_duplex_level(duplex: usize) -> Level {
     }
 }
 
-fn check_alsa(report: &mut Report) {
-    if !Path::new("/dev/snd").exists() {
+fn check_alsa(report: &mut Report, cards: &[devices::CardInfo], requested: &str, dev_snd: bool) {
+    if !dev_snd {
         report.line(
             Level::Fail,
             "/dev/snd missing: no direct ALSA access in this environment",
         );
+        requested_device_line(report, cards, requested);
         return;
     }
-    let cards = devices::enumerate_cards();
     let duplex = cards
         .iter()
         .flat_map(|card| &card.devices)
@@ -584,6 +602,52 @@ fn check_alsa(report: &mut Report) {
             "no hw: PCM combines capture and playback; duplex engine will fail",
         );
     }
+    requested_device_line(report, cards, requested);
+}
+
+/// Reports the device the session was asked to use.  The lookup is a free
+/// function so a test can pass a fixed card list instead of the hardware.
+fn requested_device_line(report: &mut Report, cards: &[devices::CardInfo], requested: &str) {
+    match find_requested_device(cards, requested) {
+        None => report.line(
+            Level::Fail,
+            format!("Requested device: {requested} not found; see --list-devices"),
+        ),
+        Some(pcm) if !(pcm.playback && pcm.capture) => report.line(
+            Level::Fail,
+            format!(
+                "Requested device: {requested} cannot both capture and play; see --list-devices"
+            ),
+        ),
+        Some(_) => report.line(
+            Level::Ok,
+            format!("Requested device: {requested} can capture and play"),
+        ),
+    }
+}
+
+/// Finds the PCM named by a canonical `hw:` device, by card index or card id.
+fn find_requested_device<'a>(
+    cards: &'a [devices::CardInfo],
+    requested: &str,
+) -> Option<&'a devices::DeviceInfo> {
+    let rest = requested.strip_prefix("hw:")?;
+    let mut fields = rest.split(',');
+    let card = fields.next()?;
+    let device = fields.next().unwrap_or("0");
+    let device = device
+        .strip_prefix("DEV=")
+        .unwrap_or(device)
+        .parse::<u32>()
+        .ok()?;
+    let card = match card.strip_prefix("CARD=") {
+        Some(id) => cards.iter().find(|card| card.id == id)?,
+        None => {
+            let index = card.parse::<i32>().ok()?;
+            cards.iter().find(|card| card.card == index)?
+        }
+    };
+    card.devices.iter().find(|pcm| pcm.device == device)
 }
 
 fn check_limits(report: &mut Report, rt_priority: i32) {
@@ -721,7 +785,10 @@ fn join_paths(paths: &[std::path::PathBuf]) -> String {
 }
 
 #[cfg(test)]
-#[expect(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a test module: one function per case"
+)]
 mod tests {
     use super::*;
 
@@ -774,11 +841,181 @@ mod tests {
         );
     }
 
+    fn test_pcm(
+        card: i32,
+        card_id: &str,
+        device: u32,
+        playback: bool,
+        capture: bool,
+    ) -> devices::DeviceInfo {
+        devices::DeviceInfo {
+            card,
+            card_id: card_id.to_string(),
+            device,
+            name: "test PCM".to_string(),
+            playback,
+            capture,
+        }
+    }
+
+    fn test_card(card: i32, id: &str, devices: Vec<devices::DeviceInfo>) -> devices::CardInfo {
+        devices::CardInfo {
+            card,
+            id: id.to_string(),
+            name: id.to_string(),
+            devices,
+            error: None,
+        }
+    }
+
     #[test]
     fn check_alsa_always_reports_a_line() {
         let mut report = Report::new();
-        check_alsa(&mut report);
+        check_alsa(&mut report, &devices::enumerate_cards(), "hw:0,0", true);
         assert!(!report.out.is_empty());
+    }
+
+    #[test]
+    fn requested_device_is_reported_under_both_canonical_forms() {
+        let cards = vec![test_card(
+            2,
+            "U192k",
+            vec![test_pcm(2, "U192k", 0, true, true)],
+        )];
+        for requested in ["hw:2,0", "hw:CARD=U192k,DEV=0"] {
+            let mut report = Report::new();
+            requested_device_line(&mut report, &cards, requested);
+            assert!(
+                report.out.contains(&format!(
+                    "Requested device: {requested} can capture and play"
+                )),
+                "{requested}: {}",
+                report.out
+            );
+            assert!(
+                report.out.contains("[ OK ] Requested device"),
+                "{requested}: {}",
+                report.out
+            );
+            // The full ALSA check must keep the line when it runs with the
+            // injected card list.
+            let mut full = Report::new();
+            check_alsa(&mut full, &cards, requested, true);
+            assert!(
+                full.out.contains(&format!(
+                    "Requested device: {requested} can capture and play"
+                )),
+                "{requested}: {}",
+                full.out
+            );
+        }
+    }
+
+    #[test]
+    fn run_fails_for_an_absent_requested_device() {
+        let config = Config {
+            device: "hw:31,0".to_string(),
+            check: true,
+            ..Config::default()
+        };
+        let inputs = CheckInputs::detect(&config);
+        assert!(!run(&config, &inputs), "{}", config.device);
+    }
+
+    #[test]
+    fn run_passes_with_injected_host_data() {
+        let config = Config {
+            device: "hw:2,0".to_string(),
+            check: true,
+            ..Config::default()
+        };
+        let inputs = CheckInputs {
+            cards: vec![test_card(
+                2,
+                "U192k",
+                vec![test_pcm(2, "U192k", 0, true, true)],
+            )],
+            dev_snd: true,
+            system: SystemReport::new(Vec::new()),
+        };
+        assert!(run(&config, &inputs), "{}", config.device);
+    }
+
+    #[test]
+    fn a_missing_requested_device_fails_the_check() {
+        let cards = vec![test_card(
+            2,
+            "U192k",
+            vec![test_pcm(2, "U192k", 0, true, true)],
+        )];
+        let mut report = Report::new();
+        requested_device_line(&mut report, &cards, "hw:9,0");
+        assert!(
+            report
+                .out
+                .contains("Requested device: hw:9,0 not found; see --list-devices"),
+            "{}",
+            report.out
+        );
+        assert!(
+            report.out.contains("[FAIL] Requested device"),
+            "{}",
+            report.out
+        );
+        assert!(!check_passes(&report, &SystemReport::new(Vec::new())));
+    }
+
+    #[test]
+    fn a_non_duplex_requested_device_fails_the_check() {
+        let cards = vec![test_card(
+            2,
+            "U192k",
+            vec![test_pcm(2, "U192k", 0, true, false)],
+        )];
+        let mut report = Report::new();
+        requested_device_line(&mut report, &cards, "hw:2,0");
+        assert!(
+            report.out.contains(
+                "Requested device: hw:2,0 cannot both capture and play; see --list-devices"
+            ),
+            "{}",
+            report.out
+        );
+        assert!(
+            report.out.contains("[FAIL] Requested device"),
+            "{}",
+            report.out
+        );
+        assert!(!check_passes(&report, &SystemReport::new(Vec::new())));
+    }
+
+    #[test]
+    fn requested_device_line_is_in_the_json_startup_list() {
+        let cards = vec![test_card(
+            2,
+            "U192k",
+            vec![test_pcm(2, "U192k", 0, true, true)],
+        )];
+        let mut report = Report::new();
+        requested_device_line(&mut report, &cards, "hw:2,0");
+        let json =
+            json_output(&report, &SystemReport::new(Vec::new()), "0.3.0-test").expect("json");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("parse json");
+        let line = value["startup"]
+            .as_array()
+            .expect("startup array")
+            .iter()
+            .find(|line| {
+                line["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("Requested device:"))
+            })
+            .expect("requested device line");
+        assert_eq!(line["status"], "ok");
+        assert_eq!(
+            line["text"],
+            "Requested device: hw:2,0 can capture and play"
+        );
     }
 
     #[test]

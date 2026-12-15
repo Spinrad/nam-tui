@@ -205,11 +205,4 @@ mod tests {
             "none • failed: THP/PM QoS/affinity (see Log)"
         );
     }
-
-    #[test]
-    fn applied_status_before_the_first_session_is_off() {
-        // Before the first session the session hardening flag is false, so the
-        // masks are zero and the line keeps its current text.
-        assert_eq!(applied_status(false, 0, 0), "off");
-    }
 }

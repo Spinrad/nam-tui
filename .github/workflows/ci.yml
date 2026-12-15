@@ -27,12 +27,16 @@ jobs:
         run: shellcheck scripts/*.sh
       - name: Format
         run: cargo fmt --check
+      - name: Documentation links
+        run: scripts/check-links.sh .
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Tests
         run: cargo test --locked
       - name: Build release
         run: cargo build --release --locked
+      - name: Zero-cost tracing
+        run: scripts/check-zero-cost.sh
       - name: cargo-deny
         uses: EmbarkStudios/cargo-deny-action@v2
 
@@ -48,12 +52,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev pkg-config
-      - name: Miri ipc and SharedText
+      - name: "Miri: queues, telemetry and trace"
         env:
           MIRIFLAGS: "-Zmiri-many-seeds=0..8"
         run: |
           cargo +nightly miri test --lib ipc:: -- --test-threads=1
           cargo +nightly miri test --lib telemetry:: -- --test-threads=1
+          cargo +nightly miri test --lib audio::trace -- --test-threads=1
 
   audit:
     runs-on: ubuntu-24.04

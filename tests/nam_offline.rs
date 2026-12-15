@@ -38,6 +38,12 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+fn fixture_ir(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/irs")
+        .join(name)
+}
+
 fn test_model() -> PathBuf {
     fixture("linear.nam")
 }
@@ -170,6 +176,50 @@ fn metadata_fixtures_characterize_loaded_pair_and_peek() {
 }
 
 #[test]
+fn linear_truth_fixtures_load_with_expected_metadata() {
+    let system = SystemSnapshot::capture();
+    for (name, rate, receptive_field) in [
+        ("linear_delay_0_pos.nam", 48_000, 1),
+        ("linear_delay_5_pos.nam", 48_000, 6),
+        ("linear_delay_5_neg.nam", 48_000, 6),
+        ("linear_delay_17_pos.nam", 48_000, 18),
+        ("linear_silent.nam", 48_000, 1),
+        ("linear_delay_0_pos_44100.nam", 44_100, 1),
+    ] {
+        let path = fixture(name);
+        let mut pair = load_and_build_model(&path, &system, false, LoadOptions::default())
+            .unwrap_or_else(|error| panic!("{name}: {error:#}"));
+        assert_eq!(pair.sample_rate, rate, "{name}: sample rate");
+        assert_eq!(pair.architecture, "Linear", "{name}: architecture");
+        let model = pair
+            .model_l
+            .take()
+            .unwrap_or_else(|| panic!("{name}: no mono model was built"));
+        assert_eq!(
+            model.receptive_field(),
+            receptive_field,
+            "{name}: receptive field"
+        );
+    }
+}
+
+#[test]
+fn dirac_ir_fixtures_load_with_expected_length_and_first_sample() {
+    for (name, original_rate, length, first) in [
+        ("dirac_48000.wav", 48_000u32, 64usize, 1.0f32),
+        ("dirac_44100.wav", 44_100, 140, 4.285_684_8e-7),
+    ] {
+        let path = fixture_ir(name);
+        let ir =
+            CabSimIr::load(&path, 48_000, false).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(ir.original_rate, original_rate, "{name}: original rate");
+        assert_eq!(ir.sample_rate, 48_000, "{name}: loaded rate");
+        assert_eq!(ir.samples.len(), length, "{name}: length after loading");
+        assert_eq!(ir.samples[0], first, "{name}: first sample after loading");
+    }
+}
+
+#[test]
 fn fixture_corpus_loads_and_processes() {
     let system = SystemSnapshot::capture();
     for name in ["linear.nam", "wavenet_small.nam", "lstm_small.nam"] {
@@ -191,7 +241,10 @@ fn fixture_corpus_loads_and_processes() {
 
 #[test]
 fn loads_and_processes_a_real_model() {
-    let path = test_model();
+    // `linear.nam` is an identity FIR: processing it cannot show that a real
+    // network ran.  Use the small WaveNet fixture and check the output is not
+    // the input.
+    let path = fixture("wavenet_small.nam");
     let system = SystemSnapshot::capture();
     let mut pair =
         load_and_build_model(&path, &system, false, LoadOptions::default()).expect("load model");
@@ -206,6 +259,13 @@ fn loads_and_processes_a_real_model() {
         *sample = (index as f32 * 0.01).sin() * 0.1;
     }
     model.process(&input, &mut output);
+    assert!(
+        output
+            .iter()
+            .zip(input.iter())
+            .any(|(wet, dry)| (wet - dry).abs() > 1.0e-6),
+        "the WaveNet returned its input unchanged"
+    );
     enter_audio();
     let allocations_before = allocations();
     let deallocations_before = deallocations();
@@ -511,6 +571,53 @@ fn slimmable_quality_is_applied_off_rt() {
     stop_loader(&engine, loader);
 }
 
+/// The slimmable WaveNet fixture exposes three tiers on its first array
+/// (channels 1, 2, 3) and two on its second (1, 2).  Each requested quality
+/// must deliver a model that plays exactly the widths of that quality's tier.
+#[test]
+fn slimmable_wavenet_plays_the_widths_of_the_requested_quality() {
+    let path = fixture("slimmable_wavenet.nam");
+    let engine = Arc::new(EngineShared::new());
+    let (loader, mut audio) = start_loader(&engine, 48_000, 1024);
+    for (quality, expected) in [
+        (1.0_f32, [3_usize, 2]),
+        (0.6, [2, 2]),
+        (0.4, [2, 1]),
+        (0.0, [1, 1]),
+    ] {
+        assert!(audio
+            .model_requests
+            .push(LoadRequest {
+                path: ModelPath::from_path(&path).expect("path fits"),
+                quality,
+                kind: LoadKind::User,
+            })
+            .is_ok());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let loaded = loop {
+            if let Some(outcome) = audio.model_outcomes.pop() {
+                match outcome {
+                    LoadOutcome::Loaded(model) => break model,
+                    LoadOutcome::Failed { message, .. } => {
+                        panic!("quality {quality}: load failed: {}", message.display())
+                    }
+                }
+            }
+            assert!(Instant::now() < deadline, "quality {quality}: timeout");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(loaded.supports_quality, "quality {quality}");
+        assert_eq!(loaded.quality, quality, "quality {quality}");
+        let widths: Vec<usize> = match loaded.model.as_ref() {
+            StaticModel::WavenetDyn(model) => model.arrays().iter().map(|a| a.ch()).collect(),
+            _ => panic!("quality {quality}: the fixture did not load as WavenetDyn"),
+        };
+        assert_eq!(widths, expected, "quality {quality}");
+        assert!(audio.model_retired.push(loaded).is_ok());
+    }
+    stop_loader(&engine, loader);
+}
+
 #[test]
 fn loads_a_44100_model_through_the_resampler() {
     let directory = std::env::temp_dir().join(format!("nam-tui-resample-{}", std::process::id()));
@@ -550,6 +657,7 @@ fn loads_a_44100_model_through_the_resampler() {
     };
     assert_eq!(loaded.sample_rate, 44_100, "native model rate");
     assert!(loaded.resampler.is_some());
+    assert_eq!(loaded.resampler_latency_frames, 7);
     let resampler = loaded.resampler.as_mut().expect("resampler");
     assert!(resampler.latency_samples(48_000) > 0);
     let host = vec![0.1f32; 1024];

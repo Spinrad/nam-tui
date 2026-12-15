@@ -1,3 +1,5 @@
+//! Saving and loading presets.
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::cli::Config;
@@ -24,7 +26,7 @@ impl App {
                     self.status = "Preset name is empty.".to_string();
                     return;
                 }
-                let settings = self.current_settings();
+                let settings = self.playing_settings();
                 match settings.save_preset(self.preset_dir.as_deref(), &name) {
                     Ok(()) => {
                         self.preset_open = false;
@@ -40,7 +42,7 @@ impl App {
             }
             KeyCode::Char(c)
                 if !key.modifiers.contains(KeyModifiers::CONTROL)
-                    && self.preset_input.len() < 64 =>
+                    && self.preset_input.chars().count() < 64 =>
             {
                 self.preset_input.push(c);
             }
@@ -98,11 +100,21 @@ impl App {
                 }
             }
         }
-        if let Some(ir) = config.initial_ir {
-            self.load_ir_path(ir, config.ir_normalize);
+        let ir_error = if let Some(ir) = settings.ir.clone() {
+            if self.load_ir_path(ir, settings.ir_normalize) {
+                None
+            } else {
+                Some(self.status.clone())
+            }
         } else {
             self.clear_cab();
-        }
-        self.status = format!("Preset loaded: {name} (press a to apply the audio settings)");
+            None
+        };
+        self.status = match ir_error {
+            Some(message) => format!(
+                "Preset loaded: {name}, without its IR: {message} (press a to apply the audio settings)"
+            ),
+            None => format!("Preset loaded: {name} (press a to apply the audio settings)"),
+        };
     }
 }

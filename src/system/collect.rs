@@ -51,7 +51,7 @@ pub struct CollectContext {
 
 /// The only conversion from a read failure to the status and permission of a
 /// check. Every collector reports read failures through this function.
-fn read_failure(kind: ErrorKind) -> (Status, Permission) {
+pub(crate) fn read_failure(kind: ErrorKind) -> (Status, Permission) {
     match kind {
         ErrorKind::PermissionDenied => (Status::Unknown, Permission::RootOnly),
         ErrorKind::NotFound => (Status::Unknown, Permission::User),
@@ -144,8 +144,12 @@ impl Collector {
     pub fn collect(&self) -> SystemReport {
         let mut checks = Vec::new();
         checks.push(self.kernel_release());
-        checks.push(self.kernel_preempt());
-        checks.extend(self.cmdline());
+        let realtime = self
+            .root
+            .sys("kernel/realtime")
+            .map(|value| value.trim() == "1");
+        checks.push(self.kernel_preempt(realtime));
+        checks.extend(self.cmdline(realtime.unwrap_or(false)));
         checks.push(self.governor());
         checks.push(self.smt());
         checks.push(self.cstates());
@@ -169,10 +173,10 @@ impl Collector {
         }
     }
 
-    fn kernel_preempt(&self) -> SystemCheck {
+    fn kernel_preempt(&self, realtime: Result<bool, ErrorKind>) -> SystemCheck {
         let mut failures = Vec::new();
-        let realtime = match self.root.sys("kernel/realtime") {
-            Ok(value) => Some(value.trim() == "1"),
+        let realtime = match realtime {
+            Ok(value) => Some(value),
             Err(kind) => {
                 failures.push(kind);
                 None
@@ -230,7 +234,7 @@ impl Collector {
         check
     }
 
-    fn cmdline(&self) -> Vec<SystemCheck> {
+    fn cmdline(&self, rt: bool) -> Vec<SystemCheck> {
         let cmdline = match self.root.proc("cmdline") {
             Ok(value) => value,
             Err(error) => return cmdline_unknown(error),
@@ -288,7 +292,7 @@ impl Collector {
         ));
         checks.push(cmdline_threadirqs(
             args.iter().any(|arg| arg.key == "threadirqs"),
-            false,
+            rt,
         ));
         checks.push(cmdline_info(
             "cmdline.mitigations",
@@ -484,28 +488,30 @@ impl Collector {
         check
     }
 
-    fn resolve_card(&self) -> Option<u32> {
-        let device = self.ctx.device.trim();
-        if let Some(id) = device
-            .strip_prefix("hw:CARD=")
-            .and_then(|rest| rest.split(',').next())
-        {
-            for index in 0..64 {
-                if self
-                    .root
+    /// Returns the card and PCM device named by the requested device.
+    ///
+    /// `device_spec::canonical_device` writes `hw:CARD=<id>,DEV=<n>`,
+    /// `hw:<card>,<device>` or `hw:<card>`; as in the ALSA `hw` plugin,
+    /// a missing `DEV` means device 0.
+    fn resolve_card(&self) -> Option<(u32, u32)> {
+        let rest = self.ctx.device.trim().strip_prefix("hw:")?;
+        let (card, device) = hw_card_and_device(rest);
+        let card = card?;
+        let device = match device {
+            Some(value) => value.parse().ok()?,
+            None => 0,
+        };
+        let index = if card.chars().all(|character| character.is_ascii_digit()) {
+            card.parse().ok()?
+        } else {
+            (0..64).find(|index| {
+                self.root
                     .proc(&format!("asound/card{index}/id"))
                     .ok()
-                    .is_some_and(|value| value.trim() == id)
-                {
-                    return Some(index);
-                }
-            }
-            return None;
-        }
-        device
-            .strip_prefix("hw:")
-            .and_then(|rest| rest.split(',').next())
-            .and_then(|n| n.parse().ok())
+                    .is_some_and(|value| value.trim() == card)
+            })?
+        };
+        Some((index, device))
     }
 
     fn card_irq_data(
@@ -599,7 +605,7 @@ impl Collector {
     }
 
     fn irq_and_sound(&self, processes: &ProcessTable) -> Vec<SystemCheck> {
-        let Some(card) = self.resolve_card() else {
+        let Some((card, device)) = self.resolve_card() else {
             return vec![
                 card_unknown("irq.vectors", "irq"),
                 card_unknown("irq.affinity", "irq"),
@@ -622,7 +628,7 @@ impl Collector {
                     vectors,
                     affinity,
                     threads,
-                    self.holder(card),
+                    self.holder(card, device),
                     self.servers(processes),
                 ];
             }
@@ -638,7 +644,7 @@ impl Collector {
                     vectors,
                     affinity,
                     threads,
-                    self.holder(card),
+                    self.holder(card, device),
                     self.servers(processes),
                 ];
             }
@@ -649,14 +655,16 @@ impl Collector {
         let affinity: Vec<(u32, Vec<usize>)> = irqs
             .iter()
             .map(|irq| {
-                let text = self
+                let cpus = self
                     .root
                     .proc(&format!("irq/{irq}/effective_affinity_list"))
                     .or_else(|_| self.root.proc(&format!("irq/{irq}/smp_affinity_list")))
-                    .unwrap_or_default();
-                match crate::system::parse::try_parse_cpu_list(&text) {
-                    Ok(cpus) => (*irq, cpus),
-                    Err(_) => {
+                    .ok()
+                    .and_then(|text| crate::system::parse::try_parse_cpu_list(&text).ok())
+                    .filter(|cpus| !cpus.is_empty());
+                match cpus {
+                    Some(cpus) => (*irq, cpus),
+                    None => {
                         invalid_affinity = true;
                         (*irq, Vec::new())
                     }
@@ -682,7 +690,7 @@ impl Collector {
             vectors,
             aff,
             threads,
-            self.holder(card),
+            self.holder(card, device),
             self.servers(processes),
         ]
     }
@@ -696,39 +704,35 @@ impl Collector {
             .map(|stat| (stat.policy, stat.rt_priority))
     }
 
-    fn holder(&self, card: u32) -> SystemCheck {
+    fn holder(&self, card: u32, device: u32) -> SystemCheck {
         let mut streams = Vec::new();
         let mut source = format!("/proc/asound/card{card}");
-        if let Ok(pcms) = std::fs::read_dir(self.root.proc.join(format!("asound/card{card}"))) {
-            for pcm in pcms.flatten() {
-                let name = pcm.file_name().to_string_lossy().to_string();
-                if !name.starts_with("pcm") {
+        for pcm in [format!("pcm{device}p"), format!("pcm{device}c")] {
+            let pcm_dir = self.root.proc.join(format!("asound/card{card}/{pcm}"));
+            let Ok(subs) = std::fs::read_dir(&pcm_dir) else {
+                continue;
+            };
+            for sub in subs.flatten() {
+                let status_path = sub.path().join("status");
+                if let Ok(text) = std::fs::read_to_string(&status_path) {
+                    source = status_path.display().to_string();
+                    let status = crate::system::parse::parse_alsa_status(&text);
+                    if status.state != "closed" {
+                        if let Some(pid) = status.owner_pid {
+                            streams.push(self.resolve_owner(pid));
+                        }
+                    }
                     continue;
                 }
-                if let Ok(subs) = std::fs::read_dir(pcm.path()) {
-                    for sub in subs.flatten() {
-                        let status_path = sub.path().join("status");
+                if let Ok(subsubs) = std::fs::read_dir(sub.path()) {
+                    for subsub in subsubs.flatten() {
+                        let status_path = subsub.path().join("status");
                         if let Ok(text) = std::fs::read_to_string(&status_path) {
                             source = status_path.display().to_string();
                             let status = crate::system::parse::parse_alsa_status(&text);
                             if status.state != "closed" {
                                 if let Some(pid) = status.owner_pid {
                                     streams.push(self.resolve_owner(pid));
-                                }
-                            }
-                            continue;
-                        }
-                        if let Ok(subsubs) = std::fs::read_dir(sub.path()) {
-                            for subsub in subsubs.flatten() {
-                                let status_path = subsub.path().join("status");
-                                if let Ok(text) = std::fs::read_to_string(&status_path) {
-                                    source = status_path.display().to_string();
-                                    let status = crate::system::parse::parse_alsa_status(&text);
-                                    if status.state != "closed" {
-                                        if let Some(pid) = status.owner_pid {
-                                            streams.push(self.resolve_owner(pid));
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -796,6 +800,27 @@ fn value_only(argument: &Option<String>) -> Option<&str> {
     argument
         .as_deref()
         .and_then(|value| value.split_once('=').map(|(_, value)| value))
+}
+
+/// Splits the arguments of an ALSA `hw` PCM into a card and a device number.
+/// Positional (`0,1`) and explicit (`CARD=U192k,DEV=1`) arguments both occur.
+fn hw_card_and_device(rest: &str) -> (Option<&str>, Option<&str>) {
+    let mut card = None;
+    let mut device = None;
+    for (position, field) in rest.split(',').enumerate() {
+        if let Some(value) = field.strip_prefix("CARD=") {
+            card = Some(value);
+        } else if let Some(value) = field.strip_prefix("DEV=") {
+            device = Some(value);
+        } else if !field.contains('=') {
+            match position {
+                0 => card = Some(field),
+                1 => device = Some(field),
+                _ => {}
+            }
+        }
+    }
+    (card, device)
 }
 
 #[cfg(test)]
@@ -901,6 +926,11 @@ mod tests {
 
     fn holder_check(temp: &TempRoot) -> SystemCheck {
         let report = Collector::new(temp.root(), context()).collect();
+        find_check(&report, "sound.holder").clone()
+    }
+
+    fn holder_check_for(temp: &TempRoot, device: &str) -> SystemCheck {
+        let report = Collector::new(temp.root(), device_context(device)).collect();
         find_check(&report, "sound.holder").clone()
     }
 
@@ -1368,13 +1398,27 @@ mod tests {
         temp.write("proc", "asound/card2/id", "U192k\n");
 
         let by_name = Collector::new(temp.root(), device_context("hw:CARD=U192k,DEV=0"));
-        assert_eq!(by_name.resolve_card(), Some(2), "hw:CARD=U192k,DEV=0");
+        assert_eq!(by_name.resolve_card(), Some((2, 0)), "hw:CARD=U192k,DEV=0");
 
         let by_name_dev1 = Collector::new(temp.root(), device_context("hw:CARD=U192k,DEV=1"));
-        assert_eq!(by_name_dev1.resolve_card(), Some(2), "hw:CARD=U192k,DEV=1");
+        assert_eq!(
+            by_name_dev1.resolve_card(),
+            Some((2, 1)),
+            "hw:CARD=U192k,DEV=1"
+        );
 
         let by_index = Collector::new(temp.root(), device_context("hw:2,0"));
-        assert_eq!(by_index.resolve_card(), Some(2), "hw:2,0");
+        assert_eq!(by_index.resolve_card(), Some((2, 0)), "hw:2,0");
+
+        let by_index_without_dev = Collector::new(temp.root(), device_context("hw:2"));
+        assert_eq!(by_index_without_dev.resolve_card(), Some((2, 0)), "hw:2");
+
+        let by_name_without_dev = Collector::new(temp.root(), device_context("hw:CARD=U192k"));
+        assert_eq!(
+            by_name_without_dev.resolve_card(),
+            Some((2, 0)),
+            "hw:CARD=U192k"
+        );
 
         let missing = Collector::new(temp.root(), device_context("hw:CARD=Inexistant,DEV=0"));
         assert_eq!(missing.resolve_card(), None, "hw:CARD=Inexistant,DEV=0");
@@ -1435,6 +1479,76 @@ mod tests {
                 check.value.len() > "cannot read the card's interrupts: ".len(),
                 "{id} value has no error: {}",
                 check.value
+            );
+        }
+    }
+
+    #[test]
+    fn holder_reads_only_the_requested_device() {
+        let temp = TempRoot::new();
+        temp.write("proc", "asound/card0/id", "Test\n");
+        write_process(&temp, 4321, "pipewire");
+        write_status(&temp, 0, "pcm0p", "closed", None);
+        write_status(&temp, 0, "pcm0c", "closed", None);
+        write_status(&temp, 0, "pcm3p", "RUNNING", Some(4321));
+
+        let hw00 = holder_check_for(&temp, "hw:0,0");
+        assert_eq!(hw00.status, Status::Ok, "hw:0,0 status");
+        assert_eq!(hw00.value, "free", "hw:0,0 value");
+
+        let hw03 = holder_check_for(&temp, "hw:0,3");
+        assert_eq!(hw03.status, Status::Fail, "hw:0,3 status");
+        assert_eq!(hw03.value, "used by pipewire (pid 4321)", "hw:0,3 value");
+    }
+
+    #[test]
+    fn holder_without_dev_uses_device_zero() {
+        let temp = TempRoot::new();
+        temp.write("proc", "asound/card0/id", "Test\n");
+        write_process(&temp, 4321, "pipewire");
+        write_status(&temp, 0, "pcm0p", "closed", None);
+        write_status(&temp, 0, "pcm0c", "closed", None);
+        write_status(&temp, 0, "pcm3p", "RUNNING", Some(4321));
+
+        let by_name = holder_check_for(&temp, "hw:CARD=Test");
+        assert_eq!(by_name.status, Status::Ok, "hw:CARD=Test status");
+        assert_eq!(by_name.value, "free", "hw:CARD=Test value");
+
+        let by_index = holder_check_for(&temp, "hw:0");
+        assert_eq!(by_index.status, Status::Ok, "hw:0 status");
+        assert_eq!(by_index.value, "free", "hw:0 value");
+
+        let by_name_dev3 = holder_check_for(&temp, "hw:CARD=Test,DEV=3");
+        assert_eq!(by_name_dev3.status, Status::Fail, "DEV=3 status");
+        assert_eq!(
+            by_name_dev3.value, "used by pipewire (pid 4321)",
+            "DEV=3 value"
+        );
+    }
+
+    #[test]
+    fn threadirqs_follows_the_kernel_realtime_state() {
+        for (cmdline, realtime, status, value, recommendation) in [
+            ("quiet\n", "1\n", Status::Ok, "implied by PREEMPT_RT", None),
+            ("quiet threadirqs\n", "1\n", Status::Ok, "present", None),
+            (
+                "quiet\n",
+                "0\n",
+                Status::Hint,
+                "absent",
+                Some("threadirqs.absent"),
+            ),
+        ] {
+            let temp = TempRoot::new();
+            temp.write("sys", "kernel/realtime", realtime);
+            temp.write("proc", "cmdline", cmdline);
+            let report = Collector::new(temp.root(), context()).collect();
+            let check = find_check(&report, "cmdline.threadirqs");
+            assert_eq!(check.status, status, "realtime {realtime:?}, {cmdline:?}");
+            assert_eq!(check.value, value, "realtime {realtime:?}, {cmdline:?}");
+            assert_eq!(
+                check.recommendation_id, recommendation,
+                "realtime {realtime:?}, {cmdline:?}"
             );
         }
     }
@@ -1531,6 +1645,65 @@ mod tests {
         write_process(&temp, 301, "jackdbus");
         let check = servers_check(&temp);
         assert_eq!(check.value, "jack", "jack family: value");
+    }
+
+    fn seed_card_with_irq(temp: &TempRoot, affinity: &str) -> PathBuf {
+        let base = temp.0.join("sys");
+        let pci = base.join("devices/pci0000:00/0000:00:1f.3");
+        std::fs::create_dir_all(pci.join("msi_irqs")).unwrap();
+        std::fs::create_dir_all(base.join("bus/pci")).unwrap();
+        std::fs::write(pci.join("msi_irqs/128"), "").unwrap();
+        std::os::unix::fs::symlink(base.join("bus/pci"), pci.join("subsystem")).unwrap();
+        temp.link("sys", "class/sound/card0/device", &pci);
+        temp.write("proc", "asound/card0/id", "Test\n");
+        temp.write("sys", "kernel/irq/128/actions", "snd_hda\n");
+        temp.write("proc", "irq/128/effective_affinity_list", affinity)
+    }
+
+    fn affinity_check(temp: &TempRoot) -> SystemCheck {
+        let report = Collector::new(temp.root(), context()).collect();
+        find_check(&report, "irq.affinity").clone()
+    }
+
+    #[test]
+    fn irq_affinity_unreadable_is_unknown() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // SAFETY: geteuid has no arguments and no pointer outputs.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let temp = TempRoot::new();
+        let path = seed_card_with_irq(&temp, "0\n");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let check = affinity_check(&temp);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(check.status, Status::Unknown, "unreadable status");
+        assert_eq!(check.value, "unknown", "unreadable value");
+    }
+
+    #[test]
+    fn irq_affinity_empty_is_unknown() {
+        let temp = TempRoot::new();
+        seed_card_with_irq(&temp, "");
+        let check = affinity_check(&temp);
+        assert_eq!(check.status, Status::Unknown, "empty status");
+        assert_eq!(check.value, "unknown", "empty value");
+    }
+
+    #[test]
+    fn irq_affinity_valid_and_invalid_lists_keep_their_status() {
+        let temp = TempRoot::new();
+        seed_card_with_irq(&temp, "2\n");
+        let check = affinity_check(&temp);
+        assert_eq!(check.status, Status::Ok, "valid status");
+        assert_eq!(check.value, "not on the audio core", "valid value");
+
+        let temp = TempRoot::new();
+        seed_card_with_irq(&temp, "0-10000000000\n");
+        let check = affinity_check(&temp);
+        assert_eq!(check.status, Status::Unknown, "invalid status");
+        assert_eq!(check.value, "unknown", "invalid value");
     }
 
     #[test]

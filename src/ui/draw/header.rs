@@ -1,3 +1,6 @@
+//! The header (model, sound card, load and real-time state, in a wide, a
+//! medium and a narrow layout) and the screen title with its trace badge.
+
 use std::sync::atomic::Ordering;
 
 use ratatui::layout::{Alignment, Rect};
@@ -5,6 +8,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Padding, Paragraph};
 use ratatui::Frame;
 
+use crate::audio::trace::TraceState;
 use crate::rt;
 use crate::telemetry::FormatCode;
 use crate::text::clean_text;
@@ -15,7 +19,10 @@ use crate::ui::{
 };
 
 impl App {
-    #[expect(clippy::too_many_lines, reason = "long function, split planned")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "three layouts that share their data; the interface is redesigned in 0.4, see docs/ROADMAP.md"
+    )]
     pub(in crate::ui) fn draw_header(
         &self,
         frame: &mut Frame<'_>,
@@ -244,13 +251,12 @@ impl App {
                     rt_text
                 )));
                 lines.push(Line::from(format!(
-                    "Loader {}  •  Loads {}/{}  •  Audio alloc {}/{}  •  engine {}",
+                    "Loader {}  •  Loads {}/{}  •  Audio alloc {}/{}",
                     if loader_alive { "active" } else { "stopped" },
                     model_loads,
                     model_failures,
                     audio_allocs,
-                    audio_deallocs,
-                    engine_state_label(engine_state)
+                    audio_deallocs
                 )));
             }
         } else {
@@ -283,10 +289,137 @@ impl App {
             .border_style(border)
             .padding(Padding::horizontal(1))
             .title_alignment(Alignment::Center)
-            .title(format!(
-                " nam-tui {} \"{}\"  •  NAM guitar processor ",
-                self.version, self.codename
-            ));
+            .title(screen_title(
+                &self.version,
+                &self.codename,
+                trace_badge(self.trace_state),
+                area.width,
+            ))
+            .title_bottom(format!(" engine {} ", engine_state_label(engine_state)));
         frame.render_widget(Paragraph::new(Text::from(lines)).block(block), area);
+    }
+}
+
+/// The tagline, kept only when the whole title fits between the border
+/// corners: `width` is the whole block, and ratatui reserves one column for
+/// each corner.
+const TAGLINE: &str = "  •  NAM guitar processor";
+
+/// The badge shown in the title while a `--trace` capture runs.
+fn trace_badge(state: TraceState) -> Option<&'static str> {
+    match state {
+        TraceState::Off => None,
+        TraceState::Recording => Some("TRACE"),
+        TraceState::Full => Some("TRACE full"),
+        TraceState::Restarted => Some("TRACE stopped"),
+    }
+}
+
+/// The block title: ` nam-tui {version} "{codename}"`, then the badge when
+/// there is one, then the tagline when the whole title (trailing space
+/// included) fits in `width - 2` columns.  When even the badge-less head does
+/// not fit, it is returned as it is and ratatui truncates it.
+fn screen_title(version: &str, codename: &str, badge: Option<&str>, width: u16) -> String {
+    let mut head = format!(" nam-tui {version} \"{codename}\"");
+    if let Some(badge) = badge {
+        head.push_str("  ");
+        head.push_str(badge);
+    }
+    let with_tagline = format!("{head}{TAGLINE} ");
+    if display_width(&with_tagline) <= usize::from(width.saturating_sub(2)) {
+        with_tagline
+    } else {
+        head.push(' ');
+        head
+    }
+}
+
+/// Display width of a title part, in characters rather than bytes.
+fn display_width(text: &str) -> usize {
+    text.chars().count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The literals below are the visible title, copied from the specification.
+    // Their lengths are asserted with `chars().count()` because the title is
+    // measured in display columns, not bytes.
+
+    #[test]
+    fn title_keeps_the_tagline_at_eighty_columns() {
+        assert_eq!(
+            screen_title("0.3.0-dev.3", "Finländaren", None, 80),
+            " nam-tui 0.3.0-dev.3 \"Finländaren\"  •  NAM guitar processor "
+        );
+        assert_eq!(
+            screen_title("0.3.0-dev.3", "Finländaren", None, 80)
+                .chars()
+                .count(),
+            60
+        );
+    }
+
+    #[test]
+    fn title_drops_the_tagline_at_sixty_columns() {
+        assert_eq!(
+            screen_title("0.3.0-dev.3", "Finländaren", None, 60),
+            " nam-tui 0.3.0-dev.3 \"Finländaren\" "
+        );
+        assert_eq!(
+            screen_title("0.3.0-dev.3", "Finländaren", None, 60)
+                .chars()
+                .count(),
+            35
+        );
+    }
+
+    #[test]
+    fn title_keeps_the_badge_before_the_tagline() {
+        assert_eq!(
+            screen_title("0.3.0-dev.3", "Finländaren", Some("TRACE stopped"), 80),
+            " nam-tui 0.3.0-dev.3 \"Finländaren\"  TRACE stopped  •  NAM guitar processor "
+        );
+        assert_eq!(
+            screen_title("0.3.0-dev.3", "Finländaren", Some("TRACE stopped"), 80)
+                .chars()
+                .count(),
+            75
+        );
+    }
+
+    #[test]
+    fn title_keeps_the_badge_without_the_tagline_at_sixty_columns() {
+        assert_eq!(
+            screen_title("0.3.0-dev.3", "Finländaren", Some("TRACE stopped"), 60),
+            " nam-tui 0.3.0-dev.3 \"Finländaren\"  TRACE stopped "
+        );
+        assert_eq!(
+            screen_title("0.3.0-dev.3", "Finländaren", Some("TRACE stopped"), 60)
+                .chars()
+                .count(),
+            50
+        );
+    }
+
+    #[test]
+    fn title_switches_exactly_at_sixty_two_columns() {
+        assert_eq!(
+            screen_title("0.3.0-dev.3", "Finländaren", None, 62),
+            " nam-tui 0.3.0-dev.3 \"Finländaren\"  •  NAM guitar processor "
+        );
+        assert_eq!(
+            screen_title("0.3.0-dev.3", "Finländaren", None, 61),
+            " nam-tui 0.3.0-dev.3 \"Finländaren\" "
+        );
+    }
+
+    #[test]
+    fn title_returns_the_head_as_is_when_it_does_not_fit() {
+        assert_eq!(
+            screen_title("0.3.0-dev.3", "Finländaren", None, 20),
+            " nam-tui 0.3.0-dev.3 \"Finländaren\" "
+        );
     }
 }

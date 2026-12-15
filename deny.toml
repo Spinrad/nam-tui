@@ -3,6 +3,7 @@ yanked = "deny"
 
 [licenses]
 confidence-threshold = 0.8
+# Keep in step with accepted in about.toml.
 allow = [
   "MIT",
   "Apache-2.0",

@@ -3,7 +3,7 @@
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked                        │|
 │ DSP 10.0%  p99 0.0%  max 0 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0                                     │|
 │ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                                    │|
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘|
+└─────────────────────────────────────────────────── engine running ───────────────────────────────────────────────────┘|
  Amp | DSP | Cabinet | Audio | Model | Presets | System                                                                 |
 ┌────────────────── Signal ──────────────────┐┌─────────────────────────── Settings — Audio ───────────────────────────┐|
 │ Input    -7.5 dB  █████████████████████░░░ ││   Device           hw:CARD=U192k,DEV=0                                 │|

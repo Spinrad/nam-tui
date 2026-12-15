@@ -1,6 +1,6 @@
 //! Per-page content of the settings panel (`App::draw_page`).
 //!
-//! Mechanical split of the former `draw_page` match arms (R4-01).  The frame,
+//! Split out of the former `draw_page` match, one module per page.  The frame,
 //! title, list widget and paragraph widget stay in `ui::App`.
 
 pub(crate) mod amp;
@@ -13,12 +13,32 @@ pub(crate) mod system;
 
 use std::sync::atomic::Ordering;
 
-use crate::nam::model::{DeclaredFacts, FixedText};
+use crate::nam::model::{DeclaredFacts, FixedText, TrainingDelay, TrainingDelayWarnings};
 use crate::ui::App;
 
 fn optional_f32(bits: u32) -> Option<f32> {
     let value = f32::from_bits(bits);
     value.is_finite().then_some(value)
+}
+
+fn training_delay(
+    telemetry: &crate::telemetry::Telemetry,
+) -> (TrainingDelay, TrainingDelayWarnings) {
+    let delay = TrainingDelay::from_telemetry(
+        telemetry.model_training_delay.load(Ordering::Relaxed),
+        telemetry
+            .model_training_delay_samples
+            .load(Ordering::Relaxed),
+    );
+    let warnings = TrainingDelayWarnings {
+        disagreement_too_high: telemetry
+            .model_training_delay_disagreement
+            .load(Ordering::Relaxed),
+        matches_lookahead: telemetry
+            .model_training_delay_lookahead
+            .load(Ordering::Relaxed),
+    };
+    (delay, warnings)
 }
 
 /// Values shared by several page descriptions, computed once per draw exactly
@@ -38,7 +58,6 @@ pub(super) struct PageData {
     pub(super) model_file_name: String,
     pub(super) model_format: String,
     pub(super) model_quality_count: u8,
-    pub(super) model_memory_bytes: u64,
     pub(super) model_input_mult_adj: f32,
     pub(super) model_output_mult_adj: f32,
     pub(super) rt_cpu: i32,
@@ -86,6 +105,8 @@ impl PageData {
                 .model_training_esr
                 .load(Ordering::Relaxed),
         );
+        let (model_training_delay, model_training_delay_warnings) =
+            training_delay(&app.engine.telemetry);
         let declared = DeclaredFacts {
             has_metadata: model_has_metadata,
             name: FixedText::from_text(&model_name),
@@ -97,17 +118,14 @@ impl PageData {
             output_dbu: model_output_dbu,
             loudness: model_loudness,
             training_esr: model_training_esr,
+            training_delay: model_training_delay,
+            training_delay_warnings: model_training_delay_warnings,
         };
         let model_format = app.engine.telemetry.model_format.read();
         let model_quality_count = app
             .engine
             .telemetry
             .model_quality_count
-            .load(Ordering::Relaxed);
-        let model_memory_bytes = app
-            .engine
-            .telemetry
-            .model_memory_bytes
             .load(Ordering::Relaxed);
         let model_input_mult_adj = f32::from_bits(
             app.engine
@@ -181,7 +199,6 @@ impl PageData {
             model_file_name,
             model_format,
             model_quality_count,
-            model_memory_bytes,
             model_input_mult_adj,
             model_output_mult_adj,
             rt_cpu,

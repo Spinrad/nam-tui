@@ -289,6 +289,7 @@ pub(crate) fn draw(
     area: Rect,
     report: Option<&SystemReport>,
     selected: usize,
+    no_color: bool,
 ) {
     let block = Block::default()
         .borders(Borders::ALL)
@@ -370,7 +371,7 @@ pub(crate) fn draw(
     }
 
     let list = List::new(items)
-        .highlight_style(theme::FOCUS)
+        .highlight_style(theme::selection(no_color))
         .highlight_symbol("> ");
     let mut state = ListState::default();
     state.select(selected_item);
@@ -396,7 +397,10 @@ pub(crate) fn draw(
 }
 
 #[cfg(test)]
-#[expect(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a test module: one function per case"
+)]
 mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
@@ -651,7 +655,7 @@ mod tests {
         let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).expect("terminal");
         terminal
-            .draw(|frame| draw(frame, frame.area(), report, selected))
+            .draw(|frame| draw(frame, frame.area(), report, selected, false))
             .expect("draw");
         terminal.backend().buffer().clone()
     }

@@ -55,6 +55,20 @@ pub(crate) fn publish_facts(
     telemetry
         .model_training_esr
         .store(optional_bits(facts.training_esr), Ordering::Relaxed);
+    telemetry
+        .model_training_delay
+        .store(facts.training_delay.tag(), Ordering::Relaxed);
+    telemetry
+        .model_training_delay_samples
+        .store(facts.training_delay.samples(), Ordering::Relaxed);
+    telemetry.model_training_delay_disagreement.store(
+        facts.training_delay_warnings.disagreement_too_high,
+        Ordering::Relaxed,
+    );
+    telemetry.model_training_delay_lookahead.store(
+        facts.training_delay_warnings.matches_lookahead,
+        Ordering::Relaxed,
+    );
     telemetry.model_file_name.write(facts.file_name.as_bytes());
     telemetry.model_format.write(facts.format.as_bytes());
     telemetry
@@ -63,9 +77,6 @@ pub(crate) fn publish_facts(
     telemetry
         .model_quality_count
         .store(facts.quality_count, Ordering::Relaxed);
-    telemetry
-        .model_memory_bytes
-        .store(facts.memory_bytes, Ordering::Relaxed);
     telemetry
         .model_input_mult_adj
         .store(facts.input_mult_adj.to_bits(), Ordering::Relaxed);
@@ -409,13 +420,27 @@ impl<'a> ModelManager<'a> {
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    pub fn resampler_latency(&self, host_rate: u32) -> u32 {
+    pub fn resampler_latency(&self) -> u32 {
         self.slot
             .current
             .iter()
             .chain(self.slot.fading.iter())
-            .filter_map(|model| model.resampler.as_ref())
-            .map(|resampler| resampler.latency_samples(host_rate))
+            .map(|model| model.resampler_latency_frames)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Host-frame delay the dry path needs to line up with the rendered
+    /// models, before the cabinet latency is added.  It follows the slower of
+    /// the two chains during a crossfade, and each chain counts its own
+    /// conversion: resampler or oversampling.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn dry_delay_latency(&self, factor: u8) -> u32 {
+        self.slot
+            .current
+            .iter()
+            .chain(self.slot.fading.iter())
+            .map(|model| model.chain_latency(factor))
             .max()
             .unwrap_or(0)
     }
@@ -507,17 +532,16 @@ impl<'a> ModelManager<'a> {
             LoadOutcome::Loaded(loaded) => {
                 let kind = self.pending_load_kind.take();
                 let quality = loaded.quality;
-                if self.slot.install(loaded) {
-                    self.load_in_progress = false;
-                    self.quality_change_at = None;
-                    self.quality_disabled = false;
-                    self.quality_notice_shown = false;
-                    if kind == Some(LoadKind::Quality) {
-                        self.adaptive.reset(self.rt_status);
-                    }
-                    self.governor.on_model_installed(quality, Instant::now());
-                    self.publish(engine);
+                self.slot.install(loaded);
+                self.load_in_progress = false;
+                self.quality_change_at = None;
+                self.quality_disabled = false;
+                self.quality_notice_shown = false;
+                if kind == Some(LoadKind::Quality) {
+                    self.adaptive.reset(self.rt_status);
                 }
+                self.governor.on_model_installed(quality, Instant::now());
+                self.publish(engine);
             }
             LoadOutcome::Failed { kind, message } => {
                 self.pending_load_kind = None;
@@ -531,7 +555,9 @@ impl<'a> ModelManager<'a> {
                     self.quality_change_at = None;
                 }
                 if self.slot.current.is_some() {
-                    engine.telemetry.set_model_state(ModelState::Active);
+                    // The playing model never stopped: put its header back,
+                    // then report the failure below.
+                    self.publish(engine);
                 } else {
                     engine.telemetry.set_model_state(ModelState::Failed);
                     engine.telemetry.model_arch.clear();
@@ -676,7 +702,6 @@ impl<'a> ModelManager<'a> {
         quality: f32,
         kind: LoadKind,
     ) -> bool {
-        self.pending_load_kind = None;
         if !engine.loader_alive.load(Ordering::Acquire) {
             engine
                 .telemetry
@@ -719,6 +744,8 @@ impl<'a> ModelManager<'a> {
         }
 
         self.load_in_progress = true;
+        // The kind belongs to the load in progress: only an accepted request
+        // may change it, and the refusal paths above leave it untouched.
         self.pending_load_kind = Some(kind);
         self.quality_change_at = None;
         if self.slot.current.is_none() {
@@ -796,7 +823,7 @@ impl<'a, const N: usize> ModelSlot<'a, N> {
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    fn install(&mut self, new: Box<LoadedNam>) -> bool {
+    fn install(&mut self, new: Box<LoadedNam>) {
         self.drain_parking();
         if let Some(old) = self.current.take() {
             if let Some(previous_fade) = self.fading.replace(old) {
@@ -805,7 +832,6 @@ impl<'a, const N: usize> ModelSlot<'a, N> {
             self.fade_remaining = MODEL_FADE_FRAMES;
         }
         self.current = Some(new);
-        true
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -905,7 +931,7 @@ mod tests {
         assert!(retired_tx.push(synthetic_model("/tmp/fill.nam")).is_ok());
         let mut slot = ModelSlot::new(&mut retired_tx);
         for index in 0..6 {
-            assert!(slot.install(synthetic_model(&format!("/tmp/m{index}.nam"))));
+            slot.install(synthetic_model(&format!("/tmp/m{index}.nam")));
         }
         slot.advance_fade(MODEL_FADE_FRAMES);
         slot.advance_fade(MODEL_FADE_FRAMES);
@@ -918,8 +944,8 @@ mod tests {
         let (mut retired_tx, mut retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
         {
             let mut slot = ModelSlot::new(&mut retired_tx);
-            assert!(slot.install(synthetic_model("/tmp/a.nam")));
-            assert!(slot.install(synthetic_model("/tmp/b.nam")));
+            slot.install(synthetic_model("/tmp/a.nam"));
+            slot.install(synthetic_model("/tmp/b.nam"));
             assert!(retired_rx.is_empty());
             assert_eq!(
                 slot.fading.as_ref().map(|model| model.path.display()),
@@ -989,7 +1015,7 @@ mod tests {
 
     #[test]
     fn installing_a_model_with_metadata_does_not_allocate_on_audio() {
-        use crate::nam::model::{FixedText, ModelFacts};
+        use crate::nam::model::{FixedText, ModelFacts, TrainingDelay, TrainingDelayWarnings};
 
         let engine = EngineShared::new();
         engine.loader_alive.store(true, Ordering::Release);
@@ -1018,10 +1044,14 @@ mod tests {
         facts.output_dbu = Some(12.3);
         facts.loudness = Some(-20.0);
         facts.training_esr = Some(0.1334);
+        facts.training_delay = TrainingDelay::Calibrated(-17);
+        facts.training_delay_warnings = TrainingDelayWarnings {
+            disagreement_too_high: true,
+            matches_lookahead: false,
+        };
         facts.file_name = FixedText::from_text("metadata.nam");
         facts.format = FixedText::from_text(".nam");
         facts.quality_steps = 2;
-        facts.memory_bytes = 123_456;
         model.facts = facts;
         assert!(outcomes_tx.push(LoadOutcome::Loaded(model)).is_ok());
 
@@ -1051,6 +1081,112 @@ mod tests {
             engine.telemetry.model_quality_steps.load(Ordering::Relaxed),
             2
         );
+        assert_eq!(
+            engine
+                .telemetry
+                .model_training_delay
+                .load(Ordering::Relaxed),
+            2
+        );
+        assert_eq!(
+            engine
+                .telemetry
+                .model_training_delay_samples
+                .load(Ordering::Relaxed),
+            -17
+        );
+        assert!(engine
+            .telemetry
+            .model_training_delay_disagreement
+            .load(Ordering::Relaxed));
+        assert!(!engine
+            .telemetry
+            .model_training_delay_lookahead
+            .load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn publish_facts_carries_each_training_delay_variant() {
+        use crate::nam::model::{TrainingDelay, TrainingDelayWarnings};
+
+        let engine = EngineShared::new();
+        for (delay, warnings, tag, samples, disagreement, lookahead) in [
+            (
+                TrainingDelay::NotDeclared,
+                TrainingDelayWarnings::default(),
+                0,
+                0,
+                false,
+                false,
+            ),
+            (
+                TrainingDelay::NotDetected,
+                TrainingDelayWarnings::default(),
+                1,
+                0,
+                false,
+                false,
+            ),
+            (
+                TrainingDelay::Calibrated(-17),
+                TrainingDelayWarnings {
+                    disagreement_too_high: true,
+                    matches_lookahead: false,
+                },
+                2,
+                -17,
+                true,
+                false,
+            ),
+            (
+                TrainingDelay::Manual(12),
+                TrainingDelayWarnings {
+                    disagreement_too_high: false,
+                    matches_lookahead: true,
+                },
+                3,
+                12,
+                false,
+                true,
+            ),
+        ] {
+            let mut facts = facts_named("Delay");
+            facts.training_delay = delay;
+            facts.training_delay_warnings = warnings;
+            publish_facts(&engine.telemetry, &facts);
+            assert_eq!(
+                engine
+                    .telemetry
+                    .model_training_delay
+                    .load(Ordering::Relaxed),
+                tag,
+                "{delay:?}"
+            );
+            assert_eq!(
+                engine
+                    .telemetry
+                    .model_training_delay_samples
+                    .load(Ordering::Relaxed),
+                samples,
+                "{delay:?}"
+            );
+            assert_eq!(
+                engine
+                    .telemetry
+                    .model_training_delay_disagreement
+                    .load(Ordering::Relaxed),
+                disagreement,
+                "{delay:?}"
+            );
+            assert_eq!(
+                engine
+                    .telemetry
+                    .model_training_delay_lookahead
+                    .load(Ordering::Relaxed),
+                lookahead,
+                "{delay:?}"
+            );
+        }
     }
 
     #[test]
@@ -1111,6 +1247,110 @@ mod tests {
             .is_ok());
         manager.poll(&engine, 128);
         assert_eq!(manager.adaptive.state(), AdaptiveState::Full);
+    }
+
+    #[test]
+    fn a_refused_request_keeps_the_kind_of_the_load_in_progress() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        engine
+            .controls
+            .set_adaptive_mode(AdaptiveComputeMode::Aggressive);
+        let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (mut outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+        manager
+            .adaptive
+            .set_mode(AdaptiveComputeMode::Aggressive, &rt_status);
+        for _ in 0..3 {
+            manager
+                .adaptive
+                .update(100_000, 100_000, 48_000, &rt_status);
+        }
+        assert_eq!(manager.adaptive.state(), AdaptiveState::Reduced);
+
+        let quality = ModelPath::from_path(Path::new("/tmp/quality.nam")).expect("path");
+        let other = ModelPath::from_path(Path::new("/tmp/other.nam")).expect("path");
+        assert!(manager.request(&engine, quality, 0.5, LoadKind::Quality));
+        assert!(!manager.request(&engine, other, 1.0, LoadKind::User));
+
+        assert!(outcomes_tx
+            .push(LoadOutcome::Loaded(synthetic_model("/tmp/quality.nam")))
+            .is_ok());
+        manager.poll(&engine, 128);
+        assert_eq!(manager.adaptive.state(), AdaptiveState::Full);
+    }
+
+    #[test]
+    fn a_failed_load_puts_the_playing_model_back_in_the_header() {
+        use crate::nam::model::FixedText;
+
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (mut outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+
+        let mut model = synthetic_model("/tmp/a.nam");
+        let mut facts = facts_named("Model A");
+        facts.file_name = FixedText::from_text("a.nam");
+        model.facts = facts;
+        assert!(outcomes_tx.push(LoadOutcome::Loaded(model)).is_ok());
+        manager.poll(&engine, 128);
+        assert_eq!(engine.telemetry.model_path.read(), "/tmp/a.nam");
+
+        let other = ModelPath::from_path(Path::new("/tmp/b.nam")).expect("path");
+        assert!(manager.request(&engine, other, 0.25, LoadKind::User));
+        assert_eq!(engine.telemetry.model_path.read(), "/tmp/b.nam");
+
+        crate::alloc_audit::enter_audio();
+        let before_allocations = crate::alloc_audit::allocations();
+        let before_deallocations = crate::alloc_audit::deallocations();
+        assert!(outcomes_tx
+            .push(LoadOutcome::Failed {
+                kind: LoadKind::User,
+                message: FixedText::from_text("failed: bad model"),
+            })
+            .is_ok());
+        manager.poll(&engine, 128);
+        let after_allocations = crate::alloc_audit::allocations();
+        let after_deallocations = crate::alloc_audit::deallocations();
+        crate::alloc_audit::leave_audio();
+
+        assert_eq!(after_allocations, before_allocations);
+        assert_eq!(after_deallocations, before_deallocations);
+        assert_eq!(engine.telemetry.model_path.read(), "/tmp/a.nam");
+        assert_eq!(engine.telemetry.model_arch.read(), "Linear");
+        assert_eq!(engine.telemetry.model_topology.read(), "test");
+        assert_eq!(engine.telemetry.model_name.read(), "Model A");
+        assert_eq!(engine.telemetry.model_file_name.read(), "a.nam");
+        assert_eq!(
+            f32::from_bits(engine.telemetry.applied_quality.load(Ordering::Relaxed)),
+            1.0
+        );
+        assert!(!engine.telemetry.quality_supported.load(Ordering::Relaxed));
+        assert_eq!(engine.telemetry.model_state(), ModelState::Active);
+        assert_eq!(engine.telemetry.model_message.read(), "failed: bad model");
     }
 
     #[test]
@@ -1349,7 +1589,46 @@ mod tests {
 
     #[test]
     fn quality_reload_debounce_ignores_short_bursts() {
-        assert!(QUALITY_DEBOUNCE >= Duration::from_secs(1));
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let (mut requests_tx, mut requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (_outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+        let mut model = synthetic_model("/tmp/quality.nam");
+        model.supports_quality = true;
+        manager.slot.install(model);
+        engine.controls.set_quality(0.5);
+
+        // All these polls are close together, well inside the debounce, so the
+        // pending change must not reach the loader.
+        for _ in 0..3 {
+            manager.poll_quality(&engine, 128);
+            assert!(
+                requests_rx.is_empty(),
+                "a quality change inside the debounce reached the loader"
+            );
+        }
+
+        // Once the debounce has elapsed, the pending change is sent, once.
+        manager.quality_change_at =
+            Some(Instant::now() - QUALITY_DEBOUNCE - Duration::from_millis(1));
+        manager.poll_quality(&engine, 128);
+        let request = requests_rx
+            .pop()
+            .expect("a quality reload after the debounce");
+        assert_eq!(request.kind, LoadKind::Quality);
+        assert_eq!(request.quality, 0.5);
+        assert!(requests_rx.is_empty(), "more than one reload was sent");
     }
 
     #[test]
@@ -1397,8 +1676,8 @@ mod tests {
     fn fade_ramp_is_monotonic_and_retires_after_duration() {
         let (mut retired_tx, mut retired_rx) = SpscQueue::<Box<LoadedNam>, 4>::new().split();
         let mut slot = ModelSlot::new(&mut retired_tx);
-        assert!(slot.install(synthetic_model("/tmp/a.nam")));
-        assert!(slot.install(synthetic_model("/tmp/b.nam")));
+        slot.install(synthetic_model("/tmp/a.nam"));
+        slot.install(synthetic_model("/tmp/b.nam"));
         let (start, step, remaining) = slot.fade_state().expect("fade");
         assert_eq!(remaining, MODEL_FADE_FRAMES);
         assert!((start - 0.0).abs() < 1.0e-6);
@@ -1413,7 +1692,7 @@ mod tests {
     }
 
     fn facts_named(name: &str) -> crate::nam::model::ModelFacts {
-        use crate::nam::model::{FixedText, ModelFacts};
+        use crate::nam::model::{FixedText, ModelFacts, TrainingDelay, TrainingDelayWarnings};
 
         let mut facts = ModelFacts::empty();
         facts.has_metadata = true;
@@ -1426,11 +1705,15 @@ mod tests {
         facts.output_dbu = Some(8.0);
         facts.loudness = Some(-18.5);
         facts.training_esr = Some(0.125);
+        facts.training_delay = TrainingDelay::Manual(12);
+        facts.training_delay_warnings = TrainingDelayWarnings {
+            disagreement_too_high: true,
+            matches_lookahead: true,
+        };
         facts.file_name = FixedText::from_text("stale.nam");
         facts.format = FixedText::from_text(".nam");
         facts.quality_steps = 2;
         facts.quality_count = 3;
-        facts.memory_bytes = 1_048_576;
         facts.input_mult_adj = 1.5;
         facts.output_mult_adj = 0.5;
         facts
@@ -1448,11 +1731,23 @@ mod tests {
         assert!(f32::from_bits(telemetry.model_output_dbu.load(Ordering::Relaxed)).is_nan());
         assert!(f32::from_bits(telemetry.model_loudness.load(Ordering::Relaxed)).is_nan());
         assert!(f32::from_bits(telemetry.model_training_esr.load(Ordering::Relaxed)).is_nan());
+        assert_eq!(telemetry.model_training_delay.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            telemetry
+                .model_training_delay_samples
+                .load(Ordering::Relaxed),
+            0
+        );
+        assert!(!telemetry
+            .model_training_delay_disagreement
+            .load(Ordering::Relaxed));
+        assert!(!telemetry
+            .model_training_delay_lookahead
+            .load(Ordering::Relaxed));
         assert_eq!(telemetry.model_file_name.read(), "");
         assert_eq!(telemetry.model_format.read(), "");
         assert_eq!(telemetry.model_quality_steps.load(Ordering::Relaxed), 0);
         assert_eq!(telemetry.model_quality_count.load(Ordering::Relaxed), 0);
-        assert_eq!(telemetry.model_memory_bytes.load(Ordering::Relaxed), 0);
         assert_eq!(
             f32::from_bits(telemetry.model_input_mult_adj.load(Ordering::Relaxed)),
             1.0
@@ -1520,5 +1815,105 @@ mod tests {
 
         assert_eq!(engine.telemetry.model_state(), ModelState::None);
         assert_facts_are_empty(&engine);
+    }
+
+    /// A 44.1 kHz model on a 48 kHz host: its chain is the resampler alone.
+    fn resampled_model(path: &str) -> Box<LoadedNam> {
+        use neural_amp_modeler_rs::dsp::resampler::NamResampler;
+
+        let system = SystemSnapshot::capture();
+        let json = br#"{"version":"0.7.0","architecture":"Linear",
+            "config":{"receptive_field":1,"bias":false},"weights":[1.0],
+            "sample_rate":44100}"#;
+        let mut pair =
+            load_and_build_model_from_bytes(json, &system, false, LoadOptions::default())
+                .expect("synthetic 44.1 kHz model");
+        let model = pair.model_l.take().expect("model");
+        let resampler = NamResampler::new_simple(48_000, 44_100).expect("resampler");
+        Box::new(
+            LoadedNam::for_test(model, 44_100, None, Path::new(path)).with_resampler(resampler, 7),
+        )
+    }
+
+    #[test]
+    fn dry_delay_follows_the_slower_chain_during_a_crossfade() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (mut outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+        assert_eq!(manager.dry_delay_latency(1), 0);
+
+        // Host-rate model first: its chain is 2x/4x oversampling.
+        assert!(outcomes_tx
+            .push(LoadOutcome::Loaded(synthetic_model("/tmp/oversampled.nam")))
+            .is_ok());
+        manager.poll(&engine, 128);
+        // Then a 44.1 kHz model: its chain is the 7-frame resampler. The
+        // oversampled model fades out over 480 frames.
+        assert!(outcomes_tx
+            .push(LoadOutcome::Loaded(resampled_model("/tmp/resampled.nam")))
+            .is_ok());
+        manager.poll(&engine, 128);
+        assert!(manager.fade_state().is_some(), "the models crossfade");
+
+        // The slower chain is the oversampled one, not the resampler.
+        assert_eq!(manager.dry_delay_latency(1), 12);
+        assert_eq!(manager.dry_delay_latency(2), 18);
+
+        manager.advance_fade(MODEL_FADE_FRAMES);
+        assert!(manager.fade_state().is_none(), "the crossfade is over");
+        // Only the resampled chain remains.
+        assert_eq!(manager.dry_delay_latency(1), 7);
+        assert_eq!(manager.dry_delay_latency(2), 7);
+    }
+
+    #[test]
+    fn dry_delay_follows_the_slower_chain_when_the_resampled_model_fades_out() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (mut outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+
+        assert!(outcomes_tx
+            .push(LoadOutcome::Loaded(resampled_model("/tmp/resampled.nam")))
+            .is_ok());
+        manager.poll(&engine, 128);
+        assert!(outcomes_tx
+            .push(LoadOutcome::Loaded(synthetic_model("/tmp/oversampled.nam")))
+            .is_ok());
+        manager.poll(&engine, 128);
+        assert!(manager.fade_state().is_some(), "the models crossfade");
+
+        // The resampled model fades out while the oversampled one is current.
+        assert_eq!(manager.dry_delay_latency(1), 12);
+        assert_eq!(manager.dry_delay_latency(2), 18);
+
+        manager.advance_fade(MODEL_FADE_FRAMES);
+        assert!(manager.fade_state().is_none(), "the crossfade is over");
+        // Only the oversampled chain remains.
+        assert_eq!(manager.dry_delay_latency(1), 12);
+        assert_eq!(manager.dry_delay_latency(2), 18);
     }
 }

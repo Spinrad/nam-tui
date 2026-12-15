@@ -1,18 +1,19 @@
 # Hardware test protocol
 
-Basic tests have been run on a Behringer **UMC202HD** (48 kHz, periods of 128
-and 256 frames, buffers of 2 to 4 periods). The rest of this protocol is still
+Basic tests have been run on a Behringer **UMC202HD** (48 kHz, periods from 16
+to 256 frames, buffers of 2 to 4 periods). The rest of this protocol is still
 to be run on real hardware. Results are only recorded from actual
 measurements.
 
 ## What to record
 
 - Exact audio interface and firmware version.
-- ALSA card (`/proc/asound/cards`) and driver (`/proc/asound/card*/id`).
+- ALSA card and driver (`/proc/asound/cards`).
 - Kernel (`uname -a`), distribution, ALSA version (`pkg-config --modversion alsa`).
 - CPU and AVX2/FMA support (`lscpu`), Rust version (≥ 1.99), nam-tui commit.
-- Exact model (name, `.nam` or `.namb`, architecture A1/A2/LSTM/ConvNet/Linear,
-  native rate, size).
+- Exact model (name, `.nam` or `.namb`, architecture: WaveNet A1 sizes such as
+  standard or lite, the A2 slimmable WaveNet with its Full and Lite sizes, LSTM,
+  ConvNet or Linear; native rate, size).
 - Configuration: rate, requested period, periods, and the period and buffer
   actually negotiated (shown in the interface and logged).
 - Effective SCHED_FIFO, priority and `mlock`.
@@ -48,9 +49,12 @@ For each supported combination:
 - buffers of 2 and 3 periods;
 - a real A2 model, not an empty loop.
 
-Let it run for several minutes, then record from the interface:
+Let it run for several minutes with `--metrics-json metrics.json`. Record the
+average DSP load, the p99 and the maximum shown in the header (the maximum
+appears only when the terminal is at least 100 columns wide and 28 lines high),
+then from the snapshot:
 
-- average DSP load, p50, p95, p99, p99.9 and maximum;
+- p50, p95 and p99.9 block times and the maximum processing time;
 - capture and playback xruns;
 - discarded frames and late cycles;
 - external CPU load (`top`, `pidstat`) when useful.

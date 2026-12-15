@@ -8,4 +8,4 @@ typescript*
 /nam-tui-*.tar.gz
 /dist/*
 /public-repo/
-/mutants.out/
+/mutants.out*/

@@ -45,10 +45,6 @@ pub(super) const SELECTED: Style = Style::new()
     .bg(Color::DarkGray)
     .fg(Color::White)
     .add_modifier(Modifier::BOLD);
-/// Modifier-only highlight (System list selection).
-pub(super) const FOCUS: Style = Style::new()
-    .add_modifier(Modifier::BOLD)
-    .add_modifier(Modifier::UNDERLINED);
 /// Page or System frame.
 pub(super) const FRAME: Style = Style::new().fg(Color::Blue);
 

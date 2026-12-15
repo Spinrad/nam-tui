@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
+use crate::audio::trace::{Clock, StageStats};
 use crate::cli::Config;
 use crate::shared::{lock, EngineShared};
 
@@ -14,7 +15,6 @@ struct Snapshot {
     schema_version: u32,
     generated_unix_seconds: u64,
     package_version: &'static str,
-    metrics_enabled: bool,
     config: ConfigSnapshot,
     audio: AudioSnapshot,
     model_profile: String,
@@ -112,16 +112,13 @@ struct KernelSnapshot {
 }
 
 impl Snapshot {
-    fn capture(engine: &EngineShared, config: &Config) -> Self {
+    fn capture<C: Clock>(
+        engine: &EngineShared,
+        config: &Config,
+        stats: Option<&StageStats<C>>,
+    ) -> Self {
         let t = &engine.telemetry;
         let blocks = t.blocks.load(Ordering::Relaxed);
-        let average = |sum: &std::sync::atomic::AtomicU64| {
-            if blocks == 0 {
-                0.0
-            } else {
-                sum.load(Ordering::Relaxed) as f64 / blocks as f64
-            }
-        };
         let cpu = t.rt_cpu.load(Ordering::Relaxed);
         let session_active = t.sample_rate.load(Ordering::Relaxed) != 0;
         let period = match t.period_frames.load(Ordering::Relaxed) {
@@ -164,7 +161,6 @@ impl Snapshot {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
             package_version: env!("CARGO_PKG_VERSION"),
-            metrics_enabled: t.metrics_enabled.load(Ordering::Relaxed),
             config: ConfigSnapshot {
                 device,
                 period,
@@ -203,14 +199,14 @@ impl Snapshot {
             },
             model_profile: t.model_profile.read(),
             stages: Stages {
-                input_avg_ns: average(&t.stage_input_ns),
-                input_max_ns: t.stage_input_max_ns.load(Ordering::Relaxed),
-                inference_avg_ns: average(&t.stage_inference_ns),
-                inference_max_ns: t.stage_inference_max_ns.load(Ordering::Relaxed),
-                cab_avg_ns: average(&t.stage_cab_ns),
-                cab_max_ns: t.stage_cab_max_ns.load(Ordering::Relaxed),
-                output_avg_ns: average(&t.stage_output_ns),
-                output_max_ns: t.stage_output_max_ns.load(Ordering::Relaxed),
+                input_avg_ns: stats.map_or(0.0, |stats| stats.input().average_ns()),
+                input_max_ns: stats.map_or(0, |stats| stats.input().max_ns()),
+                inference_avg_ns: stats.map_or(0.0, |stats| stats.inference().average_ns()),
+                inference_max_ns: stats.map_or(0, |stats| stats.inference().max_ns()),
+                cab_avg_ns: stats.map_or(0.0, |stats| stats.cabinet().average_ns()),
+                cab_max_ns: stats.map_or(0, |stats| stats.cabinet().max_ns()),
+                output_avg_ns: stats.map_or(0.0, |stats| stats.output().average_ns()),
+                output_max_ns: stats.map_or(0, |stats| stats.output().max_ns()),
             },
             rt: RtSnapshot {
                 policy: t.rt_policy.load(Ordering::Relaxed),
@@ -286,12 +282,13 @@ fn irq_lines() -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn write_snapshot(
+pub fn write_snapshot<C: Clock>(
     engine: &EngineShared,
     config: &Config,
+    stats: Option<&StageStats<C>>,
     path: &Path,
 ) -> std::result::Result<(), String> {
-    let snapshot = Snapshot::capture(engine, config);
+    let snapshot = Snapshot::capture(engine, config, stats);
     let json = serde_json::to_vec_pretty(&snapshot)
         .map_err(|error| format!("metrics serialization: {error}"))?;
     if let Some(parent) = path.parent() {
@@ -306,6 +303,7 @@ pub fn write_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::trace::{FakeClock, MonotonicClock, Stage, StageStats, Tracer};
 
     #[test]
     fn snapshot_can_be_written_to_disk() {
@@ -313,7 +311,7 @@ mod tests {
         let config = Config::default();
         let path =
             std::env::temp_dir().join(format!("nam-tui-metrics-{}.json", std::process::id()));
-        write_snapshot(&engine, &config, &path).expect("write");
+        write_snapshot::<MonotonicClock>(&engine, &config, None, &path).expect("write");
         let text = std::fs::read_to_string(&path).expect("read");
         let value: serde_json::Value = serde_json::from_str(&text).expect("json");
         assert_eq!(value["schema_version"], 1);
@@ -323,17 +321,51 @@ mod tests {
     #[test]
     fn snapshot_is_valid_json() {
         let engine = EngineShared::new();
-        engine
-            .telemetry
-            .metrics_enabled
-            .store(true, Ordering::Relaxed);
         engine.telemetry.record_cycle(1000);
         let config = Config::default();
-        let snapshot = Snapshot::capture(&engine, &config);
+        let snapshot = Snapshot::capture::<MonotonicClock>(&engine, &config, None);
         let json = serde_json::to_value(snapshot).expect("json");
         assert_eq!(json["schema_version"], 1);
         assert_eq!(json["audio"]["blocks"], 1);
         assert!(json["kernel"]["osrelease"].is_string());
+    }
+
+    #[test]
+    fn stage_stats_are_published_in_the_snapshot() {
+        let engine = EngineShared::new();
+        let config = Config::default();
+        // Two blocks: input 10 then 20, inference 500 then 400, cabinet 100
+        // then 200, output 200 then 600.
+        let mut stats = StageStats::new(FakeClock::new(&[
+            1000, 1010, 1510, 1610, 1810, 5000, 5020, 5420, 5620, 6220,
+        ]));
+        for _ in 0..2 {
+            for stage in [
+                Stage::Wait,
+                Stage::Read,
+                Stage::Input,
+                Stage::Model,
+                Stage::Fade,
+                Stage::Cab,
+                Stage::Mix,
+                Stage::Out,
+                Stage::WaitOut,
+                Stage::Write,
+                Stage::End,
+            ] {
+                stats.mark(stage);
+            }
+        }
+        let json =
+            serde_json::to_value(Snapshot::capture(&engine, &config, Some(&stats))).expect("json");
+        assert_eq!(json["stages"]["input_avg_ns"].as_f64(), Some(15.0));
+        assert_eq!(json["stages"]["input_max_ns"], 20);
+        assert_eq!(json["stages"]["inference_avg_ns"].as_f64(), Some(450.0));
+        assert_eq!(json["stages"]["inference_max_ns"], 500);
+        assert_eq!(json["stages"]["cab_avg_ns"].as_f64(), Some(150.0));
+        assert_eq!(json["stages"]["cab_max_ns"], 200);
+        assert_eq!(json["stages"]["output_avg_ns"].as_f64(), Some(400.0));
+        assert_eq!(json["stages"]["output_max_ns"], 600);
     }
 
     #[test]
@@ -343,7 +375,9 @@ mod tests {
             engine.telemetry.record_cycle(ns);
         }
         let config = Config::default();
-        let json = serde_json::to_value(Snapshot::capture(&engine, &config)).expect("json");
+        let json =
+            serde_json::to_value(Snapshot::capture::<MonotonicClock>(&engine, &config, None))
+                .expect("json");
         let percentiles = engine.telemetry.percentiles();
         assert_eq!(
             json["audio"]["p50_us"].as_f64(),
@@ -376,13 +410,17 @@ mod tests {
             .telemetry
             .sample_rate
             .store(48_000, Ordering::Relaxed);
-        let active = serde_json::to_value(Snapshot::capture(&engine, &config)).expect("json");
+        let active =
+            serde_json::to_value(Snapshot::capture::<MonotonicClock>(&engine, &config, None))
+                .expect("json");
         assert_eq!(active["config"]["input_channel"], 3);
         assert_eq!(active["config"]["rt_hardening"], true);
         assert_eq!(active["config"]["rt_priority"], 70);
 
         engine.telemetry.sample_rate.store(0, Ordering::Relaxed);
-        let idle = serde_json::to_value(Snapshot::capture(&engine, &config)).expect("json");
+        let idle =
+            serde_json::to_value(Snapshot::capture::<MonotonicClock>(&engine, &config, None))
+                .expect("json");
         assert_eq!(idle["config"]["input_channel"], 1);
         assert_eq!(idle["config"]["rt_hardening"], false);
         assert_eq!(idle["config"]["rt_priority"], 40);
@@ -404,13 +442,16 @@ mod tests {
             .telemetry
             .sample_rate
             .store(48_000, Ordering::Relaxed);
-        let json = serde_json::to_value(Snapshot::capture(&engine, &config)).expect("json");
+        let json =
+            serde_json::to_value(Snapshot::capture::<MonotonicClock>(&engine, &config, None))
+                .expect("json");
         assert_eq!(json["config"]["period"], 64);
         assert_eq!(json["config"]["buffer"], 128);
         assert_eq!(json["config"]["rate"], 48_000);
 
         let idle = EngineShared::new();
-        let json = serde_json::to_value(Snapshot::capture(&idle, &config)).expect("json");
+        let json = serde_json::to_value(Snapshot::capture::<MonotonicClock>(&idle, &config, None))
+            .expect("json");
         assert_eq!(json["config"]["period"], 256);
         assert_eq!(json["config"]["buffer"], 512);
         assert_eq!(json["config"]["rate"], 48_000);

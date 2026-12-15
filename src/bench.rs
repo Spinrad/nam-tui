@@ -14,6 +14,7 @@ use neural_amp_modeler_rs::prelude::*;
 use serde::Serialize;
 
 use crate::audio::gate::{Gate, GateSettings};
+use crate::audio::trace::STAGE_STATS_CLOCK_READS;
 use crate::cli::Config;
 use crate::error::{AppError, Result};
 use crate::models;
@@ -149,7 +150,7 @@ pub fn run(config: &Config) -> Result<()> {
         cpu_cur_freq_khz,
         tsc_hz_est,
         timer_overhead_ns,
-        stage_timer_overhead_ns: timer_overhead_ns * 8.0,
+        stage_timer_overhead_ns: stage_timer_overhead(timer_overhead_ns),
         cases,
         container,
         silence,
@@ -597,6 +598,10 @@ fn measure_timer_overhead() -> f64 {
     start.elapsed().as_nanos() as f64 / iterations as f64
 }
 
+fn stage_timer_overhead(timer_overhead_ns: f64) -> f64 {
+    timer_overhead_ns * f64::from(STAGE_STATS_CLOCK_READS)
+}
+
 fn estimate_tsc_hz() -> f64 {
     let start_cycles = read_cycles();
     let start = Instant::now();
@@ -703,6 +708,22 @@ mod tests {
         assert_eq!(percentile(&mut [1.0, 2.0, 3.0, 4.0, 100.0], 0.5), 3.0);
         let mut empty: [f64; 0] = [];
         assert_eq!(percentile(&mut empty, 0.95), 0.0);
+    }
+
+    #[test]
+    fn bench_run_propagates_a_model_load_error() {
+        let config = Config {
+            model: Some(std::path::PathBuf::from("tests/fixtures/models/absent.nam")),
+            bench: true,
+            ..Config::default()
+        };
+        assert!(run(&config).is_err());
+    }
+
+    #[test]
+    fn bench_stage_timer_overhead_covers_five_clock_reads() {
+        assert_eq!(stage_timer_overhead(10.0), 50.0);
+        assert_eq!(stage_timer_overhead(0.0), 0.0);
     }
 
     #[test]

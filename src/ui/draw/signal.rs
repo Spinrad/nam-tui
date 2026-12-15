@@ -1,3 +1,6 @@
+//! The Signal panel: input and output levels, clip counters and the history of
+//! the processing time.
+
 use std::sync::atomic::Ordering;
 
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};

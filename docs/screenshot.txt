@@ -1,10 +1,12 @@
+Every screen below is drawn by the test suite from made-up data: test models, a test sound card and a made-up System report. It shows the layout, not a real machine.
+
 == Amp ==
-┌─────────────────── nam-tui 0.3.0-dev.3 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.4 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
 │ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                │
-└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+└───────────────────────────────────────── engine running ─────────────────────────────────────────┘
  Amp | DSP | Cabinet | Audio | Model | Presets | System                                             
 ┌────────────── Signal ──────────────┐┌────────────────────── Settings — Amp ──────────────────────┐
 │ Input    -7.5 dB  ██████████████░░ ││ > Input            -6.0 dB                                 │
@@ -31,12 +33,12 @@
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == DSP ==
-┌─────────────────── nam-tui 0.3.0-dev.3 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.4 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
 │ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                │
-└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+└───────────────────────────────────────── engine running ─────────────────────────────────────────┘
  Amp | DSP | Cabinet | Audio | Model | Presets | System                                             
 ┌────────────── Signal ──────────────┐┌────────────────────── Settings — DSP ──────────────────────┐
 │ Input    -7.5 dB  ██████████████░░ ││ > Gate             OFF                                     │
@@ -63,12 +65,12 @@
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Cabinet ==
-┌─────────────────── nam-tui 0.3.0-dev.3 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.4 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
 │ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                │
-└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+└───────────────────────────────────────── engine running ─────────────────────────────────────────┘
  Amp | DSP | Cabinet | Audio | Model | Presets | System                                             
 ┌────────────── Signal ──────────────┐┌──────────────────── Settings — Cabinet ────────────────────┐
 │ Input    -7.5 dB  ██████████████░░ ││ > IR               cabinet-demo.wav                        │
@@ -95,12 +97,12 @@
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Audio ==
-┌─────────────────── nam-tui 0.3.0-dev.3 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.4 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
 │ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                │
-└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+└───────────────────────────────────────── engine running ─────────────────────────────────────────┘
  Amp | DSP | Cabinet | Audio | Model | Presets | System                                             
 ┌────────────── Signal ──────────────┐┌───────────────────── Settings — Audio ─────────────────────┐
 │ Input    -7.5 dB  ██████████████░░ ││   Device           hw:CARD=U192k,DEV=0                     │
@@ -127,12 +129,12 @@
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Model ==
-┌─────────────────── nam-tui 0.3.0-dev.3 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.4 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
 │ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                │
-└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+└───────────────────────────────────────── engine running ─────────────────────────────────────────┘
  Amp | DSP | Cabinet | Audio | Model | Presets | System                                             
 ┌────────────── Signal ──────────────┐┌───────────────────── Settings — Model ─────────────────────┐
 │ Input    -7.5 dB  ██████████████░░ ││ > Choose           Enter                                   │
@@ -159,12 +161,12 @@
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Presets ==
-┌─────────────────── nam-tui 0.3.0-dev.3 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.4 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
 │ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                │
-└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+└───────────────────────────────────────── engine running ─────────────────────────────────────────┘
  Amp | DSP | Cabinet | Audio | Model | Presets | System                                             
 ┌────────────── Signal ──────────────┐┌──────────────────── Settings — Presets ────────────────────┐
 │ Input    -7.5 dB  ██████████████░░ ││ > Save             s / Enter                               │
@@ -191,17 +193,17 @@
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == System ==
-┌─────────────────── nam-tui 0.3.0-dev.3 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.4 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
 │ Loader active  •  Loads 4/0  •  Audio alloc 0/0  •  RT SCHED_FIFO 70  •  mlock ON                │
-└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+└───────────────────────────────────────── engine running ─────────────────────────────────────────┘
  Amp | DSP | Cabinet | Audio | Model | Presets | System                                             
 ┌────────────── Signal ──────────────┐┌────────────────────────── System ──────────────────────────┐
 │ Input    -7.5 dB  ██████████████░░ ││   Kernel                                                   │
 │ Output   -8.6 dB  ██████████████░░ ││ > Info    Kernel: 6.8.0-31-generic                         │
-│ Clip 0/0  •  OS 4x  •  CAB on      ││   OK      Preemption model: PREEMPT voluntary              │
+│ Clip 0/0  •  OS 4x  •  CAB on      ││   Warning Preemption model: PREEMPT voluntary              │
 │ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Tip     threadirqs: not enabled                          │
 │ ┌ DSP load — 9.1% avg ───────────┐ ││   CPU                                                      │
 │ │                                │ ││   Warning Governor (audio core): powersave (epp performanc │
@@ -214,7 +216,7 @@
 │ │                                │ ││ ────────────────────────────────────────────────────────── │
 │ │                                │ ││ Kernel: 6.8.0-31-generic                                   │
 │ │================================│ ││ Source: test                                               │
-│ └────────────────────────────────┘ ││ 1 warning, 1 tip.                                          │
+│ └────────────────────────────────┘ ││ 2 warnings, 1 tip.                                         │
 └────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
 ┌ Status ──────────────────────────────────────────────────────────────────────────────────────────┐
 │ > 7 models found.                                                                                │

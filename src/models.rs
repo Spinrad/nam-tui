@@ -13,8 +13,8 @@ use crate::ipc::MODEL_PATH_MAX;
 
 pub const MODEL_EXTENSIONS: [&str; 2] = ["nam", "namb"];
 pub const MAX_MODEL_PATH_BYTES: usize = MODEL_PATH_MAX - 1;
-const MAX_SCAN_DEPTH: usize = 8;
-const MAX_SCAN_ENTRIES: usize = 5000;
+pub(crate) const MAX_SCAN_DEPTH: usize = 8;
+pub(crate) const MAX_SCAN_ENTRIES: usize = 5000;
 
 #[derive(Debug, Clone)]
 pub struct ModelEntry {
@@ -27,6 +27,25 @@ pub struct ModelEntry {
 }
 
 impl ModelEntry {
+    /// Builds an entry for `path`, found under `root`.
+    pub(crate) fn from_path(root: &Path, path: PathBuf) -> Self {
+        let name = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let relative = path.strip_prefix(root).unwrap_or(&path);
+        let search_text = relative
+            .with_extension("")
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        Self {
+            path,
+            name,
+            root: root.to_path_buf(),
+            search_text,
+        }
+    }
+
     pub fn display_path(&self) -> String {
         self.path
             .strip_prefix(&self.root)
@@ -149,24 +168,8 @@ fn scan_dir(
         let path = entry.path();
         if file_type.is_dir() {
             scan_dir(root, &path, depth + 1, entries, seen, visited);
-        } else if file_type.is_file() && is_nam_file(&path) {
-            let name = path
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.display().to_string());
-            if seen.insert(path.clone()) {
-                let relative = path.strip_prefix(root).unwrap_or(&path);
-                let search_text = relative
-                    .with_extension("")
-                    .to_string_lossy()
-                    .to_ascii_lowercase();
-                entries.push(ModelEntry {
-                    path,
-                    name,
-                    root: root.to_path_buf(),
-                    search_text,
-                });
-            }
+        } else if file_type.is_file() && is_nam_file(&path) && seen.insert(path.clone()) {
+            entries.push(ModelEntry::from_path(root, path));
         }
     }
 }
@@ -233,6 +236,17 @@ mod tests {
     }
 
     #[test]
+    fn a_path_over_the_model_limit_is_rejected_before_the_filesystem() {
+        use std::os::unix::ffi::OsStrExt;
+        let mut bytes = vec![b'x'; crate::ipc::MODEL_PATH_MAX];
+        let len = bytes.len();
+        bytes[len - 4..].copy_from_slice(b".nam");
+        let path = Path::new(std::ffi::OsStr::from_bytes(&bytes));
+        let error = validate_model_path(path).expect_err("over the limit");
+        assert!(error.to_string().contains("exceeds"), "{error}");
+    }
+
+    #[test]
     fn validates_extension_and_existence() {
         let root = temp_root("validate");
         let good = root.join("model.nam");
@@ -251,5 +265,28 @@ mod tests {
     #[test]
     fn empty_roots_yield_empty_list() {
         assert!(scan_models(&[]).is_empty());
+    }
+
+    #[test]
+    fn scan_stops_after_the_maximum_depth() {
+        let root = temp_root("depth");
+        let mut deep = root.clone();
+        for _ in 0..=MAX_SCAN_DEPTH {
+            deep.push("d");
+        }
+        fs::create_dir_all(&deep).expect("deep dir");
+        fs::write(deep.join("deep.nam"), b"x").expect("deep model");
+        assert!(scan_models(std::slice::from_ref(&root)).is_empty());
+
+        let mut shallow = root.clone();
+        for _ in 0..MAX_SCAN_DEPTH {
+            shallow.push("d");
+        }
+        fs::write(shallow.join("shallow.nam"), b"x").expect("shallow model");
+        let entries = scan_models(std::slice::from_ref(&root));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "shallow");
+
+        fs::remove_dir_all(&root).expect("cleanup");
     }
 }

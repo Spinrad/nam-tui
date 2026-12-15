@@ -1,3 +1,5 @@
+//! The model, IR and sound-card selectors, drawn as windows over the page.
+
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{

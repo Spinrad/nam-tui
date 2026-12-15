@@ -1,5 +1,6 @@
 //! Unit tests for the extracted real-time block path.
 use super::*;
+use crate::audio::trace::TraceStateCell;
 
 #[cfg(test)]
 mod golden_audio_tests {
@@ -98,6 +99,7 @@ mod golden_audio_tests {
 mod block_processor_tests {
     use super::*;
     use crate::alsa::pcm::SampleFormat;
+    use crate::audio::trace::NoTrace;
     use crate::ipc::SpscQueue;
     use crate::nam::{LoadOutcome, LoadRequest};
     use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
@@ -167,7 +169,10 @@ mod block_processor_tests {
                 std::path::Path::new("/tmp/resampled-44100.nam"),
             )
             .with_os_window(MAX_MODEL_BLOCK as usize)
-            .with_resampler(NamResampler::new_simple(RATE, 44_100).expect("resampler"))
+            .with_resampler(
+                NamResampler::new_simple(RATE, 44_100).expect("resampler"),
+                12,
+            )
             .with_resample_carry(MAX_MODEL_BLOCK as usize + 512)
             .with_architecture(pair.architecture)
             .with_topology("resampled")
@@ -204,10 +209,6 @@ mod block_processor_tests {
     {
         let engine = EngineShared::new();
         engine.loader_alive.store(true, Ordering::Release);
-        engine
-            .telemetry
-            .metrics_enabled
-            .store(true, Ordering::Relaxed);
 
         let rt_status = RtStatusFlags::new();
         let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
@@ -235,7 +236,11 @@ mod block_processor_tests {
         assert!(models.current().is_some(), "fixture did not install");
         if cab_enabled {
             cab_requests_tx
-                .push(CabCommand::Set(cabinet(), 4))
+                .push(CabCommand::Set {
+                    ir_align_samples: 0,
+                    adapter: cabinet(),
+                    ir_len: 4,
+                })
                 .unwrap_or_else(|_| panic!("cab command queue full"));
         }
         cab.poll(&mut cab_requests_rx);
@@ -289,7 +294,7 @@ mod block_processor_tests {
                 &mut cab,
                 &mut dry_delay,
                 &rt_status,
-                Some(Instant::now()),
+                &mut NoTrace,
             );
             if audit {
                 alloc_audit::leave_audio();
@@ -817,7 +822,7 @@ mod block_processor_tests {
                 &mut cab,
                 &mut dry_delay,
                 &rt_status,
-                None,
+                &mut NoTrace,
             );
             for chunk in buffers.playback_raw[..needed].as_chunks::<4>().0 {
                 output.push(f32::from_le_bytes(*chunk));
@@ -891,6 +896,7 @@ mod transitions_tests {
     use super::*;
     use crate::alloc_audit;
     use crate::alsa::pcm::SampleFormat;
+    use crate::audio::trace::{FakeClock, NoTrace, RingTrace, StopReason, Tracer};
     use crate::ipc::{Producer, SpscQueue};
     use crate::nam::{LoadOutcome, LoadRequest};
     use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
@@ -950,7 +956,15 @@ mod transitions_tests {
         C: Fn(usize, &EngineShared, &mut Producer<CabCommand, 2>),
         I: Fn(usize, &mut [f32]),
     {
-        run_with_model_inner(model, blocks, controls, input, false, |_, _, _| {})
+        run_with_model_inner(
+            model,
+            blocks,
+            controls,
+            input,
+            false,
+            |_, _, _| {},
+            &mut NoTrace,
+        )
     }
 
     /// Same as [`run_with_model`], calling `observe` after each block.
@@ -966,7 +980,7 @@ mod transitions_tests {
         I: Fn(usize, &mut [f32]),
         O: FnMut(usize, &EngineShared, &[f32]),
     {
-        run_with_model_inner(model, blocks, controls, input, false, observe)
+        run_with_model_inner(model, blocks, controls, input, false, observe, &mut NoTrace)
     }
 
     /// Runs the identity model with the audio allocation detector armed.
@@ -975,16 +989,39 @@ mod transitions_tests {
         C: Fn(usize, &EngineShared, &mut Producer<CabCommand, 2>),
         I: Fn(usize, &mut [f32]),
     {
-        run_with_model_inner(identity(), blocks, controls, input, true, |_, _, _| {})
+        run_without_allocating_with(blocks, controls, input, &mut NoTrace)
     }
 
-    fn run_with_model_inner<C, I, O>(
+    /// Same as [`run_without_allocating`] with an explicit tracer.
+    fn run_without_allocating_with<C, I, T: Tracer>(
+        blocks: usize,
+        controls: C,
+        input: I,
+        trace: &mut T,
+    ) -> Vec<f32>
+    where
+        C: Fn(usize, &EngineShared, &mut Producer<CabCommand, 2>),
+        I: Fn(usize, &mut [f32]),
+    {
+        run_with_model_inner(
+            identity(),
+            blocks,
+            controls,
+            input,
+            true,
+            |_, _, _| {},
+            trace,
+        )
+    }
+
+    fn run_with_model_inner<C, I, O, T: Tracer>(
         model: Box<LoadedNam>,
         blocks: usize,
         controls: C,
         input: I,
         audit: bool,
         mut observe: O,
+        trace: &mut T,
     ) -> Vec<f32>
     where
         C: Fn(usize, &EngineShared, &mut Producer<CabCommand, 2>),
@@ -1046,7 +1083,7 @@ mod transitions_tests {
                 &mut cab,
                 &mut dry_delay,
                 &rt_status,
-                None,
+                trace,
             );
             let start = left.len();
             for chunk in buffers.playback_raw[..needed].as_chunks::<8>().0 {
@@ -1077,7 +1114,11 @@ mod transitions_tests {
                 engine.controls.set_bypass(true);
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
-                    let _ = cab_tx.push(CabCommand::Set(cabinet(), 128));
+                    let _ = cab_tx.push(CabCommand::Set {
+                        ir_align_samples: 0,
+                        adapter: cabinet(),
+                        ir_len: 128,
+                    });
                 }
                 engine.controls.set_cab_enabled(!(10..50).contains(&index));
             },
@@ -1099,18 +1140,22 @@ mod transitions_tests {
         );
     }
 
-    /// f1a: cutting the cabinet while bypassed must not step the audible dry
+    /// Cutting the cabinet while bypassed must not step the audible dry
     /// signal.  The partition latency is 2048 frames, so a retarget of the dry
     /// delay would move the read point by 42 ms in one sample.
     #[test]
-    fn f1a_cabinet_cut_while_bypassed_keeps_the_dry_signal_continuous() {
+    fn cabinet_cut_while_bypassed_keeps_the_dry_signal_continuous() {
         let out = run(
             60,
             |index, engine, cab_tx| {
                 engine.controls.set_bypass(true);
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
-                    let _ = cab_tx.push(CabCommand::Set(cabinet_with_partition(2048), 128));
+                    let _ = cab_tx.push(CabCommand::Set {
+                        ir_align_samples: 0,
+                        adapter: cabinet_with_partition(2048),
+                        ir_len: 128,
+                    });
                 }
                 if index == 30 {
                     engine.controls.set_cab_enabled(false);
@@ -1125,11 +1170,11 @@ mod transitions_tests {
         );
     }
 
-    /// f1b: enabling the cabinet while bypassed must not step the dry signal
+    /// Enabling the cabinet while bypassed must not step the dry signal
     /// either; this replays the previous 2048 frames when the read point moves
     /// backwards.
     #[test]
-    fn f1b_cabinet_enable_while_bypassed_keeps_the_dry_signal_continuous() {
+    fn cabinet_enable_while_bypassed_keeps_the_dry_signal_continuous() {
         let out = run(
             60,
             |index, engine, cab_tx| {
@@ -1137,7 +1182,11 @@ mod transitions_tests {
                 engine.controls.set_cab_enabled(false);
                 if index == 30 {
                     engine.controls.set_cab_enabled(true);
-                    let _ = cab_tx.push(CabCommand::Set(cabinet_with_partition(2048), 128));
+                    let _ = cab_tx.push(CabCommand::Set {
+                        ir_align_samples: 0,
+                        adapter: cabinet_with_partition(2048),
+                        ir_len: 128,
+                    });
                 }
             },
             sine,
@@ -1149,18 +1198,22 @@ mod transitions_tests {
         );
     }
 
-    /// f1c: the pending dry delay must be applied while the dry signal is
+    /// The pending dry delay must be applied while the dry signal is
     /// inaudible, so that engaging bypass plays the input delayed by the
     /// current chain latency (2x oversampling, 12 frames, no cabinet).
     #[test]
-    fn f1c_bypass_plays_the_input_at_the_current_dry_delay() {
+    fn bypass_plays_the_input_at_the_current_dry_delay() {
         let out = run(
             40,
             |index, engine, cab_tx| {
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
                     engine.controls.set_oversample(1);
-                    let _ = cab_tx.push(CabCommand::Set(cabinet_with_partition(2048), 128));
+                    let _ = cab_tx.push(CabCommand::Set {
+                        ir_align_samples: 0,
+                        adapter: cabinet_with_partition(2048),
+                        ir_len: 128,
+                    });
                 }
                 if index == 8 {
                     engine.controls.set_cab_enabled(false);
@@ -1187,18 +1240,22 @@ mod transitions_tests {
         }
     }
 
-    /// f1d: when a chain change is held during bypass, the release crossfade
+    /// When a chain change is held during bypass, the release crossfade
     /// mixes two different alignments.  The step must stay bounded by the
     /// steady slopes it mixes, not by the size of the delay change.
     #[test]
-    fn f1d_release_after_a_held_dry_delay_keeps_the_step_bounded() {
+    fn release_after_a_held_dry_delay_keeps_the_step_bounded() {
         let out = run(
             48,
             |index, engine, cab_tx| {
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
                     engine.controls.set_oversample(1);
-                    let _ = cab_tx.push(CabCommand::Set(cabinet_with_partition(2048), 128));
+                    let _ = cab_tx.push(CabCommand::Set {
+                        ir_align_samples: 0,
+                        adapter: cabinet_with_partition(2048),
+                        ir_len: 128,
+                    });
                 }
                 if index == 8 {
                     engine.controls.set_bypass(true);
@@ -1223,18 +1280,22 @@ mod transitions_tests {
         );
     }
 
-    /// g1: a chain change in the same block as the bypass engagement must use
+    /// A chain change in the same block as the bypass engagement must use
     /// the new delay.  The dry weight is zero at the start of that block, and
     /// the first dry sample enters the mix at 1/480, so the change is faded in.
     #[test]
-    fn g1_chain_change_on_bypass_engagement_uses_the_new_dry_delay() {
+    fn chain_change_on_bypass_engagement_uses_the_new_dry_delay() {
         let out = run(
             40,
             |index, engine, cab_tx| {
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
                     engine.controls.set_oversample(1);
-                    let _ = cab_tx.push(CabCommand::Set(cabinet_with_partition(2048), 128));
+                    let _ = cab_tx.push(CabCommand::Set {
+                        ir_align_samples: 0,
+                        adapter: cabinet_with_partition(2048),
+                        ir_len: 128,
+                    });
                 }
                 if index == 8 {
                     engine.controls.set_cab_enabled(false);
@@ -1259,20 +1320,24 @@ mod transitions_tests {
         }
     }
 
-    /// g2: a session that starts in bypass must use the full chain delay from
+    /// A session that starts in bypass must use the full chain delay from
     /// its first block.  The delay line is zero-primed, so there is no audible
     /// history to jump.  The cabinet latency is a property of its convolution
     /// partition and is known as soon as the cab is installed, before the
     /// level warm-up finishes.
     #[test]
-    fn g2_bypassed_session_start_uses_the_full_chain_delay() {
+    fn bypassed_session_start_uses_the_full_chain_delay() {
         let out = run(
             40,
             |index, engine, cab_tx| {
                 engine.controls.set_bypass(true);
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
-                    let _ = cab_tx.push(CabCommand::Set(cabinet_with_partition(2048), 128));
+                    let _ = cab_tx.push(CabCommand::Set {
+                        ir_align_samples: 0,
+                        adapter: cabinet_with_partition(2048),
+                        ir_len: 128,
+                    });
                 }
             },
             sine,
@@ -1293,17 +1358,21 @@ mod transitions_tests {
         }
     }
 
-    /// g3: releasing bypass after a bypassed session start must not step more
+    /// Releasing bypass after a bypassed session start must not step more
     /// than the steady signals it crossfades.
     #[test]
-    fn g3_release_after_a_bypassed_session_start_keeps_the_step_bounded() {
+    fn release_after_a_bypassed_session_start_keeps_the_step_bounded() {
         let out = run(
             48,
             |index, engine, cab_tx| {
                 engine.controls.set_bypass(index < 20);
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
-                    let _ = cab_tx.push(CabCommand::Set(cabinet_with_partition(2048), 128));
+                    let _ = cab_tx.push(CabCommand::Set {
+                        ir_align_samples: 0,
+                        adapter: cabinet_with_partition(2048),
+                        ir_len: 128,
+                    });
                 }
             },
             sine,
@@ -1340,7 +1409,10 @@ mod transitions_tests {
                 std::path::Path::new("/tmp/resampled-44100.nam"),
             )
             .with_os_window(max_block)
-            .with_resampler(NamResampler::new_simple(RATE, 44_100).expect("resampler"))
+            .with_resampler(
+                NamResampler::new_simple(RATE, 44_100).expect("resampler"),
+                12,
+            )
             .with_resample_carry(max_block + 512)
             .with_architecture(pair.architecture)
             .with_topology("resampled")
@@ -1447,7 +1519,11 @@ mod transitions_tests {
             move |index, engine, cab_tx| {
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
-                    let _ = cab_tx.push(CabCommand::Set(cabinet(), ir_len));
+                    let _ = cab_tx.push(CabCommand::Set {
+                        ir_align_samples: 0,
+                        adapter: cabinet(),
+                        ir_len,
+                    });
                 }
                 if index == switch_at {
                     engine.controls.set_oversample(factor);
@@ -1477,12 +1553,12 @@ mod transitions_tests {
         Box::new(CabSimAdapter::new(Box::new(conv)).expect("adapter"))
     }
 
-    /// r1: a 2x switch with a 2048-frame cabinet partition must not step the
+    /// A 2x switch with a 2048-frame cabinet partition must not step the
     /// output.  The new oversampling filters start from silence; if that
     /// start-up reaches the cabinet, its impulse response carries it past the
     /// end of the fade.
     #[test]
-    fn r1_oversampling_switch_2x_with_a_long_cabinet_partition_is_smooth() {
+    fn oversampling_switch_2x_with_a_long_cabinet_partition_is_smooth() {
         let out =
             run_oversampling_switch_with_cabinet(1, || cabinet_with_partition(2048), 128, 30, 60);
         let block = BLOCK as usize;
@@ -1494,9 +1570,9 @@ mod transitions_tests {
         );
     }
 
-    /// r2: the same scenario at 4x.
+    /// The same scenario at 4x.
     #[test]
-    fn r2_oversampling_switch_4x_with_a_long_cabinet_partition_is_smooth() {
+    fn oversampling_switch_4x_with_a_long_cabinet_partition_is_smooth() {
         let out =
             run_oversampling_switch_with_cabinet(2, || cabinet_with_partition(2048), 128, 30, 60);
         let block = BLOCK as usize;
@@ -1508,12 +1584,12 @@ mod transitions_tests {
         );
     }
 
-    /// r3: the same switch with a realistic 4096-sample IR and the production
+    /// The same switch with a realistic 4096-sample IR and the production
     /// 64-frame partition.  The IR needs 4096 samples of warm-up, so the switch
     /// happens at block 50, once the cabinet is settled; steady is measured just
     /// before it and the fade-in ends at block 62.
     #[test]
-    fn r3_realistic_ir_oversampling_switch_is_smooth_after_the_transition() {
+    fn realistic_ir_oversampling_switch_is_smooth_after_the_transition() {
         let out = run_oversampling_switch_with_cabinet(1, realistic_cabinet, 4096, 50, 80);
         let block = BLOCK as usize;
         let steady = max_step(&out[40 * block..50 * block]);
@@ -1524,11 +1600,11 @@ mod transitions_tests {
         );
     }
 
-    /// c1: replacing a settled IR with a realistic 4096-sample IR must not
+    /// Replacing a settled IR with a realistic 4096-sample IR must not
     /// step the output, and once the fade is over the output must equal the
     /// settled convolution of the new IR (the engine has its full history).
     #[test]
-    fn c1_replacing_an_ir_with_a_realistic_one_has_no_step() {
+    fn replacing_an_ir_with_a_realistic_one_has_no_step() {
         let block = BLOCK as usize;
         let blocks = 80;
         let replacement = std::cell::RefCell::new(Some(realistic_cabinet()));
@@ -1537,11 +1613,19 @@ mod transitions_tests {
             move |index, engine, cab_tx| {
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
-                    let _ = cab_tx.push(CabCommand::Set(cabinet(), 128));
+                    let _ = cab_tx.push(CabCommand::Set {
+                        ir_align_samples: 0,
+                        adapter: cabinet(),
+                        ir_len: 128,
+                    });
                 }
                 if index == 20 {
                     if let Some(cab) = replacement.borrow_mut().take() {
-                        let _ = cab_tx.push(CabCommand::Set(cab, 4096));
+                        let _ = cab_tx.push(CabCommand::Set {
+                            ir_align_samples: 0,
+                            adapter: cab,
+                            ir_len: 4096,
+                        });
                     }
                 }
             },
@@ -1554,7 +1638,11 @@ mod transitions_tests {
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
                     if let Some(cab) = reference_cab.borrow_mut().take() {
-                        let _ = cab_tx.push(CabCommand::Set(cab, 4096));
+                        let _ = cab_tx.push(CabCommand::Set {
+                            ir_align_samples: 0,
+                            adapter: cab,
+                            ir_len: 4096,
+                        });
                     }
                 }
             },
@@ -1579,10 +1667,10 @@ mod transitions_tests {
         );
     }
 
-    /// c2: cutting and re-enabling a realistic 4096-sample IR must not step
+    /// Cutting and re-enabling a realistic 4096-sample IR must not step
     /// the output; the warmed-up engine has its history back before the fade.
     #[test]
-    fn c2_reenabling_a_realistic_ir_has_no_step() {
+    fn reenabling_a_realistic_ir_has_no_step() {
         let block = BLOCK as usize;
         let blocks = 120;
         let cab = std::cell::RefCell::new(Some(realistic_cabinet()));
@@ -1592,7 +1680,11 @@ mod transitions_tests {
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
                     if let Some(cab) = cab.borrow_mut().take() {
-                        let _ = cab_tx.push(CabCommand::Set(cab, 4096));
+                        let _ = cab_tx.push(CabCommand::Set {
+                            ir_align_samples: 0,
+                            adapter: cab,
+                            ir_len: 4096,
+                        });
                     }
                 }
                 if index == 50 {
@@ -1617,7 +1709,11 @@ mod transitions_tests {
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
                     if let Some(cab) = reference_cab.borrow_mut().take() {
-                        let _ = cab_tx.push(CabCommand::Set(cab, 4096));
+                        let _ = cab_tx.push(CabCommand::Set {
+                            ir_align_samples: 0,
+                            adapter: cab,
+                            ir_len: 4096,
+                        });
                     }
                 }
             },
@@ -1633,6 +1729,501 @@ mod transitions_tests {
         assert!(
             worst <= 1.0e-4,
             "re-enabled output differs from the settled convolution by {worst:.6}"
+        );
+    }
+
+    /// The largest sample-to-sample step of the 200 Hz, 0.5 test sine.  That
+    /// sine is the established signal before each transition, so the cutoff
+    /// and the re-enable must not step it by more than 1.5x.
+    const SINE_STEP: f32 = 0.013089595;
+
+    /// Switching the cabinet off during the warm-up of a replacement must
+    /// start the 480-sample deactivation at once, from the current output,
+    /// instead of waiting for the warm-up and the crossfade to finish.
+    #[test]
+    fn cutoff_during_a_warmup_reaches_the_dry_signal() {
+        let block = BLOCK as usize;
+        let blocks = 80;
+        let first = std::cell::RefCell::new(Some(cabinet()));
+        let replacement = std::cell::RefCell::new(Some(realistic_cabinet()));
+        let out = run(
+            blocks,
+            move |index, engine, cab_tx| {
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    if let Some(cab) = first.borrow_mut().take() {
+                        let _ = cab_tx.push(CabCommand::Set {
+                            ir_align_samples: 0,
+                            adapter: cab,
+                            ir_len: 128,
+                        });
+                    }
+                }
+                if index == 20 {
+                    // A 4096-sample IR warms up for 32 blocks; the cutoff at
+                    // block 27 lands 7 blocks into it.
+                    if let Some(cab) = replacement.borrow_mut().take() {
+                        let _ = cab_tx.push(CabCommand::Set {
+                            ir_align_samples: 0,
+                            adapter: cab,
+                            ir_len: 4096,
+                        });
+                    }
+                }
+                if index == 27 {
+                    engine.controls.set_cab_enabled(false);
+                }
+            },
+            sine,
+        );
+        let dry = run(blocks, |_, _, _| {}, sine);
+        // 480 samples round up to four blocks of 128, so block 31 is the
+        // first block that must carry the dry signal only.
+        for index in 31 * block..blocks * block {
+            assert_eq!(
+                out[index], dry[index],
+                "sample {index} is not dry after the cutoff"
+            );
+        }
+        let seam = max_step(&out[26 * block..40 * block]);
+        assert!(
+            seam <= 1.5 * SINE_STEP,
+            "cutoff during the warm-up: step {seam:.6}"
+        );
+    }
+
+    /// The same cutoff in the middle of the crossfade between the two IRs.
+    #[test]
+    fn cutoff_during_a_crossfade_reaches_the_dry_signal() {
+        let block = BLOCK as usize;
+        let blocks = 80;
+        let first = std::cell::RefCell::new(Some(cabinet()));
+        let replacement = std::cell::RefCell::new(Some(realistic_cabinet()));
+        let out = run(
+            blocks,
+            move |index, engine, cab_tx| {
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    if let Some(cab) = first.borrow_mut().take() {
+                        let _ = cab_tx.push(CabCommand::Set {
+                            ir_align_samples: 0,
+                            adapter: cab,
+                            ir_len: 128,
+                        });
+                    }
+                }
+                if index == 20 {
+                    if let Some(cab) = replacement.borrow_mut().take() {
+                        let _ = cab_tx.push(CabCommand::Set {
+                            ir_align_samples: 0,
+                            adapter: cab,
+                            ir_len: 4096,
+                        });
+                    }
+                }
+                if index == 54 {
+                    // The warm-up ends at block 52; block 54 is 256 samples
+                    // into the 480-sample crossfade.
+                    engine.controls.set_cab_enabled(false);
+                }
+            },
+            sine,
+        );
+        let dry = run(blocks, |_, _, _| {}, sine);
+        for index in 58 * block..blocks * block {
+            assert_eq!(
+                out[index], dry[index],
+                "sample {index} is not dry after the cutoff"
+            );
+        }
+        let seam = max_step(&out[53 * block..66 * block]);
+        assert!(
+            seam <= 1.5 * SINE_STEP,
+            "cutoff during the crossfade: step {seam:.6}"
+        );
+    }
+
+    /// After a cutoff during a warm-up, switching the cabinet back on brings back the
+    /// last IR chosen, with its usual warm-up and ramp.  Until that warm-up
+    /// ends the cabinet must stay out of the signal.
+    #[test]
+    fn reenabling_after_a_cutoff_brings_back_the_last_ir() {
+        let block = BLOCK as usize;
+        let blocks = 140;
+        let first = std::cell::RefCell::new(Some(cabinet()));
+        let replacement = std::cell::RefCell::new(Some(realistic_cabinet()));
+        let out = run(
+            blocks,
+            move |index, engine, cab_tx| {
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    if let Some(cab) = first.borrow_mut().take() {
+                        let _ = cab_tx.push(CabCommand::Set {
+                            ir_align_samples: 0,
+                            adapter: cab,
+                            ir_len: 128,
+                        });
+                    }
+                }
+                if index == 20 {
+                    if let Some(cab) = replacement.borrow_mut().take() {
+                        let _ = cab_tx.push(CabCommand::Set {
+                            ir_align_samples: 0,
+                            adapter: cab,
+                            ir_len: 4096,
+                        });
+                    }
+                }
+                if index == 27 {
+                    engine.controls.set_cab_enabled(false);
+                }
+                if index == 40 {
+                    engine.controls.set_cab_enabled(true);
+                }
+            },
+            sine,
+        );
+        let dry = run(blocks, |_, _, _| {}, sine);
+        // The re-enable at block 40 warms the IR up for 4096 samples, or 32
+        // blocks; the cabinet stays out of the signal until block 72.
+        for index in 40 * block..72 * block {
+            assert_eq!(
+                out[index], dry[index],
+                "sample {index} is not dry during the re-enable warm-up"
+            );
+        }
+        let reference = {
+            let cab = std::cell::RefCell::new(Some(realistic_cabinet()));
+            run(
+                blocks,
+                move |index, engine, cab_tx| {
+                    if index == 0 {
+                        engine.controls.set_cab_enabled(true);
+                        if let Some(cab) = cab.borrow_mut().take() {
+                            let _ = cab_tx.push(CabCommand::Set {
+                                ir_align_samples: 0,
+                                adapter: cab,
+                                ir_len: 4096,
+                            });
+                        }
+                    }
+                },
+                sine,
+            )
+        };
+        // Re-enable at block 40, then the 4096-sample warm-up, the 480-sample
+        // ramp and one block of margin.
+        let start = 40 * block + 4096 + 480 + block;
+        let mut worst = 0.0f32;
+        for index in start..blocks * block {
+            worst = worst.max((out[index] - reference[index]).abs());
+        }
+        assert!(
+            worst <= 1.0e-4,
+            "re-enabled output differs from the settled convolution by {worst:.6}"
+        );
+        let seam = max_step(&out[40 * block..80 * block]);
+        assert!(seam <= 1.5 * SINE_STEP, "re-enable: step {seam:.6}");
+    }
+
+    /// The cutoff during a warm-up and the later re-enable allocate
+    /// nothing on the audio path.
+    #[test]
+    fn cutoff_and_reenable_do_not_allocate() {
+        let first = std::cell::RefCell::new(Some(cabinet()));
+        let replacement = std::cell::RefCell::new(Some(realistic_cabinet()));
+        let before_allocations = alloc_audit::allocations();
+        let before_deallocations = alloc_audit::deallocations();
+        let out = run_without_allocating(
+            100,
+            move |index, engine, cab_tx| {
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    if let Some(cab) = first.borrow_mut().take() {
+                        let _ = cab_tx.push(CabCommand::Set {
+                            ir_align_samples: 0,
+                            adapter: cab,
+                            ir_len: 128,
+                        });
+                    }
+                }
+                if index == 20 {
+                    if let Some(cab) = replacement.borrow_mut().take() {
+                        let _ = cab_tx.push(CabCommand::Set {
+                            ir_align_samples: 0,
+                            adapter: cab,
+                            ir_len: 4096,
+                        });
+                    }
+                }
+                if index == 27 {
+                    engine.controls.set_cab_enabled(false);
+                }
+                if index == 40 {
+                    engine.controls.set_cab_enabled(true);
+                }
+            },
+            sine,
+        );
+        assert_eq!(
+            alloc_audit::allocations(),
+            before_allocations,
+            "the cutoff allocated {} time(s)",
+            alloc_audit::allocations() - before_allocations
+        );
+        assert_eq!(
+            alloc_audit::deallocations(),
+            before_deallocations,
+            "the cutoff deallocated {} time(s)",
+            alloc_audit::deallocations() - before_deallocations
+        );
+        assert!(out.iter().all(|sample| sample.is_finite()));
+    }
+
+    /// The `RingTrace` variant writes every mark into a bounded ring; the
+    /// capture fills after 22 slots and the remaining marks only test the
+    /// flag.  None of it allocates on the audio path.
+    #[test]
+    fn ring_trace_does_not_allocate_on_the_audio_path() {
+        let mut trace = RingTrace::new(
+            FakeClock::new(&[
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+            ]),
+            2,
+            Arc::new(TraceStateCell::new()),
+        );
+        let before_allocations = alloc_audit::allocations();
+        let before_deallocations = alloc_audit::deallocations();
+        let out = run_without_allocating_with(
+            8,
+            |_, engine: &EngineShared, _| {
+                engine.controls.set_input_db(-3.0);
+                engine.controls.set_output_db(2.0);
+            },
+            sine,
+            &mut trace,
+        );
+        assert_eq!(
+            alloc_audit::allocations(),
+            before_allocations,
+            "the ring trace allocated on the audio path"
+        );
+        assert_eq!(
+            alloc_audit::deallocations(),
+            before_deallocations,
+            "the ring trace deallocated on the audio path"
+        );
+        assert!(out.iter().all(|sample| sample.is_finite()));
+        assert_eq!(trace.written(), 22);
+        assert_eq!(trace.stop_reason(), StopReason::Full);
+    }
+
+    /// Runs the same replacement twice: once with the cabinet cut off at
+    /// `cut`, once left on, plus a no-cabinet reference.  The run left on
+    /// keeps producing the crossfade the cut-off must blend down to dry.
+    fn run_cutoff_scenario(cut: usize, blocks: usize) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        let first = std::cell::RefCell::new(Some(cabinet()));
+        let replacement = std::cell::RefCell::new(Some(realistic_cabinet()));
+        let out = run(
+            blocks,
+            move |index, engine, cab_tx| {
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    if let Some(cab) = first.borrow_mut().take() {
+                        let _ = cab_tx.push(CabCommand::Set {
+                            ir_align_samples: 0,
+                            adapter: cab,
+                            ir_len: 128,
+                        });
+                    }
+                }
+                if index == 20 {
+                    if let Some(cab) = replacement.borrow_mut().take() {
+                        let _ = cab_tx.push(CabCommand::Set {
+                            ir_align_samples: 0,
+                            adapter: cab,
+                            ir_len: 4096,
+                        });
+                    }
+                }
+                if index == cut {
+                    engine.controls.set_cab_enabled(false);
+                }
+            },
+            sine,
+        );
+        let first = std::cell::RefCell::new(Some(cabinet()));
+        let replacement = std::cell::RefCell::new(Some(realistic_cabinet()));
+        let reference = run(
+            blocks,
+            move |index, engine, cab_tx| {
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    if let Some(cab) = first.borrow_mut().take() {
+                        let _ = cab_tx.push(CabCommand::Set {
+                            ir_align_samples: 0,
+                            adapter: cab,
+                            ir_len: 128,
+                        });
+                    }
+                }
+                if index == 20 {
+                    if let Some(cab) = replacement.borrow_mut().take() {
+                        let _ = cab_tx.push(CabCommand::Set {
+                            ir_align_samples: 0,
+                            adapter: cab,
+                            ir_len: 4096,
+                        });
+                    }
+                }
+            },
+            sine,
+        );
+        let dry = run(blocks, |_, _, _| {}, sine);
+        (out, reference, dry)
+    }
+
+    /// During the cut-off ramp every sample is exactly
+    /// `(1 - g) * dry + g * S`, where S is the same run without the cut-off and
+    /// g falls by 1/480 per sample from the cut-off sample.  The two
+    /// transitions cover the replacement's warm-up and its crossfade.
+    #[test]
+    fn cutoff_ramp_mixes_the_running_ir_change_exactly() {
+        let block = BLOCK as usize;
+        let blocks = 80;
+        for cut in [27usize, 54] {
+            let (out, reference, dry) = run_cutoff_scenario(cut, blocks);
+            let start = cut * block;
+            let step = 1.0 / 480.0;
+            // Follow the slot's own recurrence: 1 - i/480 drifts by up to
+            // 6.7e-6 in f32 over the ramp.
+            let mut g = 1.0f32;
+            for offset in 0..480 {
+                let index = start + offset;
+                let expected = (1.0 - g) * dry[index] + g * reference[index];
+                let error = (out[index] - expected).abs();
+                assert!(
+                    error <= 1.0e-6,
+                    "cut at block {cut}, ramp sample {offset}: error {error:.9}"
+                );
+                g -= step;
+            }
+        }
+    }
+
+    /// Runs the re-enable scenario: the replacement is installed at block 20,
+    /// the cabinet is cut at `cut`, and switched back on at `reenable`.
+    /// Returns the run and the settled convolution of the replacement IR.
+    fn run_reenable_scenario(cut: usize, reenable: usize, blocks: usize) -> (Vec<f32>, Vec<f32>) {
+        let first = std::cell::RefCell::new(Some(cabinet()));
+        let replacement = std::cell::RefCell::new(Some(realistic_cabinet()));
+        let out = run(
+            blocks,
+            move |index, engine, cab_tx| {
+                if index == 0 {
+                    engine.controls.set_cab_enabled(true);
+                    if let Some(cab) = first.borrow_mut().take() {
+                        let _ = cab_tx.push(CabCommand::Set {
+                            ir_align_samples: 0,
+                            adapter: cab,
+                            ir_len: 128,
+                        });
+                    }
+                }
+                if index == 20 {
+                    if let Some(cab) = replacement.borrow_mut().take() {
+                        let _ = cab_tx.push(CabCommand::Set {
+                            ir_align_samples: 0,
+                            adapter: cab,
+                            ir_len: 4096,
+                        });
+                    }
+                }
+                if index == cut {
+                    engine.controls.set_cab_enabled(false);
+                }
+                if index == reenable {
+                    engine.controls.set_cab_enabled(true);
+                }
+            },
+            sine,
+        );
+        let reference = {
+            let cab = std::cell::RefCell::new(Some(realistic_cabinet()));
+            run(
+                blocks,
+                move |index, engine, cab_tx| {
+                    if index == 0 {
+                        engine.controls.set_cab_enabled(true);
+                        if let Some(cab) = cab.borrow_mut().take() {
+                            let _ = cab_tx.push(CabCommand::Set {
+                                ir_align_samples: 0,
+                                adapter: cab,
+                                ir_len: 4096,
+                            });
+                        }
+                    }
+                },
+                sine,
+            )
+        };
+        (out, reference)
+    }
+
+    /// Re-enabling two blocks into the cut-off ramp ramps the level back
+    /// up from its current value.  The replacement's warm-up and fade keep
+    /// advancing during the ramp, so the settled output is the new IR's
+    /// convolution, not a restarted warm-up.
+    #[test]
+    fn reenabling_mid_ramp_continues_the_warm_up() {
+        let block = BLOCK as usize;
+        let blocks = 140;
+        let (out, reference) = run_reenable_scenario(27, 29, blocks);
+        // The replacement warm-up starts at block 20.  Nine blocks are done
+        // when the cabinet is switched back on at block 29 (7 before the
+        // cut-off, 2 cut off), leaving 2944 of its 4096 samples; then the
+        // 480-sample fade and one block of margin.
+        let start = 29 * block + 2944 + 480 + block;
+        let mut worst = 0.0f32;
+        for index in start..blocks * block {
+            worst = worst.max((out[index] - reference[index]).abs());
+        }
+        assert!(
+            worst <= 1.0e-4,
+            "re-enable mid warm-up: differs from the settled convolution by {worst:.6}"
+        );
+        let seam = max_step(&out[27 * block..70 * block]);
+        assert!(
+            seam <= 1.5 * SINE_STEP,
+            "re-enable mid warm-up: step {seam:.6}"
+        );
+    }
+
+    /// The same re-enable in the middle of the crossfade.  The fade keeps
+    /// running during the cut-off ramp and finishes there; the level then
+    /// ramps back up to the new IR.
+    #[test]
+    fn reenabling_mid_ramp_continues_the_crossfade() {
+        let block = BLOCK as usize;
+        let blocks = 120;
+        let (out, reference) = run_reenable_scenario(54, 56, blocks);
+        // The fade starts at block 52; 224 of its 480 samples are left at the
+        // cut-off, and they finish during the ramp.  Re-enable at block 56,
+        // then the level ramps up over about 256 samples; 480 samples plus one
+        // block of margin is conservative.
+        let start = 56 * block + 480 + block;
+        let mut worst = 0.0f32;
+        for index in start..blocks * block {
+            worst = worst.max((out[index] - reference[index]).abs());
+        }
+        assert!(
+            worst <= 1.0e-4,
+            "re-enable mid fade: differs from the settled convolution by {worst:.6}"
+        );
+        let seam = max_step(&out[54 * block..80 * block]);
+        assert!(
+            seam <= 1.5 * SINE_STEP,
+            "re-enable mid fade: step {seam:.6}"
         );
     }
 
@@ -1730,7 +2321,11 @@ mod transitions_tests {
             |index, engine, cab_tx| {
                 if index == 2 {
                     engine.controls.set_cab_enabled(true);
-                    let _ = cab_tx.push(CabCommand::Set(cabinet(), 128));
+                    let _ = cab_tx.push(CabCommand::Set {
+                        ir_align_samples: 0,
+                        adapter: cabinet(),
+                        ir_len: 128,
+                    });
                 }
                 engine.controls.set_oversample(u8::from(index >= 3));
             },
@@ -1743,12 +2338,12 @@ mod transitions_tests {
         );
     }
 
-    /// f1e: an oversampling transition in bypass must not mute the dry signal.
+    /// An oversampling transition in bypass must not mute the dry signal.
     /// The transition gain belongs to the processed chain; the dry signal stays
     /// audible throughout.  The 0.20 floor is below the smallest 64-frame RMS
     /// of a 200 Hz sine at 0.5 (0.2254) and far above the zero of a muted hold.
     #[test]
-    fn f1e_oversampling_change_in_bypass_keeps_the_dry_signal_audible() {
+    fn oversampling_change_in_bypass_keeps_the_dry_signal_audible() {
         let out = run(
             30,
             |index, engine, _| {
@@ -1784,7 +2379,11 @@ mod transitions_tests {
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
                     engine.controls.set_oversample(1);
-                    let _ = cab_tx.push(CabCommand::Set(cabinet_with_partition(2048), 128));
+                    let _ = cab_tx.push(CabCommand::Set {
+                        ir_align_samples: 0,
+                        adapter: cabinet_with_partition(2048),
+                        ir_len: 128,
+                    });
                 }
                 if index == 20 {
                     engine.controls.set_bypass(true);
@@ -1901,3 +2500,7 @@ mod transitions_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "latency_truth_tests.rs"]
+mod latency_truth_tests;

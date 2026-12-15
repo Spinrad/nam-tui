@@ -1,3 +1,6 @@
+//! The Audio page's pending settings (period, periods, buffer, channel) and
+//! the `a` key, which sends them to the audio thread.
+
 use std::sync::atomic::Ordering;
 
 use crate::ipc::AudioCommand;
@@ -145,6 +148,7 @@ impl App {
         *lock(&self.engine.pending_config) = Some(pending);
         if self.commands.push(AudioCommand::Reconfigure).is_ok() {
             self.audio_dirty = false;
+            self.note_applied_audio_settings();
             self.status = "Audio restart: negotiating the new configuration…".to_string();
         } else {
             *lock(&self.engine.pending_config) = None;

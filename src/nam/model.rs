@@ -22,7 +22,13 @@ pub struct FixedText {
 impl FixedText {
     pub fn from_text(value: &str) -> Self {
         let source = value.as_bytes();
-        let length = source.len().min(MESSAGE_MAX);
+        let mut length = source.len().min(MESSAGE_MAX);
+        // Cut on a character boundary, not in the middle of a multi-byte
+        // character: a partial sequence would display as a replacement
+        // character.
+        while !value.is_char_boundary(length) {
+            length -= 1;
+        }
         let mut bytes = [0u8; MESSAGE_MAX];
         bytes[..length].copy_from_slice(&source[..length]);
         Self {
@@ -31,6 +37,7 @@ impl FixedText {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.len as usize]
     }
@@ -60,11 +67,25 @@ pub struct LoadRequest {
 }
 
 impl LoadedNam {
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn oversample_latency(&self, factor: u8) -> u32 {
         match factor {
             1 => self.os_x2.latency_samples() as u32,
             2 => self.os_x4.latency_samples() as u32,
             _ => 0,
+        }
+    }
+
+    /// Host-frame latency of this model's rendered chain: the resampler when
+    /// the model is resampled, the oversampling filters otherwise.  A
+    /// resampled model never oversamples: `render_model` takes the resampler
+    /// branch before it looks at the factor.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn chain_latency(&self, factor: u8) -> u32 {
+        if self.resampler.is_some() {
+            self.resampler_latency_frames
+        } else {
+            self.oversample_latency(factor)
         }
     }
 }
@@ -86,6 +107,7 @@ impl LoadedNam {
             model,
             sample_rate,
             resampler: None,
+            resampler_latency_frames: 0,
             os_x2: Box::new(OversampleEngine::new(OversampleFactor::X2, 1024).expect("x2")),
             os_x4: Box::new(OversampleEngine::new(OversampleFactor::X4, 1024).expect("x4")),
             os_factor: 0,
@@ -110,8 +132,9 @@ impl LoadedNam {
         self
     }
 
-    pub(crate) fn with_resampler(mut self, resampler: NamResampler) -> Self {
+    pub(crate) fn with_resampler(mut self, resampler: NamResampler, latency_frames: u32) -> Self {
         self.resampler = Some(resampler);
+        self.resampler_latency_frames = latency_frames;
         self
     }
 
@@ -153,6 +176,56 @@ pub fn dispatch_profile(model: &StaticModel) -> &'static str {
     }
 }
 
+/// The delay the NAM trainer removed from the capture before training, as the
+/// file records it under `metadata.training.data.latency`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrainingDelay {
+    #[default]
+    NotDeclared,
+    NotDetected,
+    Calibrated(i64),
+    Manual(i64),
+}
+
+/// The trainer's warnings about a calibrated or manually set training delay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrainingDelayWarnings {
+    pub disagreement_too_high: bool,
+    pub matches_lookahead: bool,
+}
+
+impl TrainingDelay {
+    /// Telemetry tag for this variant.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub(crate) fn tag(self) -> u8 {
+        match self {
+            Self::NotDeclared => 0,
+            Self::NotDetected => 1,
+            Self::Calibrated(_) => 2,
+            Self::Manual(_) => 3,
+        }
+    }
+
+    /// Sample count carried by a declared delay; 0 for the other variants.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub(crate) fn samples(self) -> i64 {
+        match self {
+            Self::Calibrated(samples) | Self::Manual(samples) => samples,
+            Self::NotDeclared | Self::NotDetected => 0,
+        }
+    }
+
+    /// Rebuilds the variant from its telemetry tag and sample count.
+    pub(crate) fn from_telemetry(tag: u8, samples: i64) -> Self {
+        match tag {
+            1 => Self::NotDetected,
+            2 => Self::Calibrated(samples),
+            3 => Self::Manual(samples),
+            _ => Self::NotDeclared,
+        }
+    }
+}
+
 /// The declared part of a model's metadata, built from `NamMetadata`.
 #[derive(Clone, Copy)]
 pub struct DeclaredFacts {
@@ -166,6 +239,8 @@ pub struct DeclaredFacts {
     pub output_dbu: Option<f32>,
     pub loudness: Option<f32>,
     pub training_esr: Option<f32>,
+    pub training_delay: TrainingDelay,
+    pub training_delay_warnings: TrainingDelayWarnings,
 }
 
 /// Facts about the loaded model, copied into fixed-size storage off the audio
@@ -182,13 +257,14 @@ pub struct ModelFacts {
     pub output_dbu: Option<f32>,
     pub loudness: Option<f32>,
     pub training_esr: Option<f32>,
+    pub training_delay: TrainingDelay,
+    pub training_delay_warnings: TrainingDelayWarnings,
     pub file_name: FixedText,
     pub format: FixedText,
     /// Number of breakpoints (quality transition points).
     pub quality_steps: u8,
     /// Number of discrete qualities: breakpoints + 1, 0 when fixed.
     pub quality_count: u8,
-    pub memory_bytes: u64,
     pub input_mult_adj: f32,
     pub output_mult_adj: f32,
 }
@@ -207,11 +283,12 @@ impl ModelFacts {
             output_dbu: None,
             loudness: None,
             training_esr: None,
+            training_delay: TrainingDelay::NotDeclared,
+            training_delay_warnings: TrainingDelayWarnings::default(),
             file_name: FixedText::from_text(""),
             format: FixedText::from_text(""),
             quality_steps: 0,
             quality_count: 0,
-            memory_bytes: 0,
             input_mult_adj: 1.0,
             output_mult_adj: 1.0,
         }
@@ -224,6 +301,9 @@ pub struct LoadedNam {
     pub sample_rate: u32,
     /// Host-rate to model-rate conversion pair, built off-RT.
     pub resampler: Option<NamResampler>,
+    /// Measured guitar-band delay of the resampler round trip, in host frames.
+    /// Zero when no resampler is active.
+    pub resampler_latency_frames: u32,
     /// Per-model oversampling engines.  They carry the filter history of this
     /// model only and are retired with it.
     pub os_x2: Box<OversampleEngine>,
@@ -264,5 +344,80 @@ impl LoadOutcome {
             kind,
             message: FixedText::from_text(message),
         }
+    }
+}
+
+#[cfg(test)]
+mod training_delay_tests {
+    use super::{TrainingDelay, TrainingDelayWarnings};
+
+    #[test]
+    fn telemetry_tags_are_stable() {
+        assert_eq!(TrainingDelay::NotDeclared.tag(), 0);
+        assert_eq!(TrainingDelay::NotDeclared.samples(), 0);
+        assert_eq!(TrainingDelay::NotDetected.tag(), 1);
+        assert_eq!(TrainingDelay::NotDetected.samples(), 0);
+        assert_eq!(TrainingDelay::Calibrated(-17).tag(), 2);
+        assert_eq!(TrainingDelay::Calibrated(-17).samples(), -17);
+        assert_eq!(TrainingDelay::Manual(12).tag(), 3);
+        assert_eq!(TrainingDelay::Manual(12).samples(), 12);
+    }
+
+    #[test]
+    fn telemetry_round_trip_keeps_the_variant_and_the_sign() {
+        for delay in [
+            TrainingDelay::NotDeclared,
+            TrainingDelay::NotDetected,
+            TrainingDelay::Calibrated(-17),
+            TrainingDelay::Manual(-3),
+            TrainingDelay::Calibrated(0),
+            TrainingDelay::Manual(i64::MIN),
+            TrainingDelay::Calibrated(i64::MAX),
+        ] {
+            assert_eq!(
+                TrainingDelay::from_telemetry(delay.tag(), delay.samples()),
+                delay
+            );
+        }
+        assert_eq!(
+            TrainingDelay::from_telemetry(9, 42),
+            TrainingDelay::NotDeclared
+        );
+    }
+
+    #[test]
+    fn warnings_default_to_false() {
+        assert_eq!(
+            TrainingDelayWarnings::default(),
+            TrainingDelayWarnings {
+                disagreement_too_high: false,
+                matches_lookahead: false,
+            }
+        );
+    }
+}
+
+#[cfg(test)]
+mod fixed_text_tests {
+    use super::{FixedText, MESSAGE_MAX};
+
+    #[test]
+    fn cut_keeps_whole_characters() {
+        let mut text = "a".repeat(MESSAGE_MAX - 1);
+        text.push('€'); // three bytes, so the 256-byte cut would split it
+        let fixed = FixedText::from_text(&text);
+        assert_eq!(fixed.as_bytes(), "a".repeat(MESSAGE_MAX - 1).as_bytes());
+        assert!(fixed.as_bytes().len() < MESSAGE_MAX);
+        assert!(std::str::from_utf8(fixed.as_bytes()).is_ok());
+        assert!(!fixed.display().contains('\u{fffd}'));
+        assert_eq!(fixed.display(), "a".repeat(MESSAGE_MAX - 1));
+    }
+
+    #[test]
+    fn short_text_is_unchanged() {
+        let text = "Test Model — Microtubes 900 v2";
+        let fixed = FixedText::from_text(text);
+        assert_eq!(fixed.as_bytes(), text.as_bytes());
+        assert_eq!(fixed.display(), text);
     }
 }

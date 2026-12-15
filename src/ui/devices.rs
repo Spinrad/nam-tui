@@ -1,3 +1,5 @@
+//! The sound-card selector of the Audio page.
+
 use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::alsa::devices;

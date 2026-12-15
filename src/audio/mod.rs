@@ -2,6 +2,7 @@
 use crate::alsa::pcm::PcmError;
 use crate::error::AppError;
 
+pub mod align;
 pub mod buffers;
 pub mod cab;
 pub mod convert;
@@ -11,6 +12,7 @@ pub mod duplex;
 pub mod engine;
 #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 pub mod gate;
+pub mod trace;
 
 pub const MAX_BLOCK: u32 = 1024;
 /// Model buffers must cover 4x oversampling of the largest ALSA block.

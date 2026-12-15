@@ -149,7 +149,7 @@ mkdir -p "$stage/scripts"
 export SOURCE_DATE_EPOCH="$source_date_epoch"
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 export PATH="$HOME/.cargo/bin:$PATH"
-export CARGO_ENCODED_RUSTFLAGS="-Ctarget-cpu=x86-64-v3"$'\x1f'"--remap-path-prefix=$HOME=/build/home"$'\x1f'"--remap-path-prefix=$root=/build/nam-tui"$'\x1f'"--remap-path-prefix=$CARGO_HOME=/cargo"
+export CARGO_ENCODED_RUSTFLAGS="-Ctarget-cpu=x86-64-v3"$'\x1f'"--remap-path-prefix=$HOME=/build/home"$'\x1f'"--remap-path-prefix=$clone=/build/nam-tui"$'\x1f'"--remap-path-prefix=$CARGO_HOME=/cargo"
 (
     cd "$clone"
     cargo build --profile dist --locked
@@ -200,21 +200,44 @@ require_x86_64_v3
 exec ./nam-tui --rt-hardening "$@"
 RUN
 chmod 755 "$stage/run.sh"
-cat > "$stage/scripts/bench.sh" <<'BENCH'
+# Trees without THIRD_PARTY_LICENSES.md are published releases up to 0.3.0-dev.3: keep their archive layout so they rebuild identically.
+if [ -f "$clone/THIRD_PARTY_LICENSES.md" ]; then
+    for file in THIRD_PARTY_LICENSES.md AGENTS.md CONTRIBUTING.md RELEASING.md SECURITY.md CODE_OF_CONDUCT.md; do
+        if [ -f "$clone/$file" ]; then
+            cp "$clone/$file" "$stage/"
+        else
+            printf 'build-release: %s is not in %s; skipping it\n' \
+                "$file" "$tag" >&2
+        fi
+    done
+    cat > "$stage/run-bench.sh" <<'RUNBENCH'
+#!/bin/sh
+# Offline benchmark of the nam-tui binary next to this script. Options are
+# passed to nam-tui --bench, for example --model model.nam. The result goes to
+# bench-<UTC time>.json in the current directory.
+set -eu
+out="bench-$(date -u +%Y%m%dT%H%M%SZ).json"
+exec "$(dirname "$0")/nam-tui" --bench --bench-json "$out" "$@"
+RUNBENCH
+    chmod 755 "$stage/run-bench.sh"
+    rmdir "$stage/scripts"
+else
+    cat > "$stage/scripts/bench.sh" <<'BENCH'
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
 out="bench-$(date -u +%Y%m%dT%H%M%SZ).json"
 exec ./nam-tui --bench --bench-json "$out" "$@"
 BENCH
-chmod 755 "$stage/scripts/bench.sh"
-cat > "$stage/run-bench.sh" <<'RUNBENCH'
+    chmod 755 "$stage/scripts/bench.sh"
+    cat > "$stage/run-bench.sh" <<'RUNBENCH'
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
 exec scripts/bench.sh "$@"
 RUNBENCH
-chmod 755 "$stage/run-bench.sh"
+    chmod 755 "$stage/run-bench.sh"
+fi
 
 if [ "$sbom_generator" = "cargo-cyclonedx" ]; then
     (cd "$clone" && cargo cyclonedx --format json --describe crate)

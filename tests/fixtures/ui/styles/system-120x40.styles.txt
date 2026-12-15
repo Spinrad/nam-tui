@@ -1,5 +1,5 @@
 # styles: system 120x40
-# legend: . L V M k W T U F
+# legend: . L V M k W T S F
 LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL
 L.LLLLLVVVVVVVVVVVVV..kkkkkkkk...LLLL.....................LLLLLLLL.....................................................L
 L......................................................................................................................L
@@ -9,8 +9,8 @@ LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL
 MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMTTTTTTMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM
 LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
 L...................kkkkkkkkkkkkkkkkkkkkkMMM.LF...VVVVVV...............................................................F
-L...................kkkkkkkkkkkkkkkkkkkkkMMM.LF.UUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUU.F
-L............................................LF...kkkkkkkk.............................................................F
+L...................kkkkkkkkkkkkkkkkkkkkkMMM.LF.SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS.F
+L............................................LF...WWWWWWWW.............................................................F
 L............................................LF...LLLLLLLL.............................................................F
 L.MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM.LF...VVV..................................................................F
 L.MLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLM.LF...WWWWWWWW.............................................................F

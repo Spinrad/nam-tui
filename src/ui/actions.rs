@@ -1,3 +1,5 @@
+//! What Enter and the left and right arrows do on each page.
+
 use crossterm::event::KeyModifiers;
 use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
 
@@ -180,11 +182,8 @@ impl App {
                 self.engine.controls.set_slim_override(next);
                 self.status = format!("Quality lock: {}", slim_label(next));
             }
-            (Page::Cabinet, 0) => self.open_ir_selector(),
             (Page::Cabinet, 1) => self.activate_page(),
             (Page::Cabinet, 2) => self.activate_page(),
-            (Page::Cabinet, 3) => self.clear_cab(),
-            (Page::Audio, 0) => self.open_device_selector(),
             (Page::Audio, 1) => self.change_period(direction, fine),
             (Page::Audio, 2) => self.change_periods(direction),
             (Page::Audio, 3) => self.change_buffer(direction),
@@ -199,6 +198,7 @@ impl App {
                 );
             }
             (Page::Audio, 6) => self.activate_page(),
+            (Page::Audio, 7) => self.activate_page(),
             _ => {}
         }
     }

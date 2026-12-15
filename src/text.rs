@@ -15,26 +15,35 @@ pub(crate) fn plural<'a>(count: u32, singular: &'a str, plural: &'a str) -> &'a 
     }
 }
 
-/// Cleans a string that came from a file before it is displayed.
+/// True for every character of the Unicode `Cf` (format) category.
 ///
-/// - ANSI CSI and OSC sequences are removed, including unterminated ones;
-/// - control characters are removed, except whitespace controls (tab, newline,
-///   carriage return), which become a single space;
-/// - format characters (soft hyphen, zero-width and bidi marks, BOM) are
-///   removed;
-/// - whitespace is collapsed and the ends are trimmed;
-/// - the result is truncated to `max_chars` characters, with `…` appended when
-///   truncation happened;
-/// - wide characters and combining marks are kept.
+/// The ranges are the `Cf` lines of `DerivedGeneralCategory-15.1.0.txt`
+/// (2023-07-28), the Unicode Character Database file installed on this
+/// machine.
 fn is_format(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{2064}'
             | '\u{2066}'..='\u{206F}'
             | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
     )
 }
 
@@ -44,6 +53,17 @@ pub(crate) fn needs_cleaning(value: &str) -> bool {
     value.chars().any(|c| c.is_control() || is_format(c))
 }
 
+/// Cleans a string that came from a file before it is displayed.
+///
+/// - ANSI CSI and OSC sequences are removed, including unterminated ones;
+/// - control characters are removed, except whitespace controls (tab, newline,
+///   carriage return), which become a single space;
+/// - every Unicode `Cf` format character (soft hyphen, zero-width and bidi
+///   marks, annotations, tag characters, BOM) is removed;
+/// - whitespace is collapsed and the ends are trimmed;
+/// - the result is truncated to `max_chars` characters, with `…` appended when
+///   truncation happened;
+/// - wide characters and combining marks are kept.
 pub fn clean_text(input: &str, max_chars: usize) -> String {
     let mut out = String::new();
     let mut chars = input.chars().peekable();
@@ -100,7 +120,7 @@ pub fn clean_text(input: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::clean_text;
+    use super::{clean_text, is_format};
 
     #[test]
     fn clean_text_matches_the_study_table() {
@@ -132,6 +152,33 @@ mod tests {
                 "input {input:?}, max_chars {max_chars}"
             );
         }
+    }
+
+    #[test]
+    fn every_unicode_format_character_is_removed() {
+        for character in [
+            '\u{061C}',  // ARABIC LETTER MARK
+            '\u{180E}',  // MONGOLIAN VOWEL SEPARATOR
+            '\u{FFF9}',  // INTERLINEAR ANNOTATION ANCHOR
+            '\u{FFFA}',  // INTERLINEAR ANNOTATION SEPARATOR
+            '\u{FFFB}',  // INTERLINEAR ANNOTATION TERMINATOR
+            '\u{E0001}', // LANGUAGE TAG
+        ] {
+            assert!(
+                is_format(character),
+                "{character:?} is not a format character"
+            );
+            assert_eq!(
+                clean_text(&format!("a{character}b"), 20),
+                "ab",
+                "{character:?} was kept"
+            );
+        }
+        // An Arabic letter and an emoji with a variation selector are not Cf.
+        assert!(!is_format('\u{0627}'));
+        assert!(!is_format('\u{FE0F}'));
+        assert_eq!(clean_text("\u{0627}", 20), "\u{0627}");
+        assert_eq!(clean_text("🙂\u{FE0F}", 20), "🙂\u{FE0F}");
     }
 
     #[test]

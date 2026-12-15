@@ -21,17 +21,21 @@ use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::Terminal;
 
 use nam_tui::{
-    absolute_model_path, allowed_cpus, detect_help_or_version, display, enumerate_cards,
-    first_available_model, format_listing, help_text, install_error_handler, lock,
-    parse_from_with_base, remember_original_affinity, run_bench, run_check, run_engine, run_ui,
-    split_queues, validate_rt_cpu, validate_rt_cpu_flags, write_snapshot, AppError, Config,
-    EngineConfig, EngineShared, EngineState, Mode, ParseOutcome, Result, Settings,
+    absolute_model_path, allowed_cpus, detect_help_or_version, detect_standalone, display,
+    enumerate_cards, first_available_model, format_listing, help_text, install_error_handler,
+    install_panic_hook, lock, parse_from_with_base, parse_trace, perfetto_json,
+    print_captured_panic, remember_original_affinity, run_bench, run_check, run_engine, run_ui,
+    split_queues, trace_capacity, trace_summary, validate_rt_cpu, validate_rt_cpu_flags,
+    write_snapshot, write_tsv, AppError, AudioQueues, CheckInputs, Config, EngineConfig,
+    EngineShared, EngineState, LoaderQueues, Mode, MonotonicClock, NoTrace, ParseOutcome, Result,
+    RingTrace, Settings, StageStats, StopReason, TraceHeader, TraceRow, TraceStateCell,
 };
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct RunFailures {
     check_failed: bool,
     metrics_not_written: bool,
+    trace_not_written: bool,
     engine_fatal: bool,
     audio_thread_abnormal: bool,
     list_devices_empty: bool,
@@ -41,10 +45,109 @@ impl RunFailures {
     fn any(&self) -> bool {
         self.check_failed
             || self.metrics_not_written
+            || self.trace_not_written
             || self.engine_fatal
             || self.audio_thread_abnormal
             || self.list_devices_empty
     }
+}
+
+/// The tracer the audio thread runs for this session, chosen once before the
+/// thread starts.  `Ring` is built here, on the main thread, so its slots are
+/// allocated and touched before the audio thread exists.
+enum TracePlan {
+    None,
+    Stats,
+    Ring(RingTrace<MonotonicClock>),
+}
+
+/// What the audio thread hands back through `join`.
+enum TraceOutput {
+    Stats(StageStats<MonotonicClock>),
+    Ring(RingTrace<MonotonicClock>),
+}
+
+fn kernel_release() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .map(|text| text.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Chooses the tracer once.  The ring is reserved and touched here, on the
+/// main thread, before the audio thread exists.
+fn trace_plan(config: &Config, trace_state: Arc<TraceStateCell>) -> TracePlan {
+    if config.trace.is_some() {
+        let capacity = trace_capacity(config.trace_seconds, config.rate, config.period);
+        let blocks = u32::try_from(capacity.blocks).unwrap_or(u32::MAX);
+        TracePlan::Ring(RingTrace::new(MonotonicClock, blocks, trace_state))
+    } else if config.metrics {
+        TracePlan::Stats
+    } else {
+        TracePlan::None
+    }
+}
+
+/// Runs the engine with the tracer chosen for this session.  Three call sites
+/// keep three `process` monomorphizations: `NoTrace`, `StageStats` and
+/// `RingTrace`.
+fn run_audio_thread(
+    plan: TracePlan,
+    engine: Arc<EngineShared>,
+    config: EngineConfig,
+    audio_queues: AudioQueues,
+    loader_queues: LoaderQueues,
+) -> Option<TraceOutput> {
+    match plan {
+        TracePlan::Ring(ring) => Some(TraceOutput::Ring(run_engine(
+            engine,
+            config,
+            audio_queues,
+            loader_queues,
+            ring,
+        ))),
+        TracePlan::Stats => Some(TraceOutput::Stats(run_engine(
+            engine,
+            config,
+            audio_queues,
+            loader_queues,
+            StageStats::new(MonotonicClock),
+        ))),
+        TracePlan::None => {
+            run_engine(engine, config, audio_queues, loader_queues, NoTrace);
+            None
+        }
+    }
+}
+
+/// Writes the TSV and prints the summary, both on the main thread after the
+/// join.  Returns true when the file could not be written.
+fn write_trace(engine: &EngineShared, config: &Config, output: Option<&TraceOutput>) -> bool {
+    let Some(path) = config.trace.as_deref() else {
+        return false;
+    };
+    let Some(TraceOutput::Ring(ring)) = output else {
+        return false;
+    };
+    let header = TraceHeader {
+        version: Some(env!("CARGO_PKG_VERSION").to_string()),
+        device: Some(config.device.clone()),
+        rate: config.rate,
+        period: config.period,
+        periods: Some(config.buffer / config.period.max(1)),
+        pid: std::process::id(),
+        tid: engine.telemetry.rt_tid.load(Ordering::Relaxed),
+        kernel: Some(kernel_release()),
+        blocks: None,
+        stop: StopReason::End,
+    };
+    let (header, rows) = ring.rows(header);
+    let mut failed = false;
+    if let Err(error) = write_tsv(&header, &rows, path) {
+        eprintln!("Trace not written: {error}");
+        failed = true;
+    }
+    eprint!("{}", trace_summary(&header, &rows));
+    failed
 }
 
 fn exit_code(outcome: &Result<RunFailures>) -> u8 {
@@ -68,6 +171,7 @@ fn check_failed(success: bool) -> bool {
 fn main() -> ExitCode {
     remember_original_affinity();
     let outcome = run();
+    print_captured_panic();
     if let Err(error) = &outcome {
         eprintln!("{error}");
     }
@@ -88,11 +192,56 @@ fn print_help_or_version(outcome: ParseOutcome) -> Option<Config> {
     }
 }
 
+/// Reads a trace file and prefixes a parse error with its path and line.
+fn read_trace(path: &Path) -> Result<(TraceHeader, Vec<TraceRow>)> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| AppError::cli(format!("reading {}: {error}", path.display())))?;
+    parse_trace(&text).map_err(|error| {
+        AppError::cli(format!(
+            "{}: line {}: {error}",
+            path.display(),
+            error.line()
+        ))
+    })
+}
+
+/// The two modes that read a trace again.  They use no settings, no ALSA and
+/// no terminal.
+fn run_trace_mode(config: &Config) -> Result<RunFailures> {
+    match config.mode()? {
+        Mode::TraceReport => {
+            let path = config
+                .trace_report
+                .as_deref()
+                .expect("the report mode has a path");
+            let (header, rows) = read_trace(path)?;
+            print!("{}", trace_summary(&header, &rows));
+        }
+        Mode::TraceExport => {
+            let path = config
+                .trace_export
+                .as_deref()
+                .expect("the export mode has a path");
+            let (header, rows) = read_trace(path)?;
+            print!("{}", perfetto_json(&header, &rows));
+        }
+        _ => unreachable!("only the trace-reading modes are standalone"),
+    }
+    Ok(RunFailures::default())
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the program's start in order: arguments, settings, the audio thread, the interface, then what is left to report"
+)]
 fn run() -> Result<RunFailures> {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if let Some(outcome) = detect_help_or_version(args.clone())? {
         print_help_or_version(outcome);
         return Ok(RunFailures::default());
+    }
+    if let Some(config) = detect_standalone(args.clone())? {
+        return run_trace_mode(&config);
     }
 
     let settings = match Settings::load(Settings::config_root().as_deref()) {
@@ -122,7 +271,8 @@ fn run() -> Result<RunFailures> {
     let mut failures = RunFailures::default();
     match config.mode()? {
         Mode::Check => {
-            failures.check_failed = check_failed(run_check(&config));
+            let inputs = CheckInputs::detect(&config);
+            failures.check_failed = check_failed(run_check(&config, &inputs));
             return Ok(failures);
         }
         Mode::ListDevices => {
@@ -134,6 +284,9 @@ fn run() -> Result<RunFailures> {
         Mode::Bench => {
             run_bench(&config)?;
             return Ok(failures);
+        }
+        Mode::TraceReport | Mode::TraceExport => {
+            unreachable!("the trace-reading modes run before settings are loaded")
         }
         Mode::Run => {}
     }
@@ -150,10 +303,6 @@ fn run() -> Result<RunFailures> {
     }
 
     let engine = Arc::new(EngineShared::new());
-    engine
-        .telemetry
-        .metrics_enabled
-        .store(config.metrics, Ordering::Relaxed);
     settings.apply_to_controls(&engine.controls);
     *lock(&engine.desired_model) = initial_model.clone();
     // The guard must be installed before any thread that calls ALSA and dropped
@@ -175,27 +324,33 @@ fn run() -> Result<RunFailures> {
     let (ui_queues, audio_queues, loader_queues) = split_queues();
     let engine_for_thread = Arc::clone(&engine);
     let panic_engine = Arc::clone(&engine);
+    let trace_plan = trace_plan(&metrics_config, Arc::clone(&engine.trace_state));
     let audio_thread = thread::Builder::new()
         .name("nam-audio".to_string())
         .stack_size(2 * 1024 * 1024)
         .spawn(move || {
             let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-                run_engine(
+                run_audio_thread(
+                    trace_plan,
                     engine_for_thread,
                     engine_config,
                     audio_queues,
                     loader_queues,
-                );
+                )
             }));
-            if result.is_err() {
-                panic_engine.loader_running.store(false, Ordering::Release);
-                panic_engine.telemetry.set_engine_state(EngineState::Error);
-                panic_engine.set_fatal("the audio thread stopped on a panic");
+            match result {
+                Ok(output) => output,
+                Err(_) => {
+                    panic_engine.loader_running.store(false, Ordering::Release);
+                    panic_engine.telemetry.set_engine_state(EngineState::Error);
+                    panic_engine.set_fatal("the audio thread stopped on a panic");
+                    None
+                }
             }
         })
         .map_err(|error| AppError::Audio(format!("creating the audio thread: {error}")))?;
 
-    install_panic_hook();
+    install_panic_hook(restore_terminal);
     let mut terminal = init_terminal().map_err(|error| AppError::io("terminal", error))?;
     let session = run_ui(
         &mut terminal,
@@ -204,6 +359,7 @@ fn run() -> Result<RunFailures> {
         config,
         models_dirs,
         stored_device,
+        settings,
     );
     restore_terminal();
     if let Some(message) =
@@ -214,12 +370,23 @@ fn run() -> Result<RunFailures> {
 
     engine.shutdown.store(true, Ordering::Release);
     let audio_result = audio_thread.join();
+    let trace_output = match &audio_result {
+        Ok(output) => output.as_ref(),
+        Err(_) => None,
+    };
+    let stage_stats = match trace_output {
+        Some(TraceOutput::Stats(stats)) => Some(stats),
+        _ => None,
+    };
 
     if let Some(path) = metrics_config.metrics_json.as_deref() {
-        if let Err(error) = write_snapshot(&engine, &metrics_config, path) {
+        if let Err(error) = write_snapshot(&engine, &metrics_config, stage_stats, path) {
             eprintln!("Metrics not written: {error}");
             failures.metrics_not_written = true;
         }
+    }
+    if write_trace(&engine, &metrics_config, trace_output) {
+        failures.trace_not_written = true;
     }
     if let Some(fatal) = engine.fatal() {
         eprintln!("Audio engine error: {fatal}");
@@ -278,14 +445,6 @@ fn restore_terminal() {
     let _ = stdout.flush();
 }
 
-fn install_panic_hook() {
-    let original = panic::take_hook();
-    panic::set_hook(Box::new(move |info| {
-        restore_terminal();
-        original(info);
-    }));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,6 +470,10 @@ mod tests {
             },
             RunFailures {
                 metrics_not_written: true,
+                ..RunFailures::default()
+            },
+            RunFailures {
+                trace_not_written: true,
                 ..RunFailures::default()
             },
             RunFailures {
@@ -354,6 +517,116 @@ mod tests {
             message,
             "Settings not saved: configuration directory not found"
         );
+    }
+
+    #[test]
+    fn kernel_release_reads_the_osrelease_file() {
+        let expected = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+            .expect("osrelease")
+            .trim()
+            .to_string();
+        assert_eq!(kernel_release(), expected);
+    }
+
+    fn missing_device_config() -> EngineConfig {
+        EngineConfig {
+            device: "hw:CARD=__nam_tui_missing__,DEV=0".to_string(),
+            period: 128,
+            buffer: 256,
+            rate: 48_000,
+            input_channel: 0,
+            rt_priority: 70,
+            no_rt: true,
+            rt_hardening: false,
+            rt_cpu: None,
+            initial_model: None,
+        }
+    }
+
+    #[test]
+    fn run_audio_thread_returns_the_chosen_tracer() {
+        let engine = Arc::new(EngineShared::new());
+        let (_ui, audio, loader) = split_queues();
+        let output = run_audio_thread(
+            TracePlan::Stats,
+            Arc::clone(&engine),
+            missing_device_config(),
+            audio,
+            loader,
+        );
+        assert!(matches!(output, Some(TraceOutput::Stats(_))));
+
+        let (_ui, audio, loader) = split_queues();
+        let output = run_audio_thread(
+            TracePlan::Ring(RingTrace::new(
+                MonotonicClock,
+                1,
+                Arc::new(TraceStateCell::new()),
+            )),
+            Arc::clone(&engine),
+            missing_device_config(),
+            audio,
+            loader,
+        );
+        assert!(matches!(output, Some(TraceOutput::Ring(_))));
+
+        let (_ui, audio, loader) = split_queues();
+        let output = run_audio_thread(
+            TracePlan::None,
+            engine,
+            missing_device_config(),
+            audio,
+            loader,
+        );
+        assert!(output.is_none());
+    }
+
+    #[test]
+    fn write_trace_writes_periods_and_reports_write_failures() {
+        let engine = EngineShared::new();
+        let root = std::env::temp_dir().join(format!(
+            "nam-tui-trace-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&root).expect("temp directory");
+        let output = TraceOutput::Ring(RingTrace::new(
+            MonotonicClock,
+            1,
+            Arc::new(TraceStateCell::new()),
+        ));
+
+        // A missing nested parent is created, and the header uses the
+        // requested buffer and period.
+        let path = root.join("nested").join("trace.tsv");
+        let config = Config {
+            trace: Some(path.clone()),
+            period: 128,
+            buffer: 384,
+            ..Config::default()
+        };
+        assert!(!write_trace(&engine, &config, Some(&output)));
+        let text = std::fs::read_to_string(&path).expect("trace file");
+        assert!(text.contains("# rate=48000\n"), "{text}");
+        assert!(text.contains("# period=128\n"), "{text}");
+        assert!(text.contains("# periods=3\n"), "{text}");
+
+        // No trace path: no failure.
+        assert!(!write_trace(&engine, &Config::default(), Some(&output)));
+
+        // A parent that is a regular file cannot be created.
+        let blocked = root.join("blocked");
+        std::fs::write(&blocked, b"x").expect("blocked parent");
+        let config = Config {
+            trace: Some(blocked.join("trace.tsv")),
+            ..Config::default()
+        };
+        assert!(write_trace(&engine, &config, Some(&output)));
+
+        std::fs::remove_dir_all(&root).expect("cleanup");
     }
 
     #[test]

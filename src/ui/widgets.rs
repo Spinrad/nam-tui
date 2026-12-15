@@ -1,3 +1,6 @@
+//! Drawing helpers shared by the pages: control lists, centred boxes, bars,
+//! and text that fits a width.
+
 use crate::telemetry::{EngineState, ModelState};
 use crate::ui::theme;
 use crate::ui::App;

@@ -4,6 +4,63 @@ All dates are UTC. Format: Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.3.0-dev.4] - 2026-12-15 "Finländaren" (pre-release)
+
+### Added
+
+- Release archives include `THIRD_PARTY_LICENSES.md`, the license texts of the Rust dependencies and the NOTICE files they ship, generated with cargo-about by `scripts/update-licenses.sh`, and the documents the README links to: `AGENTS.md`, `CONTRIBUTING.md`, `RELEASING.md`, `SECURITY.md` and `CODE_OF_CONDUCT.md`.
+- `scripts/check-links.sh` checks the relative links of Markdown files; the CI runs it on the repository, and `check-release.sh` on the release archive.
+- `--trace PATH` records, for the first `--trace-seconds` of a session (10 by default), when each of the eleven stages of each block ends, into memory reserved beforehand, and writes it as tab-separated text when nam-tui exits, with a summary of each stage. Without `--trace`, the audio loop runs no tracing code.
+- `--trace-report PATH` prints the summary of a `--trace` file again, and `--trace-export PATH` writes it as Chrome trace JSON, which Perfetto opens, with one slice per stage and the frames available at each wake-up. Neither opens the sound card.
+- Model page: the delay the NAM trainer removed from the capture before training, as the file records it (calibrated or set by hand, or not detected, with the trainer's warnings). It is shown only: nam-tui does not use it.
+- With `--trace`, the title of the screen shows `TRACE` while the trace records, then `TRACE full` or `TRACE stopped`, and the Log view says where the file will be written.
+- `scripts/check-zero-cost.sh` checks, on the release binary, that the block processing without tracing reads no clock, with the two traced variants as a control; the CI runs it, and runs Miri on the trace module.
+- `docs/engineering.md`: each guarantee, what enforces it and the command that replays it, and what is not proven.
+
+### Changed
+
+- `check-release.sh` stops when the release archive is missing, instead of skipping the archive checks: `--archive PATH` checks an archive elsewhere, and `--no-archive` skips those checks on purpose.
+- Options given on the command line apply to the session only and are no longer written to `settings.json`, except the device. A `--no-rt` given once used to stay in force after real time had been fixed.
+- `env-check.sh` only warns when `/dev/snd` is missing, so it can run on a build machine without a sound card, and it works from any directory.
+- Documentation: building from source on a fresh Debian, Ubuntu or Fedora, real-time permissions with their commands, `<CARD>` in every example, a release procedure a third party can follow, and the corrections of an independent audit of the documentation.
+- In a release archive, `run-bench.sh` runs the benchmark itself and writes `bench-<UTC time>.json` in the current directory; the archive no longer has a `scripts/bench.sh`, which differed from the one in the repository.
+- `--metrics-json`: the input, inference, cabinet and output times now follow each other without gaps, from the end of the capture read to the end of the conversion for playback. Without `--metrics`, the audio loop no longer reads the clock or an atomic flag for these timers; with it, it reads the clock five times per block instead of eight.
+- `--metrics-json` no longer writes the `metrics_enabled` field: the file only exists with `--metrics-json`, which turns metrics on, so the field was always `true`.
+- `docs/screenshot.txt` says that its screens are drawn from made-up data.
+- Several tests could not fail; they now check what their names say.
+- Dependencies: `serde_json` 1.0.157, for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659, and `serde` 1.0.230, as 1.0.229 was withdrawn. nam-tui was not exposed: none of the three advisories applies to the way it reads model files (the `raw_value` feature is off, and no map has boolean keys). The update keeps `cargo deny` and `cargo audit` clean.
+- `docs/ROADMAP.md` rewritten after an independent review: what 0.3 has done and has left, and a 0.4 that redoes the impulse responses, the gain chain and the interface.
+- The README says that the allocation counter covers the processing loop, and names the one state shown only by colour.
+- The README states the two level gains applied to every model, with the ranges measured on 136 files; the roadmap now plans stereo output for 0.4 and two level switches before 0.3.0.
+- `docs/engineering.md` and the roadmap give the figures of a full mutation run on this version's code.
+
+### Fixed
+
+- Cabinet: switching the cabinet off during an IR change now fades it out at once, instead of waiting up to about 190 ms for the change to finish. The IR you chose last is the one that comes back when you switch it on again.
+- `--check` reports the device it is asked to check, and fails when that device does not exist or cannot both capture and play; it used to show only unknown lines and exit with 0.
+- The audio thread's TID on the Audio page and in `--metrics-json` is now the kernel thread ID, usable with `chrt -p` or `perf`; it used to be a `pthread_t` value.
+- Arrow keys no longer remove the IR or open a selector: actions run only on Enter. On the Audio page, Hardening now toggles with the arrows, like Real-time.
+- The preset name field accepts 64 characters, as its message says; accented names used to be cut earlier.
+- Bypass: the dry signal now lines up with the processed one when the impulse response starts with silence or was resampled, and when the model runs at another sample rate than the card. These delays are measured in the guitar band when the IR or the model loads; before, the first was left out, and the second was taken from a figure that was 5 samples too high for a 44.1 kHz model on a 48 kHz card. The latency shown in the header includes them.
+- The title of the screen no longer loses its last letters in narrow terminals such as 60 × 18: its tagline is left out when it does not fit.
+- Model page: the Memory line is gone. It read 0.0 MiB for every model, and the figure the engine offers is the size of a structure, not of the model's weights.
+- A model load refused because another one was running could make nam-tui forget that the running one was a quality change, and skip resetting the adaptive mode when it finished.
+- After a failed model load, the header showed the file that failed while the previous model kept playing; it now shows the model that plays.
+- A panic on the audio or loader thread no longer touches the terminal while the interface is still drawing: its message is kept and printed once nam-tui has restored the terminal.
+- During the 10 ms crossfade between a model that needs the resampler and one that does not, the dry delay now follows the slower of the two chains; the oversampling delay of the other model used to be dropped.
+- `--check` and the System page look for a program holding the sound card on the requested device only; a sound server playing to another output of the same card, such as HDMI, no longer makes them report the card as busy.
+- An IRQ CPU list that cannot be read is now reported as unknown, as the 0.3.0-dev.3 notes already said; it used to count as an empty list and pass.
+- On a PREEMPT_RT kernel, the System page no longer suggests adding `threadirqs`: its interrupts already run as threads.
+- At 60 × 18, the help can be scrolled and the save-preset window shows all its text.
+- With `NO_COLOR`, the selected row of the System page is shown in reverse video, as on the other pages.
+- The engine state is written as text in every layout, not only in the medium one.
+- Loading a preset whose IR cannot be loaded now says so, instead of only "Preset loaded".
+- The Details panel no longer scrolls past its last line.
+- Text from model files is cleaned of every Unicode format character; a few, such as U+061C, used to get through.
+- The model filter counts its 128-character limit in characters, not bytes.
+- The IR folder scan stops at the same depth and entry limits as the model scan; it used to stop only after finding 5,000 files.
+- Long text fields from a model file are cut on a character boundary instead of ending with a replacement character.
+
 ## [0.3.0-dev.3] - 2026-12-05 "Finländaren" (pre-release)
 
 ### Added
@@ -235,7 +292,8 @@ Pre-release of 0.3 "Finländaren": it works on our machine, it is not finished. 
 
 - First version (unpublished).
 
-[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.3...HEAD
+[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.4...HEAD
+[0.3.0-dev.4]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.3...v0.3.0-dev.4
 [0.3.0-dev.3]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.2...v0.3.0-dev.3
 [0.3.0-dev.2]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev...v0.3.0-dev.2
 [0.3.0-dev]: https://github.com/Spinrad/nam-tui/compare/v0.2.1...v0.3.0-dev

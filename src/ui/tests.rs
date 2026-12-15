@@ -1,8 +1,14 @@
+//! Interface tests.  The contract: the interface does what its help and the
+//! README say, at every size from 60 × 18, and a screen only changes when its
+//! snapshot in `tests/fixtures/ui/` is regenerated on purpose.
+
 use super::audio_controls::PERIOD_LADDER;
 use super::devices::active_device_index;
 use super::test_support::TempDir;
 use super::*;
 use crate::alsa::devices::DeviceInfo;
+use crate::audio::trace::TraceState;
+use crate::cli::CliOverrides;
 use crate::nam::loader::build_model_facts;
 use crate::nam::manager::publish_facts;
 use crate::shared::{split_queues, AudioQueues};
@@ -58,9 +64,31 @@ fn test_app_with_queues() -> (App, AudioQueues) {
     engine.telemetry.model_path.write(b"/tmp/amp.nam");
     engine.telemetry.set_model_state(ModelState::Active);
     let (ui, audio, _) = split_queues();
-    let mut app = App::new(engine, ui, Config::default(), Vec::new(), None);
+    let mut app = App::new(
+        engine,
+        ui,
+        Config::default(),
+        Vec::new(),
+        None,
+        Settings::default(),
+    );
     app.set_system_collector(|| SystemReport::new(Vec::new()));
     (app, audio)
+}
+
+/// Builds an App with a stored settings file, a config carrying the
+/// command-line values and the directories the session scans.
+fn app_with_cli_and_models(stored: Settings, config: Config, models_dirs: Vec<PathBuf>) -> App {
+    let engine = Arc::new(EngineShared::new());
+    engine.telemetry.set_engine_state(EngineState::Running);
+    let (ui, _audio, _) = split_queues();
+    let mut app = App::new(engine, ui, config, models_dirs, None, stored);
+    app.set_system_collector(|| SystemReport::new(Vec::new()));
+    app
+}
+
+fn app_with_cli(stored: Settings, config: Config) -> App {
+    app_with_cli_and_models(stored, config, Vec::new())
 }
 
 fn system_check(id: &'static str, section: &'static str, value: &str) -> SystemCheck {
@@ -148,6 +176,61 @@ fn dsp_sparkline_keeps_a_fixed_scale() {
     );
 }
 
+/// The seven models shown by the public screen captures.  The captures are a
+/// fixed public state: test fixtures can be added or removed without changing
+/// them, so this list is explicit instead of a scan of the fixture directory.
+const SCREEN_CAPTURE_MODELS: [&str; 7] = [
+    "linear.nam",
+    "lstm_small.nam",
+    "metadata_absent.nam",
+    "metadata_control.nam",
+    "metadata_full.nam",
+    "slimmable_container.nam",
+    "wavenet_small.nam",
+];
+
+/// Installs the models the public screen captures display.  The capture and
+/// the test below both call this function, so the test reads the capture's
+/// actual model list rather than the constant alone.
+fn install_screen_capture_models(app: &mut App) {
+    let root = PathBuf::from("/screen-capture/models");
+    app.models = SCREEN_CAPTURE_MODELS
+        .iter()
+        .map(|name| crate::models::ModelEntry::from_path(&root, root.join(name)))
+        .collect();
+    app.apply_filter();
+}
+
+#[test]
+fn screen_capture_models_are_fixed_and_public() {
+    let mut app = test_app();
+    install_screen_capture_models(&mut app);
+    let models: Vec<String> = app
+        .models
+        .iter()
+        .map(crate::models::ModelEntry::display_path)
+        .collect();
+    assert!(
+        models
+            .iter()
+            .all(|name| !name.starts_with("linear_delay") && name != "linear_silent"),
+        "{models:?}"
+    );
+    assert_eq!(
+        models,
+        [
+            "linear.nam",
+            "lstm_small.nam",
+            "metadata_absent.nam",
+            "metadata_control.nam",
+            "metadata_full.nam",
+            "slimmable_container.nam",
+            "wavenet_small.nam",
+        ],
+        "{models:?}"
+    );
+}
+
 #[test]
 #[ignore = "regenerates docs/screenshot.txt"]
 fn write_screen_captures() {
@@ -178,9 +261,7 @@ fn write_screen_captures() {
         .telemetry
         .quality_supported
         .store(false, Ordering::Relaxed);
-    app.models_dirs =
-        vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models")];
-    app.reload_models(false);
+    install_screen_capture_models(&mut app);
     let noun = if app.models.len() == 1 {
         "model"
     } else {
@@ -278,7 +359,9 @@ fn write_screen_captures() {
         .store(10_450_213_000, Ordering::Relaxed);
     app.engine.telemetry.record_cycle(270_000);
     app.engine.telemetry.set_engine_state(EngineState::Running);
-    let mut text = String::new();
+    let mut text = String::from(
+        "Every screen below is drawn by the test suite from made-up data: test models, a test sound card and a made-up System report. It shows the layout, not a real machine.\n\n",
+    );
     for (index, page) in Page::ALL.iter().copied().enumerate() {
         app.page = page;
         app.selected_control = if page == Page::Audio { 1 } else { 0 };
@@ -333,7 +416,7 @@ fn arrow_keys_adjust_selected_control() {
 }
 
 // level_bar_width `>` -> `>=` at peak == 1e-6 is equivalent for the text:
-// -60 dB and -120 dB both clamp to an empty meter_bar (widgets.rs:107-113).
+// -60 dB and -120 dB both clamp to an empty `meter_bar`.
 #[test]
 fn level_bar_is_bounded_and_shows_signal() {
     assert_eq!(level_bar(0.0).chars().count(), 10);
@@ -501,19 +584,22 @@ fn cabinet_loads_a_wav_into_the_audio_queue() {
     let engine = Arc::new(EngineShared::new());
     engine.telemetry.set_engine_state(EngineState::Running);
     let (ui, mut audio, _) = split_queues();
-    let mut app = App::new(engine, ui, config, Vec::new(), None);
+    let mut app = App::new(engine, ui, config, Vec::new(), None, Settings::default());
     app.load_ir_path(wav.clone(), true);
     assert_eq!(app.cab_path.as_deref(), Some(wav.as_path()));
     assert!(app.engine.controls.cab_enabled());
     assert!(matches!(
         audio.cab_requests.pop(),
-        Some(CabCommand::Set(..))
+        Some(CabCommand::Set { .. })
     ));
     std::fs::remove_dir_all(&root).expect("cleanup");
 }
 
 fn write_test_wav(path: &std::path::Path) {
-    let samples = [i16::MAX, 0, 0, 0];
+    write_test_wav_samples(path, &[i16::MAX, 0, 0, 0]);
+}
+
+fn write_test_wav_samples(path: &std::path::Path, samples: &[i16]) {
     let data_len = (samples.len() * 2) as u32;
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"RIFF");
@@ -534,6 +620,48 @@ fn write_test_wav(path: &std::path::Path) {
     std::fs::write(path, bytes).expect("write wav");
 }
 
+fn write_delayed_test_wav(path: &std::path::Path, delay: usize) {
+    let mut samples = vec![0i16; 64];
+    samples[delay] = i16::MAX;
+    write_test_wav_samples(path, &samples);
+}
+
+#[test]
+fn cabinet_latency_includes_the_measured_ir_start() {
+    let root = std::env::temp_dir().join(format!("nam-tui-ir-delay-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("temp ir");
+    let wav = root.join("delayed.wav");
+    write_delayed_test_wav(&wav, 10);
+    let config = Config {
+        ir_dirs: vec![root.clone()],
+        ..Config::default()
+    };
+    let engine = Arc::new(EngineShared::new());
+    engine.telemetry.set_engine_state(EngineState::Running);
+    engine
+        .telemetry
+        .sample_rate
+        .store(48_000, Ordering::Relaxed);
+    let (ui, mut audio, _) = split_queues();
+    let mut app = App::new(engine, ui, config, Vec::new(), None, Settings::default());
+    app.load_ir_path(wav.clone(), false);
+    assert_eq!(app.cab_latency, 74, "64 partition + 10 IR start");
+    match audio.cab_requests.pop() {
+        Some(CabCommand::Set {
+            adapter,
+            ir_len,
+            ir_align_samples,
+        }) => {
+            assert_eq!(ir_len, 64);
+            assert_eq!(ir_align_samples, 10);
+            assert_eq!(adapter.latency_samples(), 64);
+        }
+        _ => panic!("no CabCommand::Set was queued"),
+    }
+    std::fs::remove_dir_all(&root).expect("cleanup");
+}
+
 #[test]
 fn cabinet_clear_is_deferred_until_the_fade_finishes() {
     let root = std::env::temp_dir().join(format!("nam-tui-ir-clear-{}", std::process::id()));
@@ -548,7 +676,7 @@ fn cabinet_clear_is_deferred_until_the_fade_finishes() {
     let engine = Arc::new(EngineShared::new());
     engine.telemetry.set_engine_state(EngineState::Running);
     let (ui, mut audio, _) = split_queues();
-    let mut app = App::new(engine, ui, config, Vec::new(), None);
+    let mut app = App::new(engine, ui, config, Vec::new(), None, Settings::default());
     app.load_ir_path(wav, true);
     let _ = audio.cab_requests.pop();
     app.clear_cab();
@@ -739,7 +867,7 @@ fn audio_rt_line(app: &App) -> String {
 }
 
 #[test]
-fn t1_rt_selection_none_when_nothing_published() {
+fn rt_selection_none_when_nothing_published() {
     let app = test_app();
     let lines = audio_info_lines(&app);
     assert!(lines.iter().any(|line| line == "RT selection: none"));
@@ -747,7 +875,7 @@ fn t1_rt_selection_none_when_nothing_published() {
 }
 
 #[test]
-fn t2_rt_selection_placeholder_for_empty_housekeeping() {
+fn rt_selection_placeholder_for_empty_housekeeping() {
     let app = test_app();
     app.engine.telemetry.rt_reason.write(b"least loaded");
     assert_eq!(
@@ -757,7 +885,7 @@ fn t2_rt_selection_placeholder_for_empty_housekeeping() {
 }
 
 #[test]
-fn t3_rt_selection_full_format_unchanged() {
+fn rt_selection_full_format_unchanged() {
     let app = test_app();
     app.engine
         .telemetry
@@ -803,6 +931,138 @@ fn audio_page_edits_rt_and_latency() {
     assert_eq!(pending.rt_priority, 75);
     assert!(pending.no_rt);
     assert!(pending.rt_hardening);
+}
+
+#[test]
+fn arrows_do_not_run_actions() {
+    // Cabinet row 0: the IR selector opens only on Enter.
+    let mut app = test_app();
+    for _ in 0..2 {
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    }
+    assert_eq!(app.page, Page::Cabinet);
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert!(!app.ir_open);
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.ir_open);
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+    // Cabinet row 3: Remove runs only on Enter.
+    let (mut app, mut audio) = test_app_with_queues();
+    app.page = Page::Cabinet;
+    app.selected_control = 3;
+    app.cab_path = Some(PathBuf::from("/ir/a.wav"));
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.cab_path, Some(PathBuf::from("/ir/a.wav")));
+    assert!(audio.cab_requests.pop().is_none());
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.cab_path.is_none());
+    assert!(matches!(audio.cab_requests.pop(), Some(CabCommand::Clear)));
+
+    // Audio row 0: the device selector opens only on Enter.
+    let mut app = test_app();
+    for _ in 0..3 {
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    }
+    assert_eq!(app.page, Page::Audio);
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert!(!app.device_open);
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.device_open);
+
+    // Model rows: Choose and Details run only on Enter.
+    let mut app = test_app();
+    for _ in 0..4 {
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    }
+    assert_eq!(app.page, Page::Model);
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert!(!app.selector_open);
+    assert!(!app.details_open);
+    app.selected_control = 2;
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert!(!app.details_open);
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.details_open);
+
+    // Presets: a row loads only on Enter; the arrows do nothing.
+    let mut app = test_app();
+    app.page = Page::Presets;
+    app.presets = vec!["p".to_string()];
+    app.selected_control = 0;
+    let before = app.status.clone();
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.status, before);
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_ne!(app.status, before);
+}
+
+#[test]
+fn value_rows_keep_their_arrows() {
+    // DSP row 8: the Quality lock cycles with the arrows.
+    let mut app = test_app();
+    app.page = Page::Dsp;
+    app.selected_control = 8;
+    let start = app.engine.controls.slim_override();
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    let next = app.engine.controls.slim_override();
+    assert_ne!(next, start);
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_ne!(app.engine.controls.slim_override(), next);
+
+    // Cabinet row 1: the cabinet toggles with the arrows.
+    let mut app = test_app();
+    app.page = Page::Cabinet;
+    app.selected_control = 1;
+    app.cab_path = Some(PathBuf::from("/ir/a.wav"));
+    let start = app.engine.controls.cab_enabled();
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_ne!(app.engine.controls.cab_enabled(), start);
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.engine.controls.cab_enabled(), start);
+
+    // Cabinet row 2: Normalize toggles with the arrows.
+    let mut app = test_app();
+    app.page = Page::Cabinet;
+    app.selected_control = 2;
+    let start = app.cab_normalize;
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_ne!(app.cab_normalize, start);
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.cab_normalize, start);
+}
+
+#[test]
+fn arrows_toggle_hardening_like_real_time() {
+    let mut app = test_app();
+    for _ in 0..3 {
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    }
+    assert_eq!(app.page, Page::Audio);
+    app.selected_control = 6;
+    let real_time = app.no_rt;
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.no_rt, !real_time);
+    assert!(app.audio_dirty);
+    app.selected_control = 7;
+    let hardening = app.rt_hardening;
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.rt_hardening, !hardening);
+    assert!(app.audio_dirty);
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    assert_eq!(app.rt_hardening, hardening);
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+    let pending = lock(&app.engine.pending_config)
+        .take()
+        .expect("pending config");
+    assert_eq!(pending.rt_hardening, !hardening);
 }
 
 #[test]
@@ -892,7 +1152,7 @@ fn rollback_sync_clears_the_flag_and_refreshes_audio_fields() {
     assert!(!app.audio_dirty);
 }
 
-// dialogs.rs:10-32: emptying draw_preset_name keeps `preset_open` true but
+// Emptying `draw_preset_name` keeps `preset_open` true but
 // draws nothing.  A test that polls the screen until "Preset name" shows up
 // would then wait for ever, so cargo-mutants reports TIMEOUT instead of a
 // failed assertion; the single-draw text check below catches the mutant at
@@ -973,7 +1233,14 @@ fn queue_full_model_selection_does_not_change_desired_model() {
     let engine = Arc::new(EngineShared::new());
     engine.telemetry.set_engine_state(EngineState::Running);
     let (ui, _audio, _loader) = split_queues();
-    let mut app = App::new(engine, ui, Config::default(), vec![root.clone()], None);
+    let mut app = App::new(
+        engine,
+        ui,
+        Config::default(),
+        vec![root.clone()],
+        None,
+        Settings::default(),
+    );
     let old = std::path::PathBuf::from("/tmp/old.nam");
     *lock(&app.engine.desired_model) = Some(old.clone());
     while app.commands.push(AudioCommand::Quit).is_ok() {}
@@ -996,7 +1263,14 @@ fn model_selector_renders_a_table() {
     let engine = Arc::new(EngineShared::new());
     engine.telemetry.set_engine_state(EngineState::Running);
     let (ui, _, _) = split_queues();
-    let mut app = App::new(engine, ui, Config::default(), vec![root.clone()], None);
+    let mut app = App::new(
+        engine,
+        ui,
+        Config::default(),
+        vec![root.clone()],
+        None,
+        Settings::default(),
+    );
     app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
     let text = render(&mut app);
     assert!(text.contains("Model"));
@@ -1148,12 +1422,13 @@ fn app_with_presets(preset_dir: &Path) -> (App, AudioQueues, TempDir) {
         config,
         Vec::new(),
         Some(preset_dir.to_path_buf()),
+        Settings::default(),
     );
     (app, audio, ir_dir)
 }
 
 #[test]
-fn a1_load_preset_applies_every_field() {
+fn load_preset_applies_every_field() {
     let preset_dir = TempDir::new("a1-preset");
     Settings {
         period: 256,
@@ -1198,7 +1473,7 @@ fn a1_load_preset_applies_every_field() {
 }
 
 #[test]
-fn a2_load_preset_computes_periods_from_the_preset() {
+fn load_preset_computes_periods_from_the_preset() {
     let preset_dir = TempDir::new("a2-preset");
     Settings {
         period: 128,
@@ -1219,7 +1494,7 @@ fn a2_load_preset_computes_periods_from_the_preset() {
 }
 
 #[test]
-fn a3_load_preset_queues_the_model_and_clears_the_cab() {
+fn load_preset_queues_the_model_and_clears_the_cab() {
     let preset_dir = TempDir::new("a3-preset");
     let model_dir = TempDir::new("a3-model");
     let model = model_dir.path().join("amp.nam");
@@ -1242,6 +1517,54 @@ fn a3_load_preset_queues_the_model_and_clears_the_cab() {
         Some(AudioCommand::LoadModel(_))
     ));
     assert!(matches!(audio.cab_requests.pop(), Some(CabCommand::Clear)));
+}
+
+#[test]
+fn load_preset_with_a_missing_ir_says_so() {
+    let preset_dir = TempDir::new("a4-preset-ir-missing");
+    let ir_dir = TempDir::new("a4-ir-missing");
+    let missing = ir_dir.path().join("missing.wav");
+    Settings {
+        ir: Some(missing),
+        ..Settings::default()
+    }
+    .save_preset(Some(preset_dir.path()), "broken")
+    .expect("save preset");
+
+    let (mut app, mut audio, _ir_dir) = app_with_presets(preset_dir.path());
+    app.load_preset(0);
+
+    assert_eq!(
+        app.status,
+        "Preset loaded: broken, without its IR: IR loading: No such file or directory (os error 2) (press a to apply the audio settings)"
+    );
+    assert!(audio.cab_requests.pop().is_none());
+}
+
+#[test]
+fn load_preset_with_a_valid_ir_keeps_the_loaded_status() {
+    let preset_dir = TempDir::new("a4-preset-ir-valid");
+    let ir_dir = TempDir::new("a4-ir-valid");
+    let wav = ir_dir.path().join("cab.wav");
+    write_test_wav(&wav);
+    Settings {
+        ir: Some(wav),
+        ..Settings::default()
+    }
+    .save_preset(Some(preset_dir.path()), "with-ir")
+    .expect("save preset");
+
+    let (mut app, mut audio, _ir_dir) = app_with_presets(preset_dir.path());
+    app.load_preset(0);
+
+    assert_eq!(
+        app.status,
+        "Preset loaded: with-ir (press a to apply the audio settings)"
+    );
+    assert!(matches!(
+        audio.cab_requests.pop(),
+        Some(CabCommand::Set { .. })
+    ));
 }
 
 #[test]
@@ -1300,7 +1623,7 @@ const SNAPSHOTS: &[(&str, &[(u16, u16)])] = &[
     ("signal-empty-histogram", &[(168, 28)]),
     ("header-zero-period", &[(80, 24)]),
     ("header-rt-zero", &[(120, 40)]),
-    // header.rs:281-285 chooses the header border colour from the engine state
+    // `engine_border_style` chooses the header border colour from the engine state
     // (Red on Error, Yellow on Starting/Recovering, Cyan otherwise).  That is a
     // style-only effect: the text snapshots below render the same characters in
     // every state, so those mutants stay uncovered without a cell-style check.
@@ -1337,7 +1660,10 @@ const SNAPSHOTS: &[(&str, &[(u16, u16)])] = &[
 ];
 
 /// Fixed system report so the System page never reads /proc, /sys or ALSA.
+/// The statuses come from the real rules applied to the test values.
 fn snapshot_system_report() -> SystemReport {
+    use crate::system::rules::{self, GovernorInput, PreemptInput};
+
     let check = |id: &'static str, section: &'static str, status: Status, value: &str| {
         SystemCheck::new(
             id,
@@ -1349,22 +1675,57 @@ fn snapshot_system_report() -> SystemReport {
             Scope::Both,
         )
     };
+    let release = rules::kernel_release("6.8.0-31-generic");
+    let preempt = rules::kernel_preempt(&PreemptInput {
+        current: Some("voluntary".to_string()),
+        ..PreemptInput::default()
+    });
+    let governor = rules::cpu_governor(&GovernorInput {
+        driver: Some("acpi-cpufreq".to_string()),
+        governor: Some("powersave".to_string()),
+        epp: Some("performance".to_string()),
+        cpu: Some(2),
+    });
+    let threadirqs = rules::cmdline_threadirqs(false, false);
+    let rtprio = rules::rt_rtprio(Some(70), 70);
+    // The test card's holder status cannot be read; the collector's read
+    // failure rule gives its status and permission.
+    let (holder_status, holder_permission) =
+        crate::system::collect::read_failure(std::io::ErrorKind::NotFound);
     SystemReport::new(vec![
-        check("kernel.release", "kernel", Status::Info, "6.8.0-31-generic"),
-        check("kernel.preempt", "kernel", Status::Ok, "PREEMPT voluntary"),
+        check(
+            "kernel.release",
+            "kernel",
+            release.status,
+            "6.8.0-31-generic",
+        ),
+        check(
+            "kernel.preempt",
+            "kernel",
+            preempt.status,
+            "PREEMPT voluntary",
+        ),
         check(
             "cpu.governor",
             "cpu",
-            Status::Warn,
+            governor.status,
             "powersave (epp performance)",
         ),
-        check("cmdline.threadirqs", "kernel", Status::Hint, "not enabled"),
-        check("rt.rtprio", "rt", Status::Ok, "70 (SCHED_FIFO)"),
         check(
+            "cmdline.threadirqs",
+            "kernel",
+            threadirqs.status,
+            "not enabled",
+        ),
+        check("rt.rtprio", "rt", rtprio.status, "70 (SCHED_FIFO)"),
+        SystemCheck::new(
             "sound.holder",
             "sound",
-            Status::Unknown,
+            holder_status,
             "hw:CARD=U192k,DEV=0",
+            "test",
+            holder_permission,
+            Scope::Both,
         ),
     ])
 }
@@ -1432,7 +1793,7 @@ fn snapshot_app() -> App {
         ..Config::default()
     };
     let (ui, _audio, _loader) = split_queues();
-    let mut app = App::new(engine, ui, config, Vec::new(), None);
+    let mut app = App::new(engine, ui, config, Vec::new(), None, Settings::default());
     app.version = "0.0.0-test".to_string();
     app.codename = "Snapshot".to_string();
     app.set_system_collector(snapshot_system_report);
@@ -1741,7 +2102,7 @@ fn screen_app(screen: &str) -> App {
             telemetry.alsa_message.write(b"alsa note");
         }
         "model-selector-long" => fill_long_model_selector(&mut app),
-        "signal-empty-histogram" => {}
+        "signal-empty-histogram" => app.dsp_history.clear(),
         "header-zero-period" => {
             app.engine
                 .telemetry
@@ -2035,10 +2396,45 @@ fn selected_row_uses_reverse_video_with_no_color() {
     assert_eq!(modifier, Modifier::BOLD);
 }
 
-// T5 key handling.  Every expected value comes from the cited code; no value
-// here was captured from a run.
+fn system_selected_cell(app: &mut App) -> (Color, Color, Modifier) {
+    let backend = TestBackend::new(120, 40);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal.draw(|frame| app.draw(frame)).expect("draw");
+    let buffer = terminal.backend().buffer();
+    let width = buffer.area.width as usize;
+    for row in buffer.content().chunks(width) {
+        let text: String = row.iter().map(|cell| cell.symbol()).collect();
+        if !text.contains("> ") {
+            continue;
+        }
+        if let Some(column) = text.find("Kernel:") {
+            let cell = &row[column];
+            return (cell.fg, cell.bg, cell.modifier);
+        }
+    }
+    panic!("selected System row not found");
+}
 
-// mod.rs:375-378 (Ctrl-C before help), 406 (q), 477-480 (request_quit).
+#[test]
+fn system_selected_row_uses_reverse_video_with_no_color() {
+    let mut app = screen_app("system");
+    app.no_color = true;
+    let (_, _, modifier) = system_selected_cell(&mut app);
+    assert!(modifier.contains(Modifier::REVERSED));
+    assert!(modifier.contains(Modifier::BOLD));
+
+    app.no_color = false;
+    let (fg, bg, modifier) = system_selected_cell(&mut app);
+    assert_eq!(fg, Color::White);
+    assert_eq!(bg, Color::DarkGray);
+    assert_eq!(modifier, Modifier::BOLD);
+}
+
+// Key handling.  Every expected value comes from the code; no value here
+// was captured from a run.
+
+// `handle_key` handles Ctrl-C before the help; `handle_main_key` handles `q`,
+// which calls `request_quit`.
 #[test]
 fn quit_from_q_and_ctrl_c() {
     let (mut app, mut audio) = test_app_with_queues();
@@ -2060,8 +2456,9 @@ fn quit_from_q_and_ctrl_c() {
     assert!(audio.commands.pop().is_none());
 }
 
-// mod.rs:379-384: with the help open, `q` closes it like Esc/Enter/? and must
-// not quit; once the help is closed, `q` quits as usual (mod.rs:406, 477-480).
+// `handle_key`'s help-open branch: with the help open, `q` closes it like
+// Esc/Enter/? and must not quit; once the help is closed, `handle_main_key`
+// handles `q`, which calls `request_quit`.
 #[test]
 fn help_q_closes_help_without_quitting() {
     let (mut app, mut audio) = test_app_with_queues();
@@ -2077,7 +2474,8 @@ fn help_q_closes_help_without_quitting() {
     assert!(app.quit, "q quits once the help is closed");
 }
 
-// mod.rs:379-383 (help closes on Esc/Enter/?), 414 (? opens).
+// `handle_key`'s help-open branch closes on Esc/Enter/?; `handle_main_key`
+// opens the help on `?`.
 #[test]
 fn help_toggles_with_question_and_escape() {
     let (mut app, mut audio) = test_app_with_queues();
@@ -2090,6 +2488,139 @@ fn help_toggles_with_question_and_escape() {
     app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
     assert!(!app.help_open);
     assert!(audio.commands.pop().is_none());
+}
+
+/// The inner rows of the help popup at 60 × 18.
+fn help_rows(app: &mut App) -> Vec<String> {
+    let text = render_size(app, 60, 18);
+    let rows: Vec<String> = text
+        .chars()
+        .collect::<Vec<_>>()
+        .chunks(60)
+        .map(|row| row.iter().collect())
+        .collect();
+    let popup = centered_rect(Rect::new(0, 0, 60, 18), 90, 92);
+    let inner = Rect {
+        x: popup.x + 1,
+        y: popup.y + 1,
+        width: popup.width - 2,
+        height: popup.height - 2,
+    };
+    rows[inner.y as usize..(inner.y + inner.height) as usize]
+        .iter()
+        .map(|row| {
+            row.chars()
+                .skip(inner.x as usize)
+                .take(inner.width as usize)
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn help_scrolls_to_its_last_line_at_sixty_by_eighteen() {
+    let mut app = screen_app("amp");
+    app.help_open = true;
+    let _ = render_size(&mut app, 60, 18);
+    app.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+    let text = render_size(&mut app, 60, 18);
+    assert!(
+        text.contains("(should be 0)"),
+        "the last help line is cut off:\n{text}"
+    );
+}
+
+#[test]
+fn help_up_moves_the_view_by_one_line_after_the_end() {
+    let mut app = screen_app("amp");
+    app.help_open = true;
+    let _ = render_size(&mut app, 60, 18);
+    app.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+    let before = help_rows(&mut app);
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    let after = help_rows(&mut app);
+    assert_ne!(before, after, "Up did not move the help");
+    assert_eq!(
+        &after[1..],
+        &before[..before.len() - 1],
+        "the help did not move by exactly one line"
+    );
+}
+
+#[test]
+fn help_scroll_keys_move_as_in_the_log() {
+    let mut app = screen_app("amp");
+    app.help_open = true;
+    let _ = render_size(&mut app, 60, 18);
+    let page = app.help_page_height;
+    assert!(page > 1, "the help must scroll at 60x18");
+
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.help_scroll, 1, "Down must move one line");
+    let _ = render_size(&mut app, 60, 18);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.help_scroll, 2);
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.help_scroll, 1, "Up must move one line");
+
+    app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    assert_eq!(app.help_scroll, 1 + page, "PageDown must move one page");
+    let _ = render_size(&mut app, 60, 18);
+    let bottom = app.help_scroll;
+    assert!(bottom > 0);
+    app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+    assert_eq!(
+        app.help_scroll,
+        bottom.saturating_sub(page),
+        "PageUp must move one page back"
+    );
+
+    let _ = render_size(&mut app, 60, 18);
+    app.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+    assert_eq!(app.help_scroll, 0, "Home must go back to the top");
+    let rows = help_rows(&mut app);
+    assert!(rows[0].contains("Tab/Shift-Tab: pages;"), "{rows:?}");
+
+    app.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+    let _ = render_size(&mut app, 60, 18);
+    let bottom = app.help_scroll;
+    assert!(bottom > 0);
+    app.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+    assert_eq!(app.help_scroll, 0);
+    let _ = render_size(&mut app, 60, 18);
+}
+
+#[test]
+fn help_fits_at_eighty_by_twenty_four_and_ignores_scroll_keys() {
+    let mut app = screen_app("amp");
+    app.help_open = true;
+    let before = render_size(&mut app, 80, 24);
+    assert!(before.contains("Tab/Shift-Tab: pages;"), "{before}");
+    assert!(before.contains("(should be 0)"), "{before}");
+    for key in [KeyCode::End, KeyCode::Down, KeyCode::PageDown] {
+        app.handle_key(KeyEvent::new(key, KeyModifiers::NONE));
+        assert_eq!(
+            render_size(&mut app, 80, 24),
+            before,
+            "{key:?} moved a help that fits"
+        );
+    }
+}
+
+#[test]
+fn opening_the_help_starts_at_the_top() {
+    let mut app = screen_app("amp");
+    app.help_open = true;
+    let _ = render_size(&mut app, 60, 18);
+    app.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+    let _ = render_size(&mut app, 60, 18);
+    app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
+    let rows = help_rows(&mut app);
+    assert!(
+        rows[0].contains("Tab/Shift-Tab: pages;"),
+        "the help did not reopen at the top: {rows:?}"
+    );
 }
 
 fn selector_app() -> (App, AudioQueues, TempDir) {
@@ -2106,12 +2637,13 @@ fn selector_app() -> (App, AudioQueues, TempDir) {
         Config::default(),
         vec![dir.path().to_path_buf()],
         None,
+        Settings::default(),
     );
     app.open_selector();
     (app, audio, dir)
 }
 
-// model_select.rs:38-81 (filter, Backspace, Ctrl-U, navigation, length cap).
+// `handle_selector_key` and `move_selection` (filter, Backspace, Ctrl-U, navigation, length cap).
 #[test]
 fn selector_filter_editing_and_navigation() {
     let (mut app, _audio, _dir) = selector_app();
@@ -2153,7 +2685,24 @@ fn selector_filter_editing_and_navigation() {
     assert_eq!(app.filter.len(), 128);
 }
 
-// model_select.rs:40, 49, 73-77, 93-115.
+#[test]
+fn model_filter_limit_counts_characters() {
+    let (mut app, _audio, _dir) = selector_app();
+    for _ in 0..128 {
+        app.handle_key(KeyEvent::new(KeyCode::Char('名'), KeyModifiers::NONE));
+    }
+    assert_eq!(app.filter.chars().count(), 128);
+    assert_eq!(app.filter.len(), 384, "128 CJK characters are 384 bytes");
+    app.handle_key(KeyEvent::new(KeyCode::Char('名'), KeyModifiers::NONE));
+    assert_eq!(
+        app.filter.chars().count(),
+        128,
+        "the 129th character is refused"
+    );
+    assert_eq!(app.filter.len(), 384);
+}
+
+// `handle_selector_key`, `move_selection` and `load_selected_model`.
 #[test]
 fn selector_enter_escape_and_empty_list() {
     let (mut app, mut audio, _dir) = selector_app();
@@ -2187,7 +2736,7 @@ fn selector_enter_escape_and_empty_list() {
     assert!(!app.selector_open);
 }
 
-// cabinet.rs:30-48 (IR selector keys and empty list).
+// `handle_ir_key` (IR selector keys and empty list).
 #[test]
 fn ir_selector_key_handling() {
     let (mut app, mut audio) = test_app_with_queues();
@@ -2205,8 +2754,8 @@ fn ir_selector_key_handling() {
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     assert_eq!(app.selected_ir, 1);
 
-    // Three files: +1 and -1 are no longer equal modulo 3, so the Up wrap at
-    // cabinet.rs:35 must land on 2 and the Down wrap at cabinet.rs:40 on 0.
+    // Three files: +1 and -1 are no longer equal modulo 3, so the Up wrap in
+    // `KeyCode::Up` must land on 2 and the Down wrap in `KeyCode::Down` on 0.
     app.ir_files = (0..3)
         .map(|index| PathBuf::from(format!("/ir/{index}.wav")))
         .collect();
@@ -2245,7 +2794,7 @@ fn ir_selector_key_handling() {
     assert!(app.engine.controls.cab_enabled());
     assert!(matches!(
         audio.cab_requests.pop(),
-        Some(CabCommand::Set(..))
+        Some(CabCommand::Set { .. })
     ));
 }
 
@@ -2260,7 +2809,7 @@ fn test_device(card: i32, name: &str) -> DeviceInfo {
     }
 }
 
-// devices.rs:37-58.  The list is set directly from public DeviceInfo fields;
+// `handle_device_key`.  The list is set directly from public DeviceInfo fields;
 // `r` is not tested because it calls the real ALSA enumeration.
 #[test]
 fn device_selector_key_handling() {
@@ -2280,7 +2829,7 @@ fn device_selector_key_handling() {
     assert_eq!(app.selected_device, 1);
 
     // Three devices: Up from 0 wraps to 2 and Down from 2 wraps to 0
-    // (devices.rs:39-49).  With two entries both wraps give the same index.
+    // (`KeyCode::Up` and `KeyCode::Down`).  With two entries both wraps give the same index.
     app.devices = vec![
         test_device(0, "A"),
         test_device(1, "B"),
@@ -2317,7 +2866,7 @@ fn device_selector_key_handling() {
 }
 
 #[test]
-fn q6b_saves_the_card_of_a_session_that_ran() {
+fn saves_the_card_of_a_session_that_ran() {
     let mut app = test_app();
     app.stored_device = "hw:CARD=Z,DEV=0".to_string();
     *lock(&app.engine.active_device) = "hw:4,0".to_string();
@@ -2326,7 +2875,7 @@ fn q6b_saves_the_card_of_a_session_that_ran() {
 }
 
 #[test]
-fn q6b_failed_open_keeps_the_stored_card() {
+fn failed_open_keeps_the_stored_card() {
     let mut app = test_app();
     app.stored_device = "hw:CARD=Z,DEV=0".to_string();
     app.engine.telemetry.set_engine_state(EngineState::Error);
@@ -2336,7 +2885,7 @@ fn q6b_failed_open_keeps_the_stored_card() {
 }
 
 #[test]
-fn q6b_failed_open_without_settings_keeps_the_default_card() {
+fn failed_open_without_settings_keeps_the_default_card() {
     let mut app = test_app();
     app.engine.telemetry.set_engine_state(EngineState::Error);
     *lock(&app.engine.active_device) = String::new();
@@ -2345,7 +2894,7 @@ fn q6b_failed_open_without_settings_keeps_the_default_card() {
 }
 
 #[test]
-fn q6b_keeps_the_last_card_that_ran_when_a_later_open_fails() {
+fn keeps_the_last_card_that_ran_when_a_later_open_fails() {
     let mut app = test_app();
     app.stored_device = "hw:CARD=Z,DEV=0".to_string();
     *lock(&app.engine.active_device) = "hw:4,0".to_string();
@@ -2360,7 +2909,7 @@ fn q6b_keeps_the_last_card_that_ran_when_a_later_open_fails() {
 }
 
 #[test]
-fn q6b_saves_the_latest_successful_reconfiguration() {
+fn saves_the_latest_successful_reconfiguration() {
     let mut app = test_app();
     *lock(&app.engine.active_device) = "hw:4,0".to_string();
     app.engine.telemetry.set_engine_state(EngineState::Running);
@@ -2371,7 +2920,7 @@ fn q6b_saves_the_latest_successful_reconfiguration() {
 }
 
 #[test]
-fn q6b_preset_saved_while_the_engine_is_in_error_keeps_the_stored_card() {
+fn preset_saved_while_the_engine_is_in_error_keeps_the_stored_card() {
     let preset_dir = TempDir::new("q6b-preset");
     let (mut app, _audio, _ir_dir) = app_with_presets(preset_dir.path());
     app.stored_device = "hw:CARD=Z,DEV=0".to_string();
@@ -2391,6 +2940,563 @@ fn q6b_preset_saved_while_the_engine_is_in_error_keeps_the_stored_card() {
         .expect("present");
     assert_eq!(saved.device, "hw:CARD=Z,DEV=0");
     assert_eq!(app.status, "Preset saved: q6b");
+}
+
+#[test]
+fn no_rt_from_the_command_line_keeps_the_saved_value() {
+    let stored = Settings {
+        no_rt: false,
+        ..Settings::default()
+    };
+    let config = Config {
+        no_rt: true,
+        cli_overrides: CliOverrides {
+            no_rt: true,
+            ..CliOverrides::default()
+        },
+        ..Config::default()
+    };
+    let mut app = app_with_cli(stored, config);
+    assert!(app.no_rt, "the session must run with --no-rt");
+    assert!(
+        !app.current_settings().no_rt,
+        "the saved no_rt=false must survive a --no-rt session"
+    );
+}
+
+#[test]
+fn each_command_line_field_keeps_the_saved_value() {
+    let stored = Settings {
+        period: 256,
+        buffer: 1024,
+        input_channel: 3,
+        rt_priority: 80,
+        no_rt: false,
+        rt_hardening: false,
+        ..Settings::default()
+    };
+    let config = Config {
+        period: 64,
+        buffer: 256,
+        input_channel: 1,
+        rt_priority: 55,
+        no_rt: true,
+        rt_hardening: true,
+        cli_overrides: CliOverrides {
+            period: true,
+            buffer: true,
+            input_channel: true,
+            rt_priority: true,
+            no_rt: true,
+            rt_hardening: true,
+            ..CliOverrides::default()
+        },
+        ..Config::default()
+    };
+    let mut app = app_with_cli(stored, config);
+    let telemetry = &app.engine.telemetry;
+    telemetry.period_frames.store(64, Ordering::Relaxed);
+    telemetry.buffer_frames.store(256, Ordering::Relaxed);
+    telemetry.input_channel.store(1, Ordering::Relaxed);
+    telemetry.rt_priority.store(55, Ordering::Relaxed);
+    let saved = app.current_settings();
+    assert_eq!(saved.period, 256, "period");
+    assert_eq!(saved.buffer, 1024, "buffer");
+    assert_eq!(saved.input_channel, 3, "input channel");
+    assert_eq!(saved.rt_priority, 80, "RT priority");
+    assert!(!saved.rt_hardening, "RT hardening");
+    assert!(!saved.no_rt, "no RT");
+}
+
+#[test]
+fn a_real_time_change_in_the_interface_is_saved() {
+    let stored = Settings {
+        no_rt: true,
+        ..Settings::default()
+    };
+    let config = Config {
+        no_rt: true,
+        cli_overrides: CliOverrides {
+            no_rt: true,
+            ..CliOverrides::default()
+        },
+        ..Config::default()
+    };
+    let mut app = app_with_cli(stored, config);
+    assert!(app.no_rt);
+    for _ in 0..3 {
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    }
+    assert_eq!(app.page, Page::Audio);
+    for _ in 0..6 {
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(!app.no_rt, "Real-time must be on after the toggle");
+    app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+    assert!(
+        !app.current_settings().no_rt,
+        "the interface change must be saved"
+    );
+}
+
+#[test]
+fn without_a_session_the_pending_audio_values_are_saved() {
+    let mut app = test_app();
+    let telemetry = &app.engine.telemetry;
+    telemetry.period_frames.store(0, Ordering::Relaxed);
+    telemetry.buffer_frames.store(0, Ordering::Relaxed);
+    telemetry.input_channel.store(0, Ordering::Relaxed);
+    telemetry.rt_priority.store(0, Ordering::Relaxed);
+    app.period = 192;
+    app.buffer = 768;
+    app.input_channel = 2;
+    app.rt_priority = 75;
+    let saved = app.current_settings();
+    assert_eq!(saved.period, 192, "pending period");
+    assert_eq!(saved.buffer, 768, "pending buffer");
+    assert_eq!(saved.input_channel, 2, "pending input channel");
+    assert_eq!(saved.rt_priority, 75, "pending RT priority");
+}
+
+#[test]
+fn a_running_session_saves_the_negotiated_audio_values() {
+    let mut app = test_app();
+    let telemetry = &app.engine.telemetry;
+    telemetry.period_frames.store(192, Ordering::Relaxed);
+    telemetry.buffer_frames.store(768, Ordering::Relaxed);
+    telemetry.input_channel.store(2, Ordering::Relaxed);
+    telemetry.rt_priority.store(75, Ordering::Relaxed);
+    app.period = 128;
+    app.buffer = 256;
+    app.input_channel = 0;
+    app.rt_priority = 70;
+    let saved = app.current_settings();
+    assert_eq!(saved.period, 192, "negotiated period");
+    assert_eq!(saved.buffer, 768, "negotiated buffer");
+    assert_eq!(saved.input_channel, 2, "negotiated input channel");
+    assert_eq!(saved.rt_priority, 75, "negotiated RT priority");
+}
+
+#[test]
+fn the_channel_control_changes_the_pending_channel() {
+    let mut app = test_app();
+    let before = app.input_channel;
+    app.change_channel(1.0);
+    assert_eq!(app.input_channel, before + 1);
+    assert!(app.audio_dirty);
+}
+
+const SAVED_MODEL_HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+#[test]
+fn a_model_from_the_command_line_keeps_the_saved_model() {
+    let saved_model = PathBuf::from("/saved/a.nam");
+    let command_model = PathBuf::from("/command/b.nam");
+    let stored = Settings {
+        model: Some(saved_model.clone()),
+        model_basename: Some("a.nam".to_string()),
+        model_hash: Some(SAVED_MODEL_HASH.to_string()),
+        ..Settings::default()
+    };
+    let config = Config {
+        model: Some(command_model.clone()),
+        cli_overrides: CliOverrides {
+            model: true,
+            ..CliOverrides::default()
+        },
+        ..Config::default()
+    };
+    let mut app = app_with_cli(stored, config);
+    *lock(&app.engine.desired_model) = Some(command_model);
+    let saved = app.current_settings();
+    assert_eq!(saved.model, Some(saved_model));
+    assert_eq!(saved.model_basename.as_deref(), Some("a.nam"));
+    assert_eq!(saved.model_hash.as_deref(), Some(SAVED_MODEL_HASH));
+}
+
+#[test]
+fn a_model_chosen_in_the_interface_is_saved() {
+    let dir = TempDir::new("m2-model");
+    let chosen = dir.path().join("c.nam");
+    std::fs::write(&chosen, b"model C").expect("model C");
+    let stored = Settings {
+        model: Some(PathBuf::from("/saved/a.nam")),
+        model_basename: Some("a.nam".to_string()),
+        model_hash: Some(SAVED_MODEL_HASH.to_string()),
+        ..Settings::default()
+    };
+    let config = Config {
+        model: Some(PathBuf::from("/command/b.nam")),
+        cli_overrides: CliOverrides {
+            model: true,
+            ..CliOverrides::default()
+        },
+        ..Config::default()
+    };
+    let mut app = app_with_cli_and_models(stored, config, vec![dir.path().to_path_buf()]);
+    app.open_selector();
+    app.load_selected_model();
+    *lock(&app.engine.desired_model) = Some(chosen.clone());
+    let saved = app.current_settings();
+    assert_eq!(saved.model, Some(chosen.clone()));
+    assert_eq!(saved.model_basename.as_deref(), Some("c.nam"));
+    assert_eq!(saved.model_hash, crate::settings::file_hash(&chosen));
+}
+
+#[test]
+fn model_directories_from_the_command_line_keep_the_saved_paths() {
+    let stored_paths = vec![PathBuf::from("/saved/models")];
+    let command_paths = vec![PathBuf::from("/command/models")];
+    let stored = Settings {
+        model_search_paths: stored_paths.clone(),
+        ..Settings::default()
+    };
+    let config = Config {
+        models_dirs: command_paths.clone(),
+        cli_overrides: CliOverrides {
+            model_search_paths: true,
+            ..CliOverrides::default()
+        },
+        ..Config::default()
+    };
+    let mut app = app_with_cli_and_models(stored, config, command_paths);
+    assert_eq!(app.current_settings().model_search_paths, stored_paths);
+}
+
+#[test]
+fn without_settings_the_command_line_model_and_directories_are_not_saved() {
+    let stored = Settings::default();
+    let config = Config {
+        model: Some(PathBuf::from("/command/b.nam")),
+        models_dirs: vec![PathBuf::from("/command/models")],
+        cli_overrides: CliOverrides {
+            model: true,
+            model_search_paths: true,
+            ..CliOverrides::default()
+        },
+        ..Config::default()
+    };
+    let command_paths = config.resolved_models_dirs();
+    let mut app = app_with_cli_and_models(stored, config, command_paths);
+    *lock(&app.engine.desired_model) = Some(PathBuf::from("/command/b.nam"));
+    let saved = app.current_settings();
+    assert_eq!(saved.model, None);
+    assert_eq!(saved.model_basename, None);
+    assert_eq!(saved.model_hash, None);
+    assert!(saved.model_search_paths.is_empty());
+}
+
+#[test]
+fn cli_values_stay_out_of_settings_until_another_value_is_applied() {
+    let stored = Settings {
+        period: 256,
+        rt_priority: 80,
+        ..Settings::default()
+    };
+    let config = Config {
+        period: 64,
+        rt_priority: 55,
+        cli_overrides: CliOverrides {
+            period: true,
+            buffer: true,
+            rt_priority: true,
+            ..CliOverrides::default()
+        },
+        ..Config::default()
+    };
+    let mut app = app_with_cli(stored, config);
+    app.engine
+        .telemetry
+        .period_frames
+        .store(64, Ordering::Relaxed);
+    app.engine
+        .telemetry
+        .buffer_frames
+        .store(256, Ordering::Relaxed);
+    app.engine
+        .telemetry
+        .rt_priority
+        .store(55, Ordering::Relaxed);
+
+    app.change_period(1.0, false);
+    assert_eq!(app.period, 96);
+    app.page = Page::Audio;
+    app.selected_control = 5;
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.rt_priority, 60);
+
+    let saved = app.current_settings();
+    assert_eq!(saved.period, 256, "period");
+    assert_eq!(saved.rt_priority, 80, "RT priority");
+}
+
+#[test]
+fn an_applied_value_replaces_the_cli_value_in_settings() {
+    let stored = Settings {
+        period: 256,
+        rt_priority: 80,
+        ..Settings::default()
+    };
+    let config = Config {
+        period: 64,
+        rt_priority: 55,
+        cli_overrides: CliOverrides {
+            period: true,
+            buffer: true,
+            rt_priority: true,
+            ..CliOverrides::default()
+        },
+        ..Config::default()
+    };
+    let mut app = app_with_cli(stored, config);
+    app.engine
+        .telemetry
+        .period_frames
+        .store(64, Ordering::Relaxed);
+    app.engine
+        .telemetry
+        .buffer_frames
+        .store(256, Ordering::Relaxed);
+    app.engine
+        .telemetry
+        .rt_priority
+        .store(55, Ordering::Relaxed);
+    app.period = 96;
+    app.buffer = 384;
+    app.audio_dirty = true;
+    app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+    assert!(!app.audio_dirty);
+    app.engine
+        .telemetry
+        .period_frames
+        .store(96, Ordering::Relaxed);
+
+    let saved = app.current_settings();
+    assert_eq!(saved.period, 96, "period");
+}
+
+#[test]
+fn a_failed_model_choice_keeps_the_stored_model() {
+    let dir = TempDir::new("lv4-model");
+    let chosen = dir.path().join("chosen.nam");
+    std::fs::write(&chosen, b"model").expect("model");
+    let stored_model = PathBuf::from("/saved/old.nam");
+    let stored = Settings {
+        model: Some(stored_model.clone()),
+        model_basename: Some("old.nam".to_string()),
+        model_hash: Some(SAVED_MODEL_HASH.to_string()),
+        ..Settings::default()
+    };
+    let command_model = PathBuf::from("/command/playing.nam");
+    let config = Config {
+        model: Some(command_model.clone()),
+        cli_overrides: CliOverrides {
+            model: true,
+            ..CliOverrides::default()
+        },
+        ..Config::default()
+    };
+    let mut app = app_with_cli_and_models(stored, config, vec![dir.path().to_path_buf()]);
+    *lock(&app.engine.desired_model) = Some(command_model);
+    app.open_selector();
+    app.load_selected_model();
+
+    let saved = app.current_settings();
+    assert_eq!(saved.model, Some(stored_model));
+    assert_eq!(saved.model_basename.as_deref(), Some("old.nam"));
+    assert_eq!(saved.model_hash.as_deref(), Some(SAVED_MODEL_HASH));
+}
+
+#[test]
+fn a_preset_saves_what_plays() {
+    let preset_dir = TempDir::new("lv4-preset");
+    let stored = Settings {
+        model: Some(PathBuf::from("/saved/old.nam")),
+        period: 256,
+        ..Settings::default()
+    };
+    let playing = PathBuf::from("playing.nam");
+    let config = Config {
+        model: Some(playing.clone()),
+        period: 64,
+        buffer: 128,
+        cli_overrides: CliOverrides {
+            model: true,
+            period: true,
+            buffer: true,
+            ..CliOverrides::default()
+        },
+        ..Config::default()
+    };
+    let engine = Arc::new(EngineShared::new());
+    engine.telemetry.set_engine_state(EngineState::Running);
+    let (ui, _audio, _) = split_queues();
+    let mut app = App::new(
+        engine,
+        ui,
+        config,
+        Vec::new(),
+        Some(preset_dir.path().to_path_buf()),
+        stored,
+    );
+    *lock(&app.engine.desired_model) = Some(playing.clone());
+    app.engine
+        .telemetry
+        .period_frames
+        .store(64, Ordering::Relaxed);
+    app.page = Page::Presets;
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+    for character in "playing".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+    let saved = Settings::load_preset(Some(preset_dir.path()), "playing")
+        .expect("load preset")
+        .expect("present");
+    assert_eq!(saved.model, Some(playing));
+    assert_eq!(saved.period, 64);
+}
+
+#[test]
+fn a_value_applied_then_set_back_to_the_cli_value_is_saved() {
+    let stored = Settings {
+        period: 256,
+        rt_priority: 80,
+        ..Settings::default()
+    };
+    let config = Config {
+        period: 64,
+        rt_priority: 55,
+        cli_overrides: CliOverrides {
+            period: true,
+            buffer: true,
+            rt_priority: true,
+            ..CliOverrides::default()
+        },
+        ..Config::default()
+    };
+    let mut app = app_with_cli(stored, config);
+    app.engine
+        .telemetry
+        .period_frames
+        .store(64, Ordering::Relaxed);
+    app.engine
+        .telemetry
+        .buffer_frames
+        .store(256, Ordering::Relaxed);
+    app.engine
+        .telemetry
+        .rt_priority
+        .store(55, Ordering::Relaxed);
+
+    app.audio_dirty = true;
+    app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+    assert!(!app.audio_dirty);
+    let saved = app.current_settings();
+    assert_eq!(saved.period, 256, "period before another value is applied");
+    assert_eq!(
+        saved.rt_priority, 80,
+        "RT priority before another value is applied"
+    );
+
+    app.period = 96;
+    app.rt_priority = 60;
+    app.audio_dirty = true;
+    app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+    assert!(!app.audio_dirty);
+    app.engine
+        .telemetry
+        .period_frames
+        .store(96, Ordering::Relaxed);
+    app.engine
+        .telemetry
+        .rt_priority
+        .store(60, Ordering::Relaxed);
+
+    app.period = 64;
+    app.rt_priority = 55;
+    app.audio_dirty = true;
+    app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+    assert!(!app.audio_dirty);
+    app.engine
+        .telemetry
+        .period_frames
+        .store(64, Ordering::Relaxed);
+    app.engine
+        .telemetry
+        .rt_priority
+        .store(55, Ordering::Relaxed);
+
+    let saved = app.current_settings();
+    assert_eq!(saved.period, 64, "period");
+    assert_eq!(saved.rt_priority, 55, "RT priority");
+}
+
+#[test]
+fn a_model_loaded_then_the_cli_model_again_is_saved() {
+    let dir = TempDir::new("lv5-model");
+    let cli = dir.path().join("cli.nam");
+    let other = dir.path().join("other.nam");
+    std::fs::write(&cli, b"model cli").expect("model cli");
+    std::fs::write(&other, b"model other").expect("model other");
+    let resolved_cli = crate::models::absolute_model_path(&cli).expect("resolved cli");
+    let resolved_other = crate::models::absolute_model_path(&other).expect("resolved other");
+    let stored = Settings {
+        model: Some(PathBuf::from("/saved/stored.nam")),
+        model_basename: Some("stored.nam".to_string()),
+        model_hash: Some(SAVED_MODEL_HASH.to_string()),
+        ..Settings::default()
+    };
+    let config = Config {
+        model: Some(cli.clone()),
+        cli_overrides: CliOverrides {
+            model: true,
+            ..CliOverrides::default()
+        },
+        ..Config::default()
+    };
+    let mut app = app_with_cli_and_models(stored, config, vec![dir.path().to_path_buf()]);
+    *lock(&app.engine.desired_model) = Some(resolved_cli.clone());
+    *lock(&app.engine.desired_model) = Some(resolved_other);
+    let _ = app.playing_settings();
+    *lock(&app.engine.desired_model) = Some(resolved_cli.clone());
+    let saved = app.current_settings();
+    assert_eq!(saved.model, Some(resolved_cli));
+    assert_eq!(saved.model_basename.as_deref(), Some("cli.nam"));
+    assert_eq!(saved.model_hash, crate::settings::file_hash(&cli));
+}
+
+#[test]
+fn the_cli_model_stays_out_when_its_path_no_longer_resolves() {
+    let dir = TempDir::new("lv5-moved");
+    let target = dir.path().join("real.nam");
+    let cli = dir.path().join("cli.nam");
+    std::fs::write(&target, b"model").expect("model");
+    std::os::unix::fs::symlink(&target, &cli).expect("symlink");
+    let resolved = crate::models::absolute_model_path(&cli).expect("resolved cli");
+    let stored = Settings {
+        model: Some(PathBuf::from("/saved/stored.nam")),
+        model_basename: Some("stored.nam".to_string()),
+        model_hash: Some(SAVED_MODEL_HASH.to_string()),
+        ..Settings::default()
+    };
+    let config = Config {
+        model: Some(cli.clone()),
+        cli_overrides: CliOverrides {
+            model: true,
+            ..CliOverrides::default()
+        },
+        ..Config::default()
+    };
+    let mut app = app_with_cli_and_models(stored, config, vec![dir.path().to_path_buf()]);
+    *lock(&app.engine.desired_model) = Some(resolved);
+    std::fs::remove_file(&cli).expect("remove cli");
+    let saved = app.current_settings();
+    assert_eq!(saved.model, Some(PathBuf::from("/saved/stored.nam")));
+    assert_eq!(saved.model_basename.as_deref(), Some("stored.nam"));
+    assert_eq!(saved.model_hash.as_deref(), Some(SAVED_MODEL_HASH));
 }
 
 #[test]
@@ -2459,8 +3565,24 @@ fn device_selector_shows_the_form_it_will_save() {
     assert!(text.contains("hw:1,0  Test card B"), "{text}");
 }
 
-// presets.rs:15-46 (typing, Backspace, Enter, Esc, length cap) and
-// settings.rs:157-177 (preset name validation).
+// `handle_preset_key`: the length cap counts characters, not bytes.
+#[test]
+fn preset_name_counts_characters() {
+    let dir = TempDir::new("preset-chars");
+    let (mut app, _audio, _ir) = app_with_presets(dir.path());
+    app.page = Page::Presets;
+    app.open_preset_save();
+    for _ in 0..64 {
+        app.handle_key(KeyEvent::new(KeyCode::Char('é'), KeyModifiers::NONE));
+    }
+    assert_eq!(app.preset_input.chars().count(), 64);
+    assert_eq!(app.preset_input.len(), 128);
+    app.handle_key(KeyEvent::new(KeyCode::Char('é'), KeyModifiers::NONE));
+    assert_eq!(app.preset_input.chars().count(), 64);
+}
+
+// `handle_preset_key` (Backspace, Enter, Esc) and `Settings::preset_path`
+// (empty and invalid preset names).
 #[test]
 fn preset_key_handling() {
     let dir = TempDir::new("preset-keys");
@@ -2509,8 +3631,8 @@ fn preset_key_handling() {
     assert!(audio.commands.pop().is_none());
 }
 
-// draw_tabs applies fg(Cyan) + BOLD|UNDERLINED to the active title cells
-// (mod.rs:557-568; ratatui tabs.rs:403-414).  The `|` -> `^` mutant is
+// `draw_tabs` applies fg(Cyan) + BOLD|UNDERLINED to the active title cells
+// (see `Tabs::render`).  The `|` -> `^` mutant is
 // equivalent here: BOLD and UNDERLINED are disjoint bits, so XOR equals OR.
 #[test]
 fn active_tab_style_is_cyan_with_bold_and_underline() {
@@ -2542,15 +3664,16 @@ fn active_tab_style_is_cyan_with_bold_and_underline() {
 }
 
 // centered_rect(120x40, 60, 30): margins (100-60)/2 = 20% and
-// (100-30)/2 = 35%, so the popup is Rect(24, 14, 72, 12) (widgets.rs:50-64).
+// (100-30)/2 = 35%, so the popup is Rect(24, 14, 72, 12).
 //
-// widgets.rs:54 and 60 are the END margins.  In ratatui 0.29.0 a
+// The END margins are `centered_rect`'s third vertical and horizontal
+// `Percentage` constraints.  In ratatui 0.29.0 a
 // `Percentage(p)` constraint is an independent strong equality
 // `segment.size == area.size * p / 100`
-// (ratatui-0.29.0/src/layout/layout.rs:836-838); the default flex is
-// `Flex::Start` (ratatui-0.29.0/src/layout/flex.rs:88-89), which pins the
+// (see `Constraint::Percentage`); the default flex is
+// `Flex::Start`, which pins the
 // first spacer to zero and lets the *last spacer* absorb the leftover
-// (ratatui-0.29.0/src/layout/layout.rs:899-907).  The rect returned here is
+// (see `Flex::Start`).  The rect returned here is
 // the middle segment, so it depends only on the first two constraints.  A
 // mutant that merely shrinks the END margin (`/` -> `%` gives 0, `-` -> `/`
 // gives 0 or 1 for the percentages actually passed) leaves the total at or
@@ -2565,8 +3688,86 @@ fn centered_rect_places_the_preset_popup() {
     );
 }
 
-// mod.rs:422-445: Up/Down walk the page control list and wrap at both ends;
-// mod.rs:409 guards `s` with `self.page == Page::Presets`.
+/// The inner rows of the "Save preset" popup, its top border row and its
+/// bottom border row.
+fn preset_popup_rows(app: &mut App, width: u16, height: u16) -> (Vec<String>, usize, usize) {
+    let text = render_size(app, width, height);
+    let rows: Vec<Vec<char>> = text
+        .chars()
+        .collect::<Vec<_>>()
+        .chunks(width as usize)
+        .map(|row| row.to_vec())
+        .collect();
+    let top = rows
+        .iter()
+        .position(|row| row.iter().collect::<String>().contains(" Save preset "))
+        .expect("preset popup");
+    let title = rows[top]
+        .windows(" Save preset ".len())
+        .position(|window| window.iter().collect::<String>() == " Save preset ")
+        .expect("preset title");
+    let x = rows[top][..title]
+        .iter()
+        .rposition(|character| *character == '┌')
+        .expect("popup left border");
+    let popup_width = centered_rect(Rect::new(0, 0, width, height), 60, 30).width as usize;
+    let bottom = (top + 1..rows.len())
+        .find(|&row| rows[row].get(x) == Some(&'└'))
+        .expect("popup bottom border");
+    let inner = rows[top + 1..bottom]
+        .iter()
+        .map(|row| {
+            row[x + 1..x + popup_width - 1]
+                .iter()
+                .collect::<String>()
+                .trim()
+                .to_string()
+        })
+        .collect();
+    (inner, top, bottom)
+}
+
+#[test]
+fn save_preset_window_shows_every_line_at_sixty_by_eighteen_and_eighty_by_twenty_four() {
+    for &(width, height, popup_height) in &[(60u16, 18u16, 8usize), (80, 24, 7)] {
+        let mut app = screen_app("preset-name");
+        let (rows, top, bottom) = preset_popup_rows(&mut app, width, height);
+        assert_eq!(
+            bottom - top + 1,
+            popup_height,
+            "{width}x{height}: the popup must be its wrapped content plus two borders"
+        );
+        assert_eq!(
+            top,
+            (height as usize - popup_height) / 2,
+            "{width}x{height}: the popup must stay centered"
+        );
+        let joined = rows.join(" ");
+        for line in [
+            "Preset name:",
+            "my tone_",
+            "Enter: save  •  Esc: cancel",
+            "Letters, digits, space, '-', '_' and '.'",
+        ] {
+            assert!(
+                joined.contains(line),
+                "{width}x{height}: missing {line:?} in {rows:?}"
+            );
+        }
+        let input = rows
+            .iter()
+            .position(|row| row.contains("my tone_"))
+            .expect("preset input line");
+        assert_eq!(
+            rows[input + 1],
+            "",
+            "{width}x{height}: the blank line is not visible"
+        );
+    }
+}
+
+// `handle_main_key`'s Up/Down arms walk the page control list and wrap at
+// both ends; its `s` arm guards `self.page == Page::Presets`.
 #[test]
 fn main_control_list_wraps_and_preset_save_is_page_scoped() {
     let mut app = test_app();
@@ -2609,8 +3810,37 @@ fn main_control_list_wraps_and_preset_save_is_page_scoped() {
     assert_eq!(app.status, status);
 }
 
-// cabinet.rs:43: `r` calls open_ir_selector (cabinet.rs:15-26), which rescans
-// ir_dirs and refills ir_files.
+/// `page_len` drives Up/Down wrapping and the selection clamp.  Cover every
+/// page: the length must be the one the page's own control list has.
+#[test]
+fn every_page_reports_the_controls_it_draws() {
+    let mut app = test_app();
+    app.system_report = Some(snapshot_system_report());
+    for page in Page::ALL {
+        app.page = page;
+        let drawn = match page {
+            Page::Amp => super::pages::amp::items(&app).len(),
+            Page::Dsp => super::pages::dsp::items(&app).len(),
+            Page::Cabinet => super::pages::cabinet::items(&app).len(),
+            Page::Audio => super::pages::audio::items(&app).len(),
+            Page::Model => super::pages::model::items(&app).len(),
+            Page::Presets => super::pages::presets::items(&app).len(),
+            Page::System => super::pages::system::selectable_count(app.system_report.as_ref()),
+        };
+        assert_eq!(app.page_len(), drawn, "{}", page.label());
+        assert!(drawn > 0, "{} has no control", page.label());
+        if page != Page::System {
+            app.selected_control = 0;
+            app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+            assert_eq!(app.selected_control, drawn - 1, "{}", page.label());
+            app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+            assert_eq!(app.selected_control, 0, "{}", page.label());
+        }
+    }
+}
+
+// `handle_ir_key`'s `r` arm calls `open_ir_selector`, which rescans
+// `ir_dirs` and refills `ir_files`.
 #[test]
 fn ir_selector_r_rescans_the_ir_directories() {
     let dir = TempDir::new("ir-rescan");
@@ -2629,8 +3859,9 @@ fn ir_selector_r_rescans_the_ir_directories() {
     assert_eq!(app.ir_files, vec![wav]);
 }
 
-// model_select.rs:54 (Delete clears the filter), 58 (F5 rescans models_dirs)
-// and 59-68 (`u` without Ctrl is a filter character, not the Ctrl-U clear).
+// `handle_selector_key`'s Delete arm clears the filter, its F5 arm rescans
+// `models_dirs`, and its plain-character arm keeps `u` as a filter character,
+// not the Ctrl-U clear.
 #[test]
 fn selector_delete_f5_and_plain_u() {
     let (mut app, _audio, dir) = selector_app();
@@ -2791,7 +4022,7 @@ fn log_shows_messages_oldest_to_newest_and_opens_at_recent() {
     app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
     let text = render_size(&mut app, 120, 40);
     assert!(text.contains("message 29"), "{text}");
-    assert!(!text.contains("message 0\n"), "{text}");
+    assert!(!text.contains("message 0"), "{text}");
     assert!(app.log_scroll > 0, "{text}");
 }
 
@@ -2875,10 +4106,6 @@ fn log_empty_says_no_messages() {
     assert_eq!(app.log_scroll, 0);
 }
 
-// header.rs:181: the compact In/Out line is Yellow when EITHER channel clips
-// (`input_peak >= 1.0 || output_peak >= 1.0`).  Only the style changes, so the
-// assertion reads cell colours: at 80x24 the compact header draws the line, at
-// 120x40 it is not drawn at all (show_levels = compact, mod.rs:527).
 #[test]
 fn header_counters_have_one_name_in_every_layout() {
     for &(width, height, mode) in &[
@@ -2930,6 +4157,131 @@ fn header_counters_have_one_name_in_every_layout() {
             assert!(!text.contains(line), "{mode}: still has {line:?}");
         }
     }
+}
+
+// The real version and codename make the title 60 columns wide, two more than
+// the 58 that a 60-column block leaves between its corners.  The tagline must
+// be left out rather than truncated, and the head must stay centered.
+#[test]
+fn narrow_title_leaves_out_the_tagline_instead_of_truncating_it() {
+    let mut app = screen_app("amp");
+    app.version = "0.3.0-dev.3".to_string();
+    app.codename = "Finländaren".to_string();
+    let text = render_size(&mut app, 60, 18);
+    let top: String = text.chars().take(60).collect();
+    assert_eq!(
+        top,
+        "┌─────────── nam-tui 0.3.0-dev.3 \"Finländaren\" ────────────┐"
+    );
+}
+
+fn trace_app(path: &str) -> App {
+    let mut app = test_app();
+    app.config.trace = Some(PathBuf::from(path));
+    app
+}
+
+fn trace_log(app: &App) -> Vec<String> {
+    lock(&app.engine.logs)
+        .messages()
+        .into_iter()
+        .filter(|message| message.starts_with("Trace:"))
+        .collect()
+}
+
+fn title_row(app: &mut App, width: u16, height: u16) -> String {
+    render_size(app, width, height)
+        .chars()
+        .take(width as usize)
+        .collect()
+}
+
+#[test]
+fn trace_badge_matches_the_state_at_both_sizes() {
+    for &(state, badge) in &[
+        (TraceState::Off, None),
+        (TraceState::Recording, Some("TRACE")),
+        (TraceState::Full, Some("TRACE full")),
+        (TraceState::Restarted, Some("TRACE stopped")),
+    ] {
+        for &(width, height) in &[(80u16, 24u16), (60, 18)] {
+            let mut app = trace_app("trace.tsv");
+            app.engine.trace_state.set(state);
+            let top = title_row(&mut app, width, height);
+            match badge {
+                Some(badge) => {
+                    assert!(
+                        top.contains(badge),
+                        "{state:?} at {width}x{height}: missing {badge:?} in {top:?}"
+                    );
+                }
+                None => assert!(
+                    !top.contains("TRACE"),
+                    "{state:?} at {width}x{height}: unexpected badge in {top:?}"
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+fn trace_log_gets_one_line_per_transition() {
+    let mut app = trace_app("trace.tsv");
+    app.engine.trace_state.set(TraceState::Recording);
+    render_size(&mut app, 80, 24);
+    render_size(&mut app, 80, 24);
+    assert_eq!(
+        trace_log(&app),
+        vec!["Trace: recording to trace.tsv; the file is written when nam-tui quits."]
+    );
+
+    app.engine.trace_state.set(TraceState::Full);
+    render_size(&mut app, 80, 24);
+    render_size(&mut app, 80, 24);
+    assert_eq!(
+        trace_log(&app),
+        vec![
+            "Trace: recording to trace.tsv; the file is written when nam-tui quits.",
+            "Trace: buffer full, recording stopped; the file is written when nam-tui quits.",
+        ]
+    );
+}
+
+#[test]
+fn trace_log_replays_a_missed_recording_line() {
+    let mut app = trace_app("trace.tsv");
+    app.engine.trace_state.set(TraceState::Full);
+    render_size(&mut app, 80, 24);
+    render_size(&mut app, 80, 24);
+    assert_eq!(
+        trace_log(&app),
+        vec![
+            "Trace: recording to trace.tsv; the file is written when nam-tui quits.",
+            "Trace: buffer full, recording stopped; the file is written when nam-tui quits.",
+        ]
+    );
+}
+
+#[test]
+fn trace_log_reports_a_restart_after_a_missed_recording_line() {
+    let mut app = trace_app("trace.tsv");
+    app.engine.trace_state.set(TraceState::Restarted);
+    render_size(&mut app, 80, 24);
+    assert_eq!(
+        trace_log(&app),
+        vec![
+            "Trace: recording to trace.tsv; the file is written when nam-tui quits.",
+            "Trace: stopped by an audio restart; the file is written when nam-tui quits.",
+        ]
+    );
+}
+
+#[test]
+fn without_trace_the_title_has_no_badge_and_the_log_no_trace_line() {
+    let mut app = test_app();
+    let top = title_row(&mut app, 80, 24);
+    assert!(!top.contains("TRACE"), "unexpected badge in {top:?}");
+    assert!(trace_log(&app).is_empty());
 }
 
 #[test]
@@ -3139,7 +4491,7 @@ fn model_summary_is_hidden_at_80x24() {
 
 #[test]
 fn model_details_show_the_fixture_facts() {
-    let (facts, input_mult, output_mult, arch, topology, rate) = fixture_facts("metadata_full.nam");
+    let (_, input_mult, output_mult, arch, topology, rate) = fixture_facts("metadata_full.nam");
     let mut app = screen_app("model");
     publish_fixture_facts(&app, "metadata_full.nam");
     app.engine.telemetry.model_arch.write(arch.as_bytes());
@@ -3167,6 +4519,7 @@ fn model_details_show_the_fixture_facts() {
         "  Levels        in 12.0 dBu, out 8.0 dBu".to_string(),
         "  Loudness      -18.5 dB".to_string(),
         "  Validation ESR 0.1250".to_string(),
+        "  Training delay not declared".to_string(),
         "Read from the file".to_string(),
         "  File          metadata_full.nam".to_string(),
         "  Format        .nam".to_string(),
@@ -3176,15 +4529,86 @@ fn model_details_show_the_fixture_facts() {
         "Measured at load".to_string(),
         "  Cost          120 ns/sample (~61 µs/block at 4x)".to_string(),
         "  Budget        2% of a P128 block".to_string(),
-        format!(
-            "  Memory        {:.1} MiB",
-            facts.memory_bytes as f64 / 1_048_576.0
-        ),
         "Applied".to_string(),
         format!("  Calibration   input {input_db:+.1} dB, output {output_db:+.1} dB"),
     ] {
         assert!(text.contains(&line), "missing {line:?} in\n{text}");
     }
+}
+
+#[test]
+fn model_details_show_the_calibrated_training_delay() {
+    let mut app = screen_app("model");
+    publish_fixture_facts(&app, "lstm_small.nam");
+    app.page = Page::Model;
+    app.details_open = true;
+    let text = render_size(&mut app, 120, 40);
+    assert!(
+        text.contains("  Training delay -17 samples, calibrated"),
+        "{text}"
+    );
+    assert!(!text.contains("peaks disagree"), "{text}");
+    assert!(!text.contains("at the search limit"), "{text}");
+}
+
+#[test]
+fn model_details_show_a_manual_training_delay_with_both_warnings() {
+    use crate::nam::model::{TrainingDelay, TrainingDelayWarnings};
+
+    let (mut facts, ..) = fixture_facts("metadata_full.nam");
+    facts.training_delay = TrainingDelay::Manual(12);
+    facts.training_delay_warnings = TrainingDelayWarnings {
+        disagreement_too_high: true,
+        matches_lookahead: true,
+    };
+    let mut app = screen_app("model");
+    publish_facts(&app.engine.telemetry, &facts);
+    app.page = Page::Model;
+    app.details_open = true;
+    let text = render_size(&mut app, 168, 40);
+    assert!(
+        text.contains(
+            "  Training delay 12 samples, set by hand (peaks disagree, at the search limit)"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn model_details_show_a_calibrated_training_delay_with_both_warnings() {
+    use crate::nam::model::{TrainingDelay, TrainingDelayWarnings};
+
+    let (mut facts, ..) = fixture_facts("metadata_full.nam");
+    facts.training_delay = TrainingDelay::Calibrated(5);
+    facts.training_delay_warnings = TrainingDelayWarnings {
+        disagreement_too_high: true,
+        matches_lookahead: true,
+    };
+    let mut app = screen_app("model");
+    publish_facts(&app.engine.telemetry, &facts);
+    app.page = Page::Model;
+    app.details_open = true;
+    let text = render_size(&mut app, 168, 40);
+    assert!(
+        text.contains(
+            "  Training delay 5 samples, calibrated (peaks disagree, at the search limit)"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn model_details_show_a_not_detected_training_delay() {
+    use crate::nam::model::TrainingDelay;
+
+    let (mut facts, ..) = fixture_facts("metadata_full.nam");
+    facts.training_delay = TrainingDelay::NotDetected;
+    let mut app = screen_app("model");
+    publish_facts(&app.engine.telemetry, &facts);
+    app.page = Page::Model;
+    app.details_open = true;
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("  Training delay not detected"), "{text}");
 }
 
 #[test]
@@ -3277,6 +4701,7 @@ fn model_details_up_scrolls_back_and_stops_at_zero() {
     app.selected_control = 2;
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert!(app.details_open);
+    let _ = render_size(&mut app, 80, 24);
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     assert_eq!(app.details_scroll, 2);
@@ -3293,6 +4718,7 @@ fn model_details_backtab_closes_and_moves_to_the_previous_page() {
     let mut app = screen_app("model");
     app.selected_control = 2;
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let _ = render_size(&mut app, 80, 24);
     for _ in 0..4 {
         app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     }
@@ -3302,6 +4728,46 @@ fn model_details_backtab_closes_and_moves_to_the_previous_page() {
     assert!(!app.details_open);
     assert_eq!(app.details_scroll, 0);
     assert_eq!(app.page, previous);
+}
+
+#[test]
+fn details_scroll_stops_at_its_last_line() {
+    let mut app = screen_app("model");
+    app.selected_control = 2;
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.details_open);
+    let _ = render_size(&mut app, 80, 24);
+    for _ in 0..100 {
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    }
+    assert_eq!(
+        app.details_scroll, app.details_max_scroll,
+        "Down must stop at the last line"
+    );
+    let bottom = render_size(&mut app, 80, 24);
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(
+        app.details_scroll + 1,
+        app.details_max_scroll,
+        "one Up must move one line back"
+    );
+    let after = render_size(&mut app, 80, 24);
+    assert_ne!(
+        bottom, after,
+        "one Up after scrolling past the bottom must move the view"
+    );
+}
+
+#[test]
+fn details_draw_clamps_a_scroll_past_the_end() {
+    let mut app = screen_app("model");
+    app.selected_control = 2;
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let _ = render_size(&mut app, 80, 24);
+    let bottom = app.details_max_scroll;
+    app.details_scroll = usize::MAX;
+    let _ = render_size(&mut app, 80, 24);
+    assert_eq!(app.details_scroll, bottom);
 }
 
 #[test]
@@ -3431,6 +4897,23 @@ fn copy_fixture(dir: &Path, name: &str) {
 }
 
 #[test]
+fn model_preview_failed_file_is_not_read_again_every_frame() {
+    let dir = TempDir::new("preview-unreadable");
+    std::fs::write(dir.path().join("gone.nam"), b"model").expect("model fixture");
+    let mut app = preview_app(dir.path());
+    select_model(&mut app, "gone");
+    std::fs::remove_file(dir.path().join("gone.nam")).expect("remove model");
+    let first = render_size(&mut app, 120, 40);
+    assert!(first.contains("Cannot read this file."), "{first}");
+    let second = render_size(&mut app, 120, 40);
+    assert!(second.contains("Cannot read this file."), "{second}");
+    assert_eq!(
+        app.preview_metadata_reads, 1,
+        "two frames on an unreadable file must read its metadata once"
+    );
+}
+
+#[test]
 fn model_preview_shows_declared_metadata() {
     let dir = TempDir::new("preview-meta");
     copy_fixture(dir.path(), "metadata_full.nam");
@@ -3450,6 +4933,18 @@ fn model_preview_shows_declared_metadata() {
     ] {
         assert!(text.contains(line), "missing {line:?} in\n{text}");
     }
+}
+
+#[test]
+fn model_preview_does_not_show_the_training_delay() {
+    let dir = TempDir::new("preview-delay");
+    copy_fixture(dir.path(), "lstm_small.nam");
+    let mut app = preview_app(dir.path());
+    select_model(&mut app, "lstm_small");
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("  Validation ESR unknown"), "{text}");
+    assert!(!text.contains("Training delay"), "{text}");
+    assert!(!text.contains("samples, calibrated"), "{text}");
 }
 
 #[test]
@@ -3667,7 +5162,7 @@ fn preview_table_height_keeps_ten_rows_at_the_boundary() {
 }
 
 #[test]
-fn model_selector_restores_the_pre_m3_model_column_and_puts_preview_below() {
+fn model_selector_keeps_its_model_column_width_and_puts_preview_below() {
     let mut app = screen_app("model-selector");
     let text = snapshot_text(&mut app, 120, 40);
     let rows: Vec<&str> = text.lines().collect();
@@ -3677,7 +5172,7 @@ fn model_selector_restores_the_pre_m3_model_column_and_puts_preview_below() {
         .expect("table header");
     let model = header.find("Model").expect("Model header");
     let path = header.find("Path").expect("Path header");
-    assert_eq!(path - model, 36, "pre-M3 Model column width");
+    assert_eq!(path - model, 36, "Model column width");
     let preview = rows
         .iter()
         .position(|row| row.contains("Declared by the creator"))
@@ -3687,6 +5182,29 @@ fn model_selector_restores_the_pre_m3_model_column_and_puts_preview_below() {
         .position(|row| row.contains("clean") && row.contains("clean.namb"))
         .expect("last model row");
     assert!(preview > last_model, "preview is not below the table");
+}
+
+// The selector needs 39 rows for a full nine-line preview: the popup is 80 %
+// of the terminal height, its inner height is T*80/100 - 2, the filter and help
+// rows take 4 more, and the table must keep more than the 10 MIN_LIST_ROWS:
+// T*80/100 - 6 - (2 + 2 + 1 + 9) > 10, so T*80/100 >= 31 and T >= 38.75.
+#[test]
+fn model_preview_appears_from_thirty_nine_rows() {
+    let mut app = screen_app("model-selector");
+    let text = snapshot_text(&mut app, 60, 39);
+    assert!(
+        text.contains("Declared by the creator"),
+        "39 rows:
+{text}"
+    );
+
+    let mut app = screen_app("model-selector");
+    let text = snapshot_text(&mut app, 60, 38);
+    assert!(
+        !text.contains("Declared by the creator"),
+        "38 rows must not show the preview:
+{text}"
+    );
 }
 
 #[test]
@@ -3726,6 +5244,11 @@ fn model_selector_temp_dir_is_removed_when_its_guard_drops() {
     assert!(!path.exists(), "fixture directory survived the app guard");
 }
 
+// `draw_header`: the compact In/Out line is Yellow when EITHER channel clips
+// (`input_peak >= 1.0 || output_peak >= 1.0`).  Only the style changes, so the
+// assertion reads cell colours: at 80x24 the compact header draws the line, at
+// 120x40 it is not drawn at all (`draw_header` receives `compact` as its
+// `show_levels` argument).
 #[test]
 fn header_clip_line_is_yellow_when_one_channel_clips() {
     for &(input, output, input_clips, output_clips, clipped) in &[
@@ -3759,11 +5282,11 @@ fn header_clip_line_is_yellow_when_one_channel_clips() {
     }
 }
 
-// presets.rs:62-103: load_preset must take period, buffer, input_channel and
-// rt_priority from the Config built by Settings::apply_to_config
-// (settings.rs:207-216), so the UI shows what the engine will apply.
+// load_preset must take period, buffer, input_channel and
+// rt_priority from the Config built by `Settings::apply_to_config`, so the UI
+// shows what the engine will apply.
 #[test]
-fn a4_load_preset_bounds_values_too_high() {
+fn load_preset_bounds_values_too_high() {
     let preset_dir = TempDir::new("a4-preset");
     Settings {
         period: 4096,
@@ -3788,7 +5311,7 @@ fn a4_load_preset_bounds_values_too_high() {
 }
 
 #[test]
-fn a5_load_preset_bounds_values_too_low() {
+fn load_preset_bounds_values_too_low() {
     let preset_dir = TempDir::new("a5-preset");
     Settings {
         period: 4,
@@ -3813,7 +5336,7 @@ fn a5_load_preset_bounds_values_too_low() {
 }
 
 #[test]
-fn a6_load_preset_keeps_the_device_when_the_preset_one_is_invalid() {
+fn load_preset_keeps_the_device_when_the_preset_one_is_invalid() {
     let preset_dir = TempDir::new("a6-preset");
     Settings {
         device: "default".to_string(),
@@ -3844,7 +5367,7 @@ fn a6_load_preset_keeps_the_device_when_the_preset_one_is_invalid() {
 }
 
 #[test]
-fn a7_load_preset_canonicalizes_a_short_device() {
+fn load_preset_canonicalizes_a_short_device() {
     let preset_dir = TempDir::new("a7-preset");
     Settings {
         device: "U192k".to_string(),
@@ -3860,4 +5383,28 @@ fn a7_load_preset_canonicalizes_a_short_device() {
 
     app.load_preset(0);
     assert_eq!(app.device, "hw:CARD=U192k,DEV=0");
+}
+
+#[test]
+fn engine_state_is_written_in_every_layout() {
+    let mut failures = Vec::new();
+    for &(screen, state) in &[
+        ("engine-starting", "starting"),
+        ("amp", "running"),
+        ("engine-recovering", "recovering"),
+        ("engine-error", "error"),
+    ] {
+        for &(width, height) in &[(60u16, 18u16), (100, 40), (80, 24), (120, 40)] {
+            let mut app = screen_app(screen);
+            let text = render_size(&mut app, width, height);
+            let expected = format!("engine {state}");
+            let count = text.matches(&expected).count();
+            if count != 1 {
+                failures.push(format!(
+                    "{state} at {width}x{height}: {count} occurrences of {expected:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

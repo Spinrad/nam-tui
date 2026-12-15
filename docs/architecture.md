@@ -14,16 +14,23 @@ nam-tui runs three threads:
    thread.
 
 ```
-UI ── commands (SPSC) ──► Audio ── load requests (SPSC) ──► Loader
-UI ◄── telemetry ──────── Audio ◄── ready models ────────── Loader
-                              └──── retired models/IRs ───► Loader (drop)
+UI ── commands, IRs (SPSC) ──► Audio ── load requests (SPSC) ──► Loader
+UI ◄── telemetry ─────────────── Audio ◄── ready models ────────── Loader
+                                     └──── retired models/IRs ───► Loader (drop)
 ```
 
-The audio thread never waits on a load and never frees a model or an IR:
-replaced objects go to a retirement queue that the loader drains outside real
-time. Queues are created by `SpscQueue::split()`, which returns a `Producer`
-and a `Consumer` that cannot be cloned; their methods take `&mut self`, so the
-single-producer/single-consumer contract is enforced by the compiler.
+`nam-audio` runs at `SCHED_FIFO` once its streams have started; the interface,
+which is the main thread, and `nam-loader` run at normal priority. When an IR
+is chosen, its alignment is measured on the interface thread; when a model
+loads, the resampler's delay is measured on `nam-loader`. A `--trace` file is
+written by the main thread, after the audio thread has been joined.
+
+The audio thread never waits on a load, and never frees a model or an IR while
+it runs in real time: replaced objects go to a retirement queue that the loader
+drains outside real time. Queues are created by `SpscQueue::split()`, which
+returns a `Producer` and a `Consumer` that cannot be cloned; their methods take
+`&mut self`, so the single-producer/single-consumer contract is enforced by the
+compiler.
 
 ## Model loading
 
@@ -47,9 +54,9 @@ single-producer/single-consumer contract is enforced by the compiler.
 - `LoadOutcome::Loaded` carries the model and its metadata.
   `LoadOutcome::Failed` carries the kind of load and a fixed-size message, so
   the audio thread has nothing to allocate.
-- Metadata (`model_memory_bytes`, `loudness`, `input_level_dbu`,
-  `output_level_dbu`, dispatch profile) is formatted outside
-  real time and published in the telemetry for the Model page.
+- Metadata (`loudness`, `input_level_dbu`, `output_level_dbu`, dispatch
+  profile) is formatted outside real time and published in the telemetry
+  for the Model page.
 - If a load fails, the current model, if any, keeps playing; otherwise the
   model state becomes "failed".
 
@@ -74,10 +81,12 @@ counter is incremented. The counter is shown on the DSP page and exported by
 
 `CabSlot` (`src/audio/cab.rs`) follows the same rules for cabinet IRs.
 
-When the slot is dropped at shutdown, the remaining models are pushed to the
-loader; if the queue is full at that point, they are leaked rather than freed
-on the audio thread. This is a bounded end-of-process leak, never a real-time
-`drop()`.
+When the slot is dropped at shutdown, the playing and fading models are pushed
+to the loader; if its queue is full, they are leaked rather than freed. Models
+still parked from an earlier change are freed by the audio thread itself,
+after it has left real-time scheduling: `run_inner` calls
+`set_normal_scheduling` before the slot goes out of scope. `CabSlot` does the
+same for IRs.
 
 ## Audio path
 
@@ -86,8 +95,9 @@ smoothers, bypass crossfade, oversampling factor and sample rate. Each cycle:
 
 1. Wait for a capture block through the ALSA `poll` descriptors, then check
    `snd_pcm_avail_update()`.
-2. If frames have accumulated, drop the oldest ones and keep the most recent
-   block (`discarded_frames` counter).
+2. If the frames waiting beyond the current block reach half a block (rounded
+   down), drop the oldest frames and keep the most recent block
+   (`discarded_frames` counter).
 3. Read exactly one block (`snd_pcm_readi`, partial transfers handled).
 4. Convert the selected capture channel to mono `f32`.
 5. Check that FTZ/DAZ are still set (`stmxcsr`); restore them only if they are
@@ -164,19 +174,28 @@ built and wrapped in a `CabSimAdapter`. The audio `CabSlot` receives the adapter
 through an SPSC queue and applies the convolution in place after the model and
 the output gain, then retires the previous adapter to the loader.
 
-The partition latency is added to the dry-path delay to keep the bypass
-aligned. Replacing an IR crossfades over 10 ms; removing it crossfades to the
-dry signal. A new IR, or an IR switched back on, first runs at zero weight for
+The partition latency, plus the delay of the IR's own start measured when it
+loads (see below), is added to the dry-path delay to keep the bypass aligned.
+Replacing an IR crossfades over 10 ms; removing it crossfades to the dry signal.
+A new IR, or an IR switched back on, first runs at zero weight for
 its own length, up to 8192 samples (about 170 ms), so the fade mixes in its
 settled output rather than the start-up of its convolution. For a longer IR, the
 part of its tail beyond 8192 samples is still building up when the fade starts.
 IR changes wait until the current transition has finished. The previous IR is
 retired at the end of the crossfade and its tail is not replayed; an IR that is
-switched off is reset, so it never replays old audio when switched back on. No
-IR is loaded or freed on the audio thread.
+switched off is reset, so it never replays old audio when switched back on.
+No IR is loaded on the audio thread, and none is freed there while it runs in
+real time.
 
-The dry delay matches the latency of the processed chain (oversampling,
-resampler, cabinet), so the bypass crossfade mixes aligned signals. A new delay
+The dry delay matches the latency of the processed chain, so the bypass
+crossfade mixes aligned signals. The oversampling latency is exact. The
+resampler and the IR have no single delay: the resampler's depends on
+frequency, and an IR may start with silence or be resampled. Their delays are
+measured when they load, off the audio thread: noise in the guitar band
+(80 Hz to 5 kHz) goes through them, and the delay is the lag of the
+correlation peak. When the peak is unclear, nam-tui uses the partition latency
+alone for the IR and NeuralAmpModeler-rs's figure for the resampler, and logs
+it. The model's own latency is not counted yet. A new delay
 is applied only when the dry weight is zero at the start of a block, or on the
 first block of a session: while the dry signal can be heard, a change of chain
 latency is held, and the bypassed signal never jumps. The oversampling
@@ -196,10 +215,34 @@ Frozen audio references compare samples with a tolerance of **max ≤ 1e-6 and
 RMS ≤ 1e-6** (see `CONTRIBUTING.md`). Critical paths are also locked with
 bit-exact tests (`to_bits`) against an independent reference.
 
-Per-stage timers are off by default. With `--metrics`, the audio loop adds
-`Instant::now()` calls and atomic stores around input, inference, cabinet and
-output; there is no allocation or I/O. The JSON snapshot is written by the UI
-after the engine stops.
+Per-stage timers are off by default, and then cost nothing in release builds:
+the audio loop is generic over a `Tracer` (`src/audio/trace.rs`), and the
+default `NoTrace` is empty, so the compiler removes every call;
+`scripts/check-zero-cost.sh` checks it on the release binary, in CI.
+With `--metrics`, the audio thread runs the `StageStats` variant instead,
+chosen once when it starts. It reads `CLOCK_MONOTONIC` five times per block
+and keeps the sum, count and maximum of the input, inference, cabinet and
+output stages in plain fields owned by the audio thread, with no allocation,
+atomic or I/O. The audio thread hands it back when it ends, and the main
+thread then writes the JSON snapshot. All three variants are compiled in;
+only the one chosen at start runs.
+
+`--trace` runs a third variant, `RingTrace`. Before the audio thread starts,
+the main thread reserves one 16-byte slot per stage and per block for the
+requested duration (at most 64 MiB) and writes every slot once, so the pages
+are mapped before the audio thread writes to them. In the loop, each mark is a
+clock read and a store. When the slots run out, or when the audio restarts,
+recording stops and the remaining marks only test a flag. The audio thread
+hands the slots back when it ends; the main thread then writes the TSV and the
+summary. `RingTrace` also publishes its state (recording, full, stopped by a
+restart) in a shared cell, once per change and never per block; the interface
+reads it for the badge in the title. `NoTrace` and `StageStats` have no such
+cell.
+
+The summary, `--trace-report` and `--trace-export` all start from the same
+rows: the slots handed back after the session, or a TSV file parsed and
+checked line by line, so a trace recorded on another machine gives the same
+summary.
 
 `--bench` loads a model without ALSA and uses a deterministic signal that is
 continuous across blocks. It warms up, then measures blocks of 16 to 512
@@ -225,9 +268,8 @@ Channels are separate: `model_message` (audio), `loader_message` (loader),
 non-atomic shared access.
 
 The engine and the loader also append their messages to a log ring
-(`EngineShared::log`, `src/shared.rs`), never from the real-time loop; the status
-bar shows the latest one, and the Log view (`l`) shows the last 64, oldest
-first.
+(`EngineShared::log`, `src/shared.rs`), never from the real-time loop; the Log
+view (`l`) shows the last 64, oldest first.
 
 ## Real-time setup
 
@@ -260,8 +302,10 @@ picker) goes through `device_spec`, which turns short forms into
 `hw:<n>,<dev>` or `hw:CARD=<id>,DEV=<dev>`; files only ever hold `hw:` forms.
 A card is saved only after a session using it has run.
 
-After a recovery, the thread's real policy is read back and published; if
-`SCHED_FIFO` could not be restored, a notice says so.
+After an xrun or a suspend, the thread's real policy is read back and
+published; if `SCHED_FIFO` could not be restored, a notice says so. After a
+playback timeout, the streams are recovered but the policy is not read back
+yet.
 
 THP, PM QoS and affinity settings are opt-in and documented as process-wide or
 system-wide.
@@ -288,30 +332,33 @@ start-up of the new filters; the dry signal is not affected.
 ## Levels and clipping
 
 Without allocating, the audio thread computes the absolute peak of the input
-after gain and of the final output (after bypass and output gain). Samples whose
-magnitude exceeds 1.0 are counted per session. The values are published as
-atomics (`input_peak`, `output_peak`, `input_clips`, `output_clips`) and shown
-in dB with a bar floored at −60 dB. The computation is one linear pass over the
-block.
+after gain (only while a model is loaded: without one, the input peak and clip
+counter stay at zero) and of the final output (after bypass and output gain).
+Samples whose magnitude exceeds 1.0 are counted per session. The values are
+published as atomics (`input_peak`, `output_peak`, `input_clips`,
+`output_clips`) and shown in dB with a bar floored at −60 dB. The computation is
+one linear pass over the block.
 
 ## Interface and terminal compatibility
 
-The layout is recomputed on every frame from the terminal size. From 100
-columns and 28 rows, a Signal panel shows input and output gauges, the latency
-and an 8 s DSP load sparkline; the right-hand side shows the settings of the
-current page. A `Tabs` bar selects the **Amp / DSP / Cabinet / Audio / Model /
-Presets / System** pages. The Audio page lists duplex `hw:` PCMs through
-libasound and changes period, periods, buffer, channel, RT priority and
-real-time mode. The System page reads, and never changes, the kernel and
-hardware settings that matter for real-time audio. The model selector is a
-table with a scrollbar. Below 100 columns or 28 rows, the header collapses and
-the page uses the full width. Below 60 × 18, a "terminal too small" screen is
-shown. Level bars and the DSP sparkline are ASCII, the Signal gauges use block
-characters and borders use box-drawing characters; colours are standard ANSI,
-and every state is also given as text (`ON`/`OFF`, clip counters), so the
-interface works on a plain TTY. The pages and the popups that do not depend on
-the machine are covered by full-screen snapshot tests (text only, 120 × 40 and
-80 × 24, in `tests/fixtures/ui/`).
+The layout is recomputed on every frame from the terminal size. From 100 columns
+and 28 rows, a Signal panel shows input and output gauges, the latency and an
+8 s DSP load sparkline; the right-hand side shows the settings of the current
+page. A `Tabs` bar selects the **Amp / DSP / Cabinet / Audio / Model / Presets /
+System** pages. The Audio page lists duplex `hw:` PCMs through libasound and
+changes period, periods, buffer, channel, RT priority and real-time mode. The
+System page reads, and never changes, the kernel and hardware settings that
+matter for real-time audio. The model selector is a table with a scrollbar.
+Below 100 columns or 28 rows, the Signal panel is dropped, the header takes its
+lines and the page uses the full width. Below 60 × 18, a "terminal too small"
+screen is shown. Level bars and the DSP sparkline are ASCII, the Signal gauges
+use block characters and borders use box-drawing characters; colours are
+standard ANSI, and every state is also given as text (`ON`/`OFF`, clip
+counters), so the interface works on a plain TTY, with one exception: below 78
+columns the clip counters are left out, and a clip shows only as the colour of
+the level. The pages and the popups that do not depend on the machine are
+covered by full-screen snapshot tests (text only, 120 × 40 and 80 × 24, in
+`tests/fixtures/ui/`).
 
 ## Presets
 
@@ -320,7 +367,9 @@ Presets are JSON files in `$XDG_CONFIG_HOME/nam-tui/presets/` (default
 portable hash, IR, gains, gate, quality, adaptive modes, period and buffer,
 device, RT priority and hardening. The Presets page loads a preset or saves the
 current state under a validated name (at most 64 characters, no path
-separator).
+separator). A preset holds what plays, values given on the command line
+included. `settings.json` keeps those values out, except the device, until
+another value has been applied during the session.
 
 ## Persistence and rollback
 
@@ -373,9 +422,10 @@ after startup is fatal. Parameters stay drafts until `a` is pressed.
 
 ## Initial model
 
-If `--model` is not given, `models::first_available_model` scans the
-configured directories, sorts the models and picks the first valid one. The
-path is stored in `desired_model`, which only the loader writes, once a load has
+If neither `--model` nor `settings.json` names a model,
+`models::first_available_model` scans the configured directories, sorts the
+models and picks the first valid one. The path is stored in `desired_model`: the
+main thread sets it at start-up, then only the loader writes it, once a load has
 been accepted.
 
 ## Quality
@@ -402,10 +452,12 @@ The quality target is an atomic value between 0 and 1 set by the UI.
 - The effective target is `min(user setting, slimmable_size())`: adaptation can
   only go below the user's ceiling.
 - Going down is immediate; going up waits 10 s after the last quality change.
-- After a drop from level L, rises back to L are blocked for 30 s, then 60 s,
-  120 s and so on, up to 10 minutes. A successful hold resets the back-off; a
-  model, slider or mode change clears the history. The remaining delay is
-  published in the telemetry.
+- After a drop from level L, rises back to L are meant to wait 30 s, then
+  60 s, 120 s and so on, up to 10 minutes. This back-off does not hold yet:
+  the quality reload that follows the drop clears it, so only the 10 s wait
+  applies. A successful hold resets the back-off; a model, slider or mode
+  change clears the history. The remaining delay is published in the
+  telemetry.
 - The state machine is reset to `Full` after a quality reload is installed.
 - **Quality lock** (`SlimOverride`): `Auto`, `ForceFull` (1.0), `ForceLite`
   (0.25). It applies even when adaptation is `Off`.
@@ -447,8 +499,8 @@ telemetry shows it.
 ## Recovery
 
 - `EPIPE`: distinguishes capture overrun from playback underrun, increments the
-  matching counter, unlinks if needed, drops the state, prepares, primes,
-  relinks if possible and restarts.
+  matching counter, unlinks if needed, drops the state, prepares, relinks if
+  possible, primes and restarts.
 - `ESTRPIPE`: full rebuild through `recover_rt()`, without an immediate resume
   attempt that would be cancelled.
 - `EAGAIN`: wait and retry, never busy-spin.
@@ -489,15 +541,23 @@ telemetry shows it.
 
 ## Hard requirements
 
-- `x86-64-v3` on x86_64 (AVX2, FMA, BMI1/2, F16C, LZCNT, MOVBE), or NEON on
-  aarch64.
-- Linux ≥ 6.3, for the `memfd` delay lines of nam-rs (`MFD_NOEXEC_SEAL`).
+- `x86-64-v3` on x86_64 (AVX2, FMA, BMI1/2, F16C, LZCNT, MOVBE).
+  NeuralAmpModeler-rs also supports NEON on aarch64; nam-tui has not been built
+  or tested there yet.
+- Linux ≥ 6.3, for the `memfd` delay lines of nam-rs (`MFD_NOEXEC_SEAL`, in
+  its `src/dsp/mirror_buf/posix.rs`; documented in its README).
 - Rust ≥ 1.99 to build.
 
 ## Modules
 
 - `src/main.rs`: startup, thread creation, shutdown.
+- `src/lib.rs`: the library the binary and the integration tests share.
 - `src/cli.rs`: command-line parsing and validation.
+- `src/device_spec.rs`: short device names turned into `hw:` names.
+- `src/models.rs`, `src/irs.rs`: scanning the model and IR directories.
+- `src/text.rs`: cleaning text read from files before it is displayed.
+- `src/shared.rs`: state shared between threads, including the log ring.
+- `src/error.rs`, `src/version.rs`: error types, version and codename.
 - `src/check.rs`: `--check`.
 - `src/system/`: the System page and the `--check` report: collectors, parsers,
   rules and the texts shown.
@@ -507,6 +567,8 @@ telemetry shows it.
 - `src/audio/{gate,dsp,cab,convert,buffers}.rs`: gate, gain smoothing and
   bypass, cabinet slot, sample conversion, preallocated buffers.
 - `src/alsa/`: libasound bindings, device listing, PCM negotiation.
+- `src/alsa_error_shim.c`: the C shim for ALSA's error callback, compiled by
+  `build.rs`.
 - `src/nam/loader.rs`: loading outside real time.
 - `src/nam/manager.rs`: model ownership, retirement queues, quality.
 - `src/ipc.rs`: SPSC queues split into single `Producer`/`Consumer` ends;
@@ -517,6 +579,9 @@ telemetry shows it.
   the top-level `draw`.
 - `src/ui/draw/`: header, Signal panel, footer, selectors and dialogs.
 - `src/ui/widgets.rs`: shared rendering helpers (bars, labels, popups).
+- `src/ui/theme.rs`: the palette and `NO_COLOR`.
+- `src/ui/model_preview.rs`: metadata of the highlighted file in the model
+  selector.
 - `src/ui/actions.rs`: activating and adjusting the controls of each page.
 - `src/ui/{audio_controls,devices,system,cabinet,model_select,presets}.rs`:
   actions grouped by topic.

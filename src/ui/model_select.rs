@@ -1,3 +1,6 @@
+//! The model selector: scanning the model folders, filtering as you type, and
+//! asking the loader for the chosen model.
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::ipc::{AudioCommand, ModelPath};
@@ -63,7 +66,8 @@ impl App {
                 self.apply_filter();
             }
             KeyCode::Char(character)
-                if !key.modifiers.contains(KeyModifiers::CONTROL) && self.filter.len() < 128 =>
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && self.filter.chars().count() < 128 =>
             {
                 self.filter.push(character);
                 self.apply_filter();

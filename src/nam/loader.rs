@@ -23,7 +23,8 @@ use neural_amp_modeler_rs::prelude::*;
 
 use crate::models;
 use crate::nam::model::{
-    DeclaredFacts, FixedText, LoadOutcome, LoadRequest, LoadedNam, ModelFacts,
+    DeclaredFacts, FixedText, LoadOutcome, LoadRequest, LoadedNam, ModelFacts, TrainingDelay,
+    TrainingDelayWarnings,
 };
 use crate::shared::{lock, EngineShared, LoaderQueues};
 use crate::text::clean_text;
@@ -153,6 +154,51 @@ fn clean_field(value: &str) -> FixedText {
     FixedText::from_text(&clean_text(value, 64))
 }
 
+fn json_object(value: Option<&serde_json::Value>) -> Option<&serde_json::Value> {
+    value.filter(|value| value.is_object())
+}
+
+/// Reads the training delay and the trainer's warnings from the raw
+/// `training` JSON.  A missing or unexpected value is simply not declared.
+fn declared_training_delay(
+    training: Option<&serde_json::Value>,
+) -> (TrainingDelay, TrainingDelayWarnings) {
+    let latency = json_object(
+        training
+            .and_then(|training| training.get("data"))
+            .and_then(|data| data.get("latency")),
+    );
+    let Some(latency) = latency else {
+        return (TrainingDelay::NotDeclared, TrainingDelayWarnings::default());
+    };
+    let calibration = json_object(latency.get("calibration"));
+    let manual = latency.get("manual").and_then(serde_json::Value::as_i64);
+    let recommended = calibration
+        .and_then(|calibration| calibration.get("recommended"))
+        .and_then(serde_json::Value::as_i64);
+    let warnings_value = calibration.and_then(|calibration| calibration.get("warnings"));
+    let warning = |name: &str| {
+        warnings_value
+            .and_then(|warnings| warnings.get(name))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    };
+    let warnings = TrainingDelayWarnings {
+        disagreement_too_high: warning("disagreement_too_high"),
+        matches_lookahead: warning("matches_lookahead"),
+    };
+    let delay = if let Some(manual) = manual {
+        TrainingDelay::Manual(manual)
+    } else if let Some(recommended) = recommended {
+        TrainingDelay::Calibrated(recommended)
+    } else if calibration.is_none() || warning("not_detected") {
+        TrainingDelay::NotDetected
+    } else {
+        TrainingDelay::NotDeclared
+    };
+    (delay, warnings)
+}
+
 pub(crate) fn declared_facts(metadata: Option<&NamMetadata>) -> DeclaredFacts {
     let has_metadata = metadata.is_some();
     let clean = |value: Option<&String>| {
@@ -199,11 +245,12 @@ pub(crate) fn declared_facts(metadata: Option<&NamMetadata>) -> DeclaredFacts {
             _ => None,
         })
         .unwrap_or_else(|| FixedText::from_text(""));
-    let training_esr = metadata
-        .and_then(|metadata| metadata.training.as_ref())
+    let training = metadata.and_then(|metadata| metadata.training.as_ref());
+    let training_esr = training
         .and_then(|training| training.get("validation_esr"))
         .and_then(serde_json::Value::as_f64)
         .map(|value| value as f32);
+    let (training_delay, training_delay_warnings) = declared_training_delay(training);
 
     DeclaredFacts {
         has_metadata,
@@ -216,6 +263,8 @@ pub(crate) fn declared_facts(metadata: Option<&NamMetadata>) -> DeclaredFacts {
         output_dbu: metadata.and_then(|metadata| metadata.output_level_dbu),
         loudness: metadata.and_then(|metadata| metadata.loudness),
         training_esr,
+        training_delay,
+        training_delay_warnings,
     }
 }
 
@@ -264,6 +313,8 @@ pub(crate) fn build_model_facts(
         output_dbu: declared.output_dbu,
         loudness: declared.loudness,
         training_esr: declared.training_esr,
+        training_delay: declared.training_delay,
+        training_delay_warnings: declared.training_delay_warnings,
         file_name,
         format,
         quality_steps: quality_steps.min(u8::MAX as usize) as u8,
@@ -272,7 +323,6 @@ pub(crate) fn build_model_facts(
         } else {
             (quality_steps + 1).min(u8::MAX as usize) as u8
         },
-        memory_bytes: pair.model_memory_bytes().unwrap_or(0) as u64,
         input_mult_adj: pair.input_mult_adj,
         output_mult_adj: pair.output_mult_adj,
     }
@@ -306,10 +356,6 @@ fn split_prewarm(
         };
         engine
             .telemetry
-            .loader_progress
-            .store(percent, Ordering::Relaxed);
-        engine
-            .telemetry
             .loader_message
             .write(format!("Prewarming model: {percent}%").as_bytes());
         if pending >= last_pending {
@@ -320,14 +366,13 @@ fn split_prewarm(
     if !model.prewarm_complete() {
         return Err("incomplete prewarm".to_string());
     }
-    engine
-        .telemetry
-        .loader_progress
-        .store(100, Ordering::Relaxed);
     Ok(())
 }
 
-#[expect(clippy::too_many_lines, reason = "long function, split planned")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one model load, step by step, in the order the steps depend on each other"
+)]
 fn load_one(
     system: &SystemSnapshot,
     engine: &EngineShared,
@@ -404,7 +449,7 @@ fn load_one(
             ),
         );
     }
-    let resampler = if pair.sample_rate == rate {
+    let mut resampler = if pair.sample_rate == rate {
         None
     } else {
         match NamResampler::new_simple(rate, pair.sample_rate) {
@@ -420,6 +465,18 @@ fn load_one(
             }
         }
     };
+    // Measured on the loader thread, off real time, through the resampler
+    // round trip with an identity model. The resampler is reset afterwards so
+    // the delivered model starts from a clean state.
+    let resampler_latency_frames = if let Some(resampler) = resampler.as_mut() {
+        let measured = crate::audio::align::measure_resampler_delay(resampler, rate);
+        resampler.reset();
+        let fallback = resampler.latency_samples(rate);
+        crate::audio::align::resampler_latency_or_log(engine, measured, fallback)
+    } else {
+        0
+    };
+
     if let Err(error) = split_prewarm(&mut model, pair.sample_rate, max_block, engine) {
         return LoadOutcome::failed(request.kind, &error);
     }
@@ -437,11 +494,24 @@ fn load_one(
         if matches!(model.as_ref(), StaticModel::WavenetDyn(_)) {
             // WavenetDyn stages the request; the off-RT rebuild applies it.
             let mut slot = Some(model);
-            let _ = try_slimmable_rebuild_from_pending(
+            // `false` means that no rebuild was needed: the model already has the
+            // widths of the requested quality.  For a model that loaded, the engine's
+            // failure paths cannot be reached (NeuralAmpModeler-rs 4.0.0,
+            // models/slicing.rs, try_slimmable_rebuild_single); the test
+            // `slimmable_wavenet_plays_the_widths_of_the_requested_quality` checks the widths the delivered model plays.
+            let rebuilt = try_slimmable_rebuild_from_pending(
                 &mut slot,
                 Some(max_block),
                 &mut |old| drop(old),
                 &mut || {},
+            );
+            debug_assert!(
+                rebuilt
+                    || slot.as_ref().is_some_and(|model| matches!(
+                        model.as_ref(),
+                        StaticModel::WavenetDyn(w) if w.pending_slim_channel().is_some()
+                    )),
+                "a WavenetDyn that did not rebuild keeps its staged request"
             );
             model = slot.expect("model should still be present");
         }
@@ -485,6 +555,7 @@ fn load_one(
         model,
         sample_rate: pair.sample_rate,
         resampler,
+        resampler_latency_frames,
         os_x2,
         os_x4,
         os_factor: 0,
@@ -539,6 +610,19 @@ mod facts_tests {
     }
 
     #[test]
+    fn split_prewarm_stops_when_the_loader_is_cancelled() {
+        let (mut pair, _) = load_pair("wavenet_small.nam");
+        let mut model = pair.model_l.take().expect("model");
+        model.set_max_buffer_size(1024).expect("max block");
+        let engine = EngineShared::new();
+        assert!(!engine.loader_running.load(Ordering::Acquire));
+        assert_eq!(
+            split_prewarm(&mut model, pair.sample_rate, 1024, &engine),
+            Err("loading cancelled".to_string())
+        );
+    }
+
+    #[test]
     fn metadata_full_facts_are_exact() {
         let (pair, facts) = facts_for("metadata_full.nam");
         assert!(facts.has_metadata);
@@ -555,7 +639,6 @@ mod facts_tests {
         assert_eq!(text(&facts.format), ".nam");
         assert_eq!(facts.quality_steps, 0);
         assert_eq!(facts.quality_count, 0);
-        assert!(facts.memory_bytes > 0);
         assert_eq!(facts.input_mult_adj, pair.input_mult_adj);
         assert_eq!(facts.output_mult_adj, pair.output_mult_adj);
     }
@@ -605,6 +688,114 @@ mod facts_tests {
         let (_, facts) = facts_for("slimmable_container.nam");
         assert_eq!(facts.quality_steps, 2);
         assert_eq!(facts.quality_count, 3);
+    }
+
+    fn delay_from(json: &str) -> (TrainingDelay, TrainingDelayWarnings) {
+        let training: serde_json::Value = serde_json::from_str(json).expect("training JSON");
+        declared_training_delay(Some(&training))
+    }
+
+    #[test]
+    fn lstm_small_declares_the_calibrated_training_delay() {
+        let (_, facts) = facts_for("lstm_small.nam");
+        assert_eq!(facts.training_delay, TrainingDelay::Calibrated(-17));
+        assert_eq!(
+            facts.training_delay_warnings,
+            TrainingDelayWarnings::default()
+        );
+    }
+
+    #[test]
+    fn metadata_full_does_not_declare_a_training_delay() {
+        let (_, facts) = facts_for("metadata_full.nam");
+        assert_eq!(facts.training_delay, TrainingDelay::NotDeclared);
+        assert_eq!(
+            facts.training_delay_warnings,
+            TrainingDelayWarnings::default()
+        );
+    }
+
+    #[test]
+    fn a_manual_delay_wins_over_the_calibrated_one() {
+        let (delay, warnings) =
+            delay_from(r#"{"data":{"latency":{"manual":12,"calibration":{"recommended":-17}}}}"#);
+        assert_eq!(delay, TrainingDelay::Manual(12));
+        assert_eq!(warnings, TrainingDelayWarnings::default());
+    }
+
+    #[test]
+    fn a_not_detected_warning_without_a_recommended_delay_is_not_detected() {
+        let (delay, _) = delay_from(
+            r#"{"data":{"latency":{"calibration":{"warnings":{"not_detected":true}}}}}"#,
+        );
+        assert_eq!(delay, TrainingDelay::NotDetected);
+    }
+
+    #[test]
+    fn a_latency_object_without_calibration_is_not_detected() {
+        let (delay, _) = delay_from(r#"{"data":{"latency":{}}}"#);
+        assert_eq!(delay, TrainingDelay::NotDetected);
+    }
+
+    #[test]
+    fn both_trainer_warnings_are_read_in_order_independently() {
+        let (delay, warnings) = delay_from(
+            r#"{"data":{"latency":{"calibration":{"recommended":5,
+                "warnings":{"disagreement_too_high":true,
+                           "matches_lookahead":true}}}}}"#,
+        );
+        assert_eq!(delay, TrainingDelay::Calibrated(5));
+        assert_eq!(
+            warnings,
+            TrainingDelayWarnings {
+                disagreement_too_high: true,
+                matches_lookahead: true,
+            }
+        );
+    }
+
+    #[test]
+    fn a_recommended_delay_of_the_wrong_type_is_not_declared() {
+        for json in [
+            r#"{"data":{"latency":{"calibration":{"recommended":5.5}}}}"#,
+            r#"{"data":{"latency":{"calibration":{"recommended":"5"}}}}"#,
+            r#"{"data":{"latency":{"calibration":{"recommended":[5]}}}}"#,
+        ] {
+            let (delay, warnings) = delay_from(json);
+            assert_eq!(delay, TrainingDelay::NotDeclared, "{json}");
+            assert_eq!(warnings, TrainingDelayWarnings::default(), "{json}");
+        }
+    }
+
+    #[test]
+    fn a_missing_training_section_is_not_declared() {
+        assert_eq!(
+            declared_training_delay(None),
+            (TrainingDelay::NotDeclared, TrainingDelayWarnings::default())
+        );
+    }
+
+    #[test]
+    fn an_unexpected_manual_type_counts_as_absent() {
+        let (delay, _) =
+            delay_from(r#"{"data":{"latency":{"manual":1.5,"calibration":{"recommended":7}}}}"#);
+        assert_eq!(delay, TrainingDelay::Calibrated(7));
+    }
+
+    #[test]
+    fn an_unexpected_latency_type_is_not_declared() {
+        let (delay, _) = delay_from(r#"{"data":{"latency":[1,2]}}"#);
+        assert_eq!(delay, TrainingDelay::NotDeclared);
+    }
+
+    #[test]
+    fn unexpected_warning_types_read_as_false() {
+        let (_, warnings) = delay_from(
+            r#"{"data":{"latency":{"calibration":{"recommended":5,
+                "warnings":{"disagreement_too_high":1,
+                           "matches_lookahead":"yes"}}}}}"#,
+        );
+        assert_eq!(warnings, TrainingDelayWarnings::default());
     }
 
     #[test]

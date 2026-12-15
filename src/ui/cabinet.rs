@@ -1,10 +1,16 @@
+//! The IR selector, loading an IR and turning the cabinet off.  An IR is
+//! read, resampled and aligned here, on the interface thread, then handed to
+//! the audio thread ready to run.
+
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 use crossterm::event::{KeyCode, KeyEvent};
 use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
 use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
 use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
 
+use crate::audio::align::{ir_align_or_log, measure_ir_delay};
 use crate::audio::cab::CabCommand;
 use crate::irs;
 use crate::ui::App;
@@ -51,25 +57,34 @@ impl App {
         }
     }
 
-    pub(super) fn load_ir_path(&mut self, path: PathBuf, normalize: bool) {
-        let (adapter, ir_len) = match build_cab_adapter(&path, normalize) {
-            Ok(pair) => pair,
-            Err(message) => {
-                self.status = message;
-                return;
-            }
-        };
-        let latency = adapter.latency_samples() as u32;
+    /// Loads an IR and reports whether it succeeded.  On failure the reason is
+    /// left in `self.status`.
+    pub(super) fn load_ir_path(&mut self, path: PathBuf, normalize: bool) -> bool {
+        let rate = self.engine.telemetry.sample_rate.load(Ordering::Relaxed);
+        let rate = if rate == 0 { 48_000 } else { rate };
+        let (adapter, ir_len, ir_align_samples) =
+            match build_cab_adapter(&path, normalize, rate, &self.engine) {
+                Ok(pair) => pair,
+                Err(message) => {
+                    self.status = message;
+                    return false;
+                }
+            };
+        let latency = adapter.latency_samples() as u32 + ir_align_samples;
         let Some(path_text) = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
         else {
             self.status = "Invalid IR name.".to_string();
-            return;
+            return false;
         };
         if self
             .cab_requests
-            .push(CabCommand::Set(adapter, ir_len))
+            .push(CabCommand::Set {
+                adapter,
+                ir_len,
+                ir_align_samples,
+            })
             .is_ok()
         {
             self.cab_path = Some(path);
@@ -78,8 +93,10 @@ impl App {
             self.cab_clearing = false;
             self.engine.controls.set_cab_enabled(true);
             self.status = format!("Cabinet: {path_text} (latency {latency} samples)");
+            true
         } else {
             self.status = "Cabinet command queue full: try again.".to_string();
+            false
         }
     }
 
@@ -105,13 +122,18 @@ impl App {
 fn build_cab_adapter(
     path: &std::path::Path,
     normalize: bool,
-) -> Result<(Box<CabSimAdapter>, usize), String> {
+    rate: u32,
+    engine: &crate::shared::EngineShared,
+) -> Result<(Box<CabSimAdapter>, usize, u32), String> {
+    // The IR is loaded and measured on the UI thread, before the adapter is
+    // queued to the audio thread.
     let ir =
-        CabSimIr::load(path, 48_000, normalize).map_err(|error| format!("IR loading: {error}"))?;
+        CabSimIr::load(path, rate, normalize).map_err(|error| format!("IR loading: {error}"))?;
     let ir_len = ir.samples.len();
-    let engine =
+    let ir_align_samples = ir_align_or_log(engine, measure_ir_delay(&ir.samples, rate));
+    let conv =
         ConvEngine::new(&ir.samples, CAB_PARTITION).map_err(|error| format!("IR: {error}"))?;
-    CabSimAdapter::new(Box::new(engine))
-        .map(|adapter| (Box::new(adapter), ir_len))
+    CabSimAdapter::new(Box::new(conv))
+        .map(|adapter| (Box::new(adapter), ir_len, ir_align_samples))
         .map_err(|error| format!("IR adapter: {error}"))
 }

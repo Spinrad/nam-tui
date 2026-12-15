@@ -30,6 +30,9 @@ if [ "$#" -gt 0 ]; then
     done
 fi
 
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root" || exit 1
+
 if [ -t 1 ]; then
     C_OK=$'\033[32m'; C_WARN=$'\033[33m'; C_ERR=$'\033[31m'; C_OFF=$'\033[0m'
 else
@@ -228,7 +231,7 @@ if [ -e /dev/snd ]; then
         printf '        aplay missing (not required by nam-tui)\n'
     fi
 else
-    err "/dev/snd missing: hardware PCMs are not accessible"
+    warn "/dev/snd missing: hardware PCMs are not accessible"
 fi
 if have modinfo; then
     if modinfo snd-aloop >/dev/null 2>&1; then

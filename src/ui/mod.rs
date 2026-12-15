@@ -18,7 +18,8 @@ use ratatui::{Frame, Terminal};
 
 use crate::alsa::devices::DeviceInfo;
 use crate::audio::cab::CabCommand;
-use crate::cli::Config;
+use crate::audio::trace::TraceState;
+use crate::cli::{CliOverrides, Config};
 use crate::ipc::{AudioCommand, Producer};
 use crate::irs;
 use crate::models::ModelEntry;
@@ -26,6 +27,7 @@ use crate::settings::Settings;
 use crate::shared::{lock, EngineShared, UiQueues};
 use crate::system::SystemReport;
 use crate::telemetry::{EngineState, LoadMeter};
+use crate::text::clean_text;
 use neural_amp_modeler_rs::common::params::AdaptiveComputeMode;
 use widgets::{
     adaptive_label, adaptive_state_label, centered_rect, control_item, draw_control_list,
@@ -106,6 +108,18 @@ pub struct UiSession {
     pub settings: Settings,
 }
 
+#[derive(Default)]
+struct ReplacedFields {
+    period: bool,
+    buffer: bool,
+    input_channel: bool,
+    rt_priority: bool,
+    no_rt: bool,
+    rt_hardening: bool,
+    model: bool,
+    model_search_paths: bool,
+}
+
 pub fn run(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     engine: Arc<EngineShared>,
@@ -113,6 +127,7 @@ pub fn run(
     config: Config,
     models_dirs: Vec<PathBuf>,
     stored_device: String,
+    stored_settings: Settings,
 ) -> UiSession {
     let mut app = App::new(
         engine,
@@ -120,6 +135,7 @@ pub fn run(
         config,
         models_dirs,
         Settings::presets_dir(Settings::config_root().as_deref()),
+        stored_settings,
     );
     app.stored_device = stored_device;
     let mut last_draw = Instant::now() - REFRESH;
@@ -160,6 +176,8 @@ struct App {
     model_previews: std::collections::HashMap<PathBuf, model_preview::PreviewEntry>,
     #[cfg(test)]
     preview_reads: usize,
+    #[cfg(test)]
+    preview_metadata_reads: usize,
     filter: String,
     selector_open: bool,
     selected_model: usize,
@@ -183,16 +201,20 @@ struct App {
     cab_latency: u32,
     cab_clearing: bool,
     help_open: bool,
+    help_scroll: usize,
+    help_page_height: usize,
     log_open: bool,
     log_scroll: usize,
     log_page_height: usize,
     details_open: bool,
     details_scroll: usize,
+    details_max_scroll: usize,
     preset_dir: Option<PathBuf>,
     presets: Vec<String>,
     preset_open: bool,
     preset_input: String,
     status: String,
+    trace_state: TraceState,
     version: String,
     codename: String,
     quit: bool,
@@ -206,6 +228,10 @@ struct App {
     rt_priority: i32,
     no_rt: bool,
     rt_hardening: bool,
+    stored_settings: Settings,
+    cli_overrides: CliOverrides,
+    command_line_model: Option<PathBuf>,
+    replaced: ReplacedFields,
     no_color: bool,
     audio_dirty: bool,
     dsp_load: f32,
@@ -222,6 +248,7 @@ impl App {
         config: Config,
         models_dirs: Vec<PathBuf>,
         preset_dir: Option<PathBuf>,
+        stored_settings: Settings,
     ) -> Self {
         let period = config.period;
         let periods = (config.buffer / config.period.max(1)).clamp(2, 8);
@@ -232,6 +259,14 @@ impl App {
         let rt_priority = config.rt_priority;
         let no_rt = config.no_rt;
         let rt_hardening = config.rt_hardening;
+        let cli_overrides = config.cli_overrides;
+        let command_line_model = if config.cli_overrides.model {
+            config.model.as_ref().map(|path| {
+                crate::models::absolute_model_path(path).unwrap_or_else(|_| path.clone())
+            })
+        } else {
+            None
+        };
         let no_color = theme::no_color(std::env::var("NO_COLOR").ok().as_deref());
         let initial_ir = config.initial_ir.clone();
         let ir_normalize = config.ir_normalize;
@@ -252,6 +287,8 @@ impl App {
             model_previews: std::collections::HashMap::new(),
             #[cfg(test)]
             preview_reads: 0,
+            #[cfg(test)]
+            preview_metadata_reads: 0,
             filter: String::new(),
             selector_open: false,
             selected_model: 0,
@@ -275,16 +312,20 @@ impl App {
             cab_latency: 0,
             cab_clearing: false,
             help_open: false,
+            help_scroll: 0,
+            help_page_height: 1,
             log_open: false,
             log_scroll: 0,
             log_page_height: 1,
             details_open: false,
             details_scroll: 0,
+            details_max_scroll: 0,
             preset_dir,
             presets,
             preset_open: false,
             preset_input: String::new(),
             status: String::new(),
+            trace_state: TraceState::Off,
             quit: false,
             period,
             periods,
@@ -296,6 +337,10 @@ impl App {
             rt_priority,
             no_rt,
             rt_hardening,
+            stored_settings,
+            cli_overrides,
+            command_line_model,
+            replaced: ReplacedFields::default(),
             no_color,
             audio_dirty: false,
             version: crate::version::VERSION.to_string(),
@@ -340,7 +385,43 @@ impl App {
         }
     }
 
-    fn current_settings(&mut self) -> Settings {
+    /// Logs the trace transitions the interface has not seen yet.
+    ///
+    /// The cell only moves forward and stops at `Full` or `Restarted`, so the
+    /// only line that can be skipped between two draws is `Recording`; `Full`
+    /// and `Restarted` are exclusive because a full ring ignores `reset`.
+    /// Each transition is therefore logged exactly once, in order.
+    fn sync_trace_state(&mut self) {
+        let current = self.engine.trace_state.get();
+        if current == self.trace_state {
+            return;
+        }
+        let Some(path) = self.config.trace.as_deref() else {
+            self.trace_state = current;
+            return;
+        };
+        if self.trace_state == TraceState::Off && current != TraceState::Off {
+            self.engine.log(format!(
+                "Trace: recording to {}; the file is written when nam-tui quits.",
+                clean_text(&path.display().to_string(), usize::MAX)
+            ));
+        }
+        match current {
+            TraceState::Full => self.engine.log(
+                "Trace: buffer full, recording stopped; the file is written when nam-tui quits.",
+            ),
+            TraceState::Restarted => self
+                .engine
+                .log("Trace: stopped by an audio restart; the file is written when nam-tui quits."),
+            TraceState::Off | TraceState::Recording => {}
+        }
+        self.trace_state = current;
+    }
+
+    /// The settings the session is playing.  Command-line values are part of
+    /// them, unlike what `settings.json` keeps.
+    fn playing_settings(&mut self) -> Settings {
+        self.note_model_in_force();
         self.remember_running_device();
         let telemetry = &self.engine.telemetry;
         let actual_period = telemetry.period_frames.load(Ordering::Relaxed);
@@ -359,36 +440,41 @@ impl App {
         let model_hash = model
             .as_ref()
             .and_then(|path| crate::settings::file_hash(path));
+        let model_search_paths = self.models_dirs.clone();
         let controls = &self.engine.controls;
+        let period = if actual_period > 0 {
+            actual_period
+        } else {
+            self.period
+        };
+        let buffer = if actual_buffer > 0 {
+            actual_buffer
+        } else {
+            self.buffer
+        };
+        let input_channel = if actual_period > 0 {
+            actual_input
+        } else {
+            self.input_channel
+        };
+        let rt_priority = if rt_priority > 0 {
+            rt_priority
+        } else {
+            self.rt_priority
+        };
         Settings {
             version: crate::settings::SETTINGS_VERSION,
             device,
-            period: if actual_period > 0 {
-                actual_period
-            } else {
-                self.period
-            },
-            buffer: if actual_buffer > 0 {
-                actual_buffer
-            } else {
-                self.buffer
-            },
-            input_channel: if actual_period > 0 {
-                actual_input
-            } else {
-                self.input_channel
-            },
-            rt_priority: if rt_priority > 0 {
-                rt_priority
-            } else {
-                self.rt_priority
-            },
+            period,
+            buffer,
+            input_channel,
+            rt_priority,
             no_rt: self.no_rt,
             rt_hardening: self.rt_hardening,
             model,
             model_basename,
             model_hash,
-            model_search_paths: self.models_dirs.clone(),
+            model_search_paths,
             ir: self.cab_path.clone(),
             ir_normalize: self.cab_normalize,
             cab_enabled: controls.cab_enabled(),
@@ -409,6 +495,142 @@ impl App {
         }
     }
 
+    /// The stored value while a command-line field has not been replaced;
+    /// otherwise the value in force.
+    fn saved_value<T>(current: T, from_command_line: bool, replaced: bool, stored: T) -> T {
+        if from_command_line && !replaced {
+            stored
+        } else {
+            current
+        }
+    }
+
+    /// The settings to write to `settings.json`: a field the command line set
+    /// keeps its stored value until another value has been in force during the
+    /// session; from then on the value in force is saved, even if it is the
+    /// command-line value again.
+    fn current_settings(&mut self) -> Settings {
+        let mut settings = self.playing_settings();
+        let stored = self.stored_settings.clone();
+        settings.period = Self::saved_value(
+            settings.period,
+            self.cli_overrides.period,
+            self.replaced.period,
+            stored.period,
+        );
+        settings.buffer = Self::saved_value(
+            settings.buffer,
+            self.cli_overrides.buffer,
+            self.replaced.buffer,
+            stored.buffer,
+        );
+        settings.input_channel = Self::saved_value(
+            settings.input_channel,
+            self.cli_overrides.input_channel,
+            self.replaced.input_channel,
+            stored.input_channel,
+        );
+        settings.rt_priority = Self::saved_value(
+            settings.rt_priority,
+            self.cli_overrides.rt_priority,
+            self.replaced.rt_priority,
+            stored.rt_priority,
+        );
+        settings.no_rt = Self::saved_value(
+            settings.no_rt,
+            self.cli_overrides.no_rt,
+            self.replaced.no_rt,
+            stored.no_rt,
+        );
+        settings.rt_hardening = Self::saved_value(
+            settings.rt_hardening,
+            self.cli_overrides.rt_hardening,
+            self.replaced.rt_hardening,
+            stored.rt_hardening,
+        );
+        if self.cli_overrides.model && !self.replaced.model {
+            settings.model = stored.model;
+            settings.model_basename = stored.model_basename;
+            settings.model_hash = stored.model_hash;
+        }
+        settings.model_search_paths = Self::saved_value(
+            settings.model_search_paths,
+            self.cli_overrides.model_search_paths,
+            self.replaced.model_search_paths,
+            stored.model_search_paths,
+        );
+        settings
+    }
+
+    /// Marks each command-line audio field as replaced once the `a` key applies
+    /// a value that differs from the command-line value.
+    fn note_applied_audio_settings(&mut self) {
+        Self::mark_replaced(
+            &mut self.replaced.period,
+            self.cli_overrides.period,
+            &self.period,
+            &self.config.period,
+        );
+        Self::mark_replaced(
+            &mut self.replaced.buffer,
+            self.cli_overrides.buffer,
+            &self.buffer,
+            &self.config.buffer,
+        );
+        Self::mark_replaced(
+            &mut self.replaced.input_channel,
+            self.cli_overrides.input_channel,
+            &self.input_channel,
+            &self.config.input_channel,
+        );
+        Self::mark_replaced(
+            &mut self.replaced.rt_priority,
+            self.cli_overrides.rt_priority,
+            &self.rt_priority,
+            &self.config.rt_priority,
+        );
+        Self::mark_replaced(
+            &mut self.replaced.no_rt,
+            self.cli_overrides.no_rt,
+            &self.no_rt,
+            &self.config.no_rt,
+        );
+        Self::mark_replaced(
+            &mut self.replaced.rt_hardening,
+            self.cli_overrides.rt_hardening,
+            &self.rt_hardening,
+            &self.config.rt_hardening,
+        );
+    }
+
+    fn mark_replaced<T: PartialEq>(
+        replaced: &mut bool,
+        from_command_line: bool,
+        applied: &T,
+        command_line: &T,
+    ) {
+        if from_command_line && applied != command_line {
+            *replaced = true;
+        }
+    }
+
+    /// Marks the command-line model as replaced once another model is in
+    /// force.  A model whose loading failed never changes `desired_model`.
+    fn note_model_in_force(&mut self) {
+        if !self.cli_overrides.model {
+            return;
+        }
+        if self.replaced.model {
+            return;
+        }
+        let Some(current) = lock(&self.engine.desired_model).clone() else {
+            return;
+        };
+        if self.command_line_model.as_deref() != Some(current.as_path()) {
+            self.replaced.model = true;
+        }
+    }
+
     fn handle_key(&mut self, key: KeyEvent) {
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
             return;
@@ -422,11 +644,26 @@ impl App {
             return;
         }
         if self.help_open {
-            if matches!(
-                key.code,
-                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?') | KeyCode::Char('q')
-            ) {
-                self.help_open = false;
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?') | KeyCode::Char('q') => {
+                    self.help_open = false;
+                    self.help_scroll = 0;
+                }
+                KeyCode::Up => self.help_scroll = self.help_scroll.saturating_sub(1),
+                KeyCode::Down => self.help_scroll = self.help_scroll.saturating_add(1),
+                KeyCode::PageUp => {
+                    self.help_scroll = self
+                        .help_scroll
+                        .saturating_sub(self.help_page_height.max(1));
+                }
+                KeyCode::PageDown => {
+                    self.help_scroll = self
+                        .help_scroll
+                        .saturating_add(self.help_page_height.max(1));
+                }
+                KeyCode::Home => self.help_scroll = 0,
+                KeyCode::End => self.help_scroll = usize::MAX,
+                _ => {}
             }
             return;
         }
@@ -488,7 +725,10 @@ impl App {
                 self.details_scroll = self.details_scroll.saturating_sub(1);
             }
             KeyCode::Down => {
-                self.details_scroll = self.details_scroll.saturating_add(1);
+                self.details_scroll = self
+                    .details_scroll
+                    .saturating_add(1)
+                    .min(self.details_max_scroll);
             }
             KeyCode::Tab => {
                 self.details_open = false;
@@ -516,7 +756,10 @@ impl App {
             }
             KeyCode::Char('r') | KeyCode::F(5) => self.reload_models(true),
             KeyCode::Char('l') => self.open_log(),
-            KeyCode::Char('?') => self.help_open = true,
+            KeyCode::Char('?') => {
+                self.help_open = true;
+                self.help_scroll = 0;
+            }
             KeyCode::Char('b') | KeyCode::Char(' ') => {
                 let bypass = self.engine.controls.bypass();
                 self.engine.controls.set_bypass(!bypass);
@@ -555,14 +798,17 @@ impl App {
         }
     }
 
+    /// Number of selectable controls on the current page.  The lists are the
+    /// same ones `draw_page` builds, so a page cannot report a length that
+    /// differs from what it draws.
     fn page_len(&self) -> usize {
         match self.page {
-            Page::Amp => 4,
-            Page::Dsp => 9,
-            Page::Cabinet => 4,
-            Page::Audio => 8,
-            Page::Model => 3,
-            Page::Presets => self.presets.len() + 1,
+            Page::Amp => pages::amp::items(self).len(),
+            Page::Dsp => pages::dsp::items(self).len(),
+            Page::Cabinet => pages::cabinet::items(self).len(),
+            Page::Audio => pages::audio::items(self).len(),
+            Page::Model => pages::model::items(self).len(),
+            Page::Presets => pages::presets::items(self).len(),
             _ => pages::system::selectable_count(self.system_report.as_ref()),
         }
     }
@@ -606,7 +852,9 @@ impl App {
         self.dsp_history.push_back(load);
         self.sync_after_rollback();
         self.remember_running_device();
+        self.note_model_in_force();
         self.settle_cab_clear();
+        self.sync_trace_state();
 
         if area.width < 60 || area.height < 18 {
             let message = format!(
@@ -675,13 +923,14 @@ impl App {
         frame.render_widget(tabs, area);
     }
 
-    fn draw_page(&self, frame: &mut Frame<'_>, area: Rect) {
+    fn draw_page(&mut self, frame: &mut Frame<'_>, area: Rect) {
         if self.page == Page::System {
             pages::system::draw(
                 frame,
                 area,
                 self.system_report.as_ref(),
                 self.selected_system,
+                self.no_color,
             );
             return;
         }
@@ -753,5 +1002,8 @@ impl App {
 }
 
 #[cfg(test)]
-#[expect(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a test module: one function per case"
+)]
 mod tests;

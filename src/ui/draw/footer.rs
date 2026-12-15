@@ -1,3 +1,6 @@
+//! The status line at the bottom: an engine error first, then the current
+//! status or the last log message.
+
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Padding, Paragraph, Wrap};

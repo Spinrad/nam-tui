@@ -41,6 +41,7 @@ impl<T, const N: usize> Inner<T, N> {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn len(&self) -> usize {
         let tail = self.tail.0.load(Ordering::Acquire);
         let head = self.head.0.load(Ordering::Acquire);

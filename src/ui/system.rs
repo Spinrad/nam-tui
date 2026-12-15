@@ -1,3 +1,6 @@
+//! Where the System page gets its report: the real collector, or a fixed one
+//! in tests.
+
 use crate::system::SystemReport;
 use crate::ui::{pages, App};
 

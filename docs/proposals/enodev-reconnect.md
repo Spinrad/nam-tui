@@ -2,11 +2,12 @@
 
 ## Current behaviour
 
-`-ENODEV` is classified by `PcmError::is_disconnected` and turned into an
-`AppError::Audio` "audio device disconnected" error in `handle_stream_error`
-(`src/audio/duplex.rs`), which ends the session in `run_engine`. The UI stays
-open and shows the error; the descriptors are closed by `Drop`. The
-application has to be restarted.
+`-ENODEV` is classified by `PcmError::is_disconnected`; `handle_stream_error`
+(`src/audio/duplex.rs`) returns `LoopError::Disconnected`, which
+`src/audio/mod.rs` turns into an `AppError::Audio` "audio device disconnected"
+error that ends the session in `run_engine`. The UI stays open and shows the
+error; the descriptors are closed by `Drop`. The application has to be
+restarted.
 
 ## Proposed change
 

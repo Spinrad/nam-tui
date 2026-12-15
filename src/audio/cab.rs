@@ -35,7 +35,11 @@ pub enum CabCommand {
     /// response in samples.  The convolution engine keeps only whole
     /// partitions, so the exact length the warm-up needs must travel with the
     /// adapter.
-    Set(Box<CabSimAdapter>, usize),
+    Set {
+        adapter: Box<CabSimAdapter>,
+        ir_len: usize,
+        ir_align_samples: u32,
+    },
     Clear,
 }
 
@@ -45,9 +49,15 @@ pub struct CabSlot<'a> {
     fade_remaining: usize,
     warmup_remaining: usize,
     current_ir_len: usize,
+    current_ir_align: u32,
+    fading_ir_align: u32,
     warmed: bool,
     level: f32,
     scratch: Vec<f32>,
+    /// The dry input of the current block.  A cutoff during a crossfade mixes
+    /// the cabinet output down to it; `scratch` is processed in place by the
+    /// fading IR, so the dry signal needs its own preallocated buffer.
+    dry_scratch: Vec<f32>,
     parking: [Option<Box<CabSimAdapter>>; 2],
     leaks: u64,
     retired: &'a mut Producer<Box<CabSimAdapter>, 4>,
@@ -61,9 +71,12 @@ impl<'a> CabSlot<'a> {
             fade_remaining: 0,
             warmup_remaining: 0,
             current_ir_len: 0,
+            current_ir_align: 0,
+            fading_ir_align: 0,
             warmed: false,
             level: 0.0,
             scratch: vec![0.0; MAX_BLOCK as usize],
+            dry_scratch: vec![0.0; MAX_BLOCK as usize],
             parking: std::array::from_fn(|_| None),
             leaks: 0,
             retired,
@@ -79,13 +92,18 @@ impl<'a> CabSlot<'a> {
                 break;
             };
             match command {
-                CabCommand::Set(new, ir_len) => {
+                CabCommand::Set {
+                    adapter: new,
+                    ir_len,
+                    ir_align_samples,
+                } => {
                     if self.level == 0.0 && self.fading.is_none() {
                         if let Some(old) = self.current.take() {
                             self.retire(old);
                         }
                         self.current = Some(new);
                         self.current_ir_len = ir_len;
+                        self.current_ir_align = ir_align_samples;
                         self.warmup_remaining = 0;
                         self.warmed = false;
                     } else {
@@ -98,6 +116,7 @@ impl<'a> CabSlot<'a> {
                         };
                         self.current = Some(new);
                         self.current_ir_len = ir_len;
+                        self.current_ir_align = ir_align_samples;
                         if !had_current {
                             self.level = 0.0;
                             self.warmed = false;
@@ -110,12 +129,14 @@ impl<'a> CabSlot<'a> {
                             self.retire(old);
                         }
                         self.current_ir_len = 0;
+                        self.current_ir_align = 0;
                         self.warmup_remaining = 0;
                         self.warmed = false;
                     } else {
                         self.start_fade();
                         self.current = None;
                         self.current_ir_len = 0;
+                        self.current_ir_align = 0;
                         self.warmup_remaining = 0;
                     }
                 }
@@ -134,8 +155,11 @@ impl<'a> CabSlot<'a> {
         if let Some(previous_fade) = self.fading.take() {
             self.retire(previous_fade);
         }
+        self.fading_ir_align = 0;
         if let Some(old) = self.current.take() {
             self.fading = Some(old);
+            self.fading_ir_align = self.current_ir_align;
+            self.current_ir_align = 0;
             self.fade_remaining = CAB_FADE_FRAMES;
         }
     }
@@ -247,7 +271,12 @@ impl<'a> CabSlot<'a> {
             return;
         }
 
+        // Keep the dry input: the fading IR is processed in place in
+        // `scratch`, and a cutoff during the crossfade must mix the cabinet
+        // output back down to the dry signal.  Both buffers are filled before
+        // either IR overwrites the block.
         self.scratch[..len].copy_from_slice(samples);
+        self.dry_scratch[..len].copy_from_slice(samples);
         let (current, fading) = (self.current.as_deref_mut(), self.fading.as_deref_mut());
         if let Some(cab) = current {
             cab.process_block(samples, rt_status);
@@ -255,19 +284,60 @@ impl<'a> CabSlot<'a> {
         if let Some(cab) = fading {
             cab.process_block(&mut self.scratch[..len], rt_status);
         }
-        for (index, sample) in samples.iter_mut().enumerate() {
-            let new = *sample;
-            let old = self.scratch[index];
-            if self.warmup_remaining > 0 {
-                *sample = old;
-                self.warmup_remaining -= 1;
-            } else {
-                let mix =
-                    (1.0 - self.fade_remaining as f32 / CAB_FADE_FRAMES as f32).clamp(0.0, 1.0);
-                *sample = new * mix + old * (1.0 - mix);
-                if self.fade_remaining > 0 {
-                    self.fade_remaining -= 1;
+        if enabled && self.level == 1.0 {
+            // Fully on: the crossfade keeps the whole cabinet at weight one,
+            // exactly as it did before this cutoff path existed.
+            for (index, sample) in samples.iter_mut().enumerate() {
+                let new = *sample;
+                let old = self.scratch[index];
+                if self.warmup_remaining > 0 {
+                    *sample = old;
+                    self.warmup_remaining -= 1;
+                } else {
+                    let mix =
+                        (1.0 - self.fade_remaining as f32 / CAB_FADE_FRAMES as f32).clamp(0.0, 1.0);
+                    *sample = new * mix + old * (1.0 - mix);
+                    if self.fade_remaining > 0 {
+                        self.fade_remaining -= 1;
+                    }
                 }
+            }
+        } else {
+            // A cutoff starts its 480-sample ramp on the first sample of this
+            // block, even with a warm-up or a crossfade still running: the
+            // weight leaves the current output and reaches the dry signal.
+            // A re-enable before that ramp settled follows the same path up.
+            let target = if enabled { 1.0 } else { 0.0 };
+            let step = 1.0 / CAB_FADE_FRAMES as f32;
+            // >= is equivalent to > here: (1, 1) is handled by the full-on
+            // branch, and a fade starts at level 1, so level 0 never gets here.
+            let direction = if target > self.level { 1.0 } else { -1.0 };
+            let mut level = self.level;
+            for (index, sample) in samples.iter_mut().enumerate() {
+                let new = *sample;
+                let old = self.scratch[index];
+                let dry = self.dry_scratch[index];
+                let cabinet = if self.warmup_remaining > 0 {
+                    self.warmup_remaining -= 1;
+                    old
+                } else {
+                    let mix =
+                        (1.0 - self.fade_remaining as f32 / CAB_FADE_FRAMES as f32).clamp(0.0, 1.0);
+                    if self.fade_remaining > 0 {
+                        self.fade_remaining -= 1;
+                    }
+                    new * mix + old * (1.0 - mix)
+                };
+                *sample = dry + level * (cabinet - dry);
+                level = (level + direction * step).clamp(0.0, 1.0);
+            }
+            self.level = level;
+            if target == 0.0 && self.level <= step {
+                self.level = 0.0;
+            }
+            if target == 0.0 && self.level == 0.0 {
+                self.finish_deactivation();
+                return;
             }
         }
         if self.warmup_remaining == 0 && self.fade_remaining == 0 {
@@ -275,15 +345,37 @@ impl<'a> CabSlot<'a> {
         }
     }
 
+    /// Ends a cutoff that started during an IR change: the fading IR is
+    /// retired, and the last IR chosen stays current, reset, so the next
+    /// activation warms it up from silence.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    fn finish_deactivation(&mut self) {
+        if let Some(old) = self.fading.take() {
+            self.retire(old);
+        }
+        self.fade_remaining = 0;
+        self.warmup_remaining = 0;
+        if let Some(cab) = self.current.as_mut() {
+            cab.reset();
+        } else {
+            self.current_ir_len = 0;
+            self.current_ir_align = 0;
+        }
+        self.level = 0.0;
+        self.warmed = false;
+    }
+
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn finish_fade(&mut self) {
         if let Some(old) = self.fading.take() {
             self.retire(old);
         }
+        self.fading_ir_align = 0;
         self.warmup_remaining = 0;
         if self.current.is_none() {
             self.level = 0.0;
             self.current_ir_len = 0;
+            self.current_ir_align = 0;
             self.warmed = false;
         }
     }
@@ -293,10 +385,12 @@ impl<'a> CabSlot<'a> {
         if let Some(old) = self.fading.take() {
             self.retire(old);
         }
+        self.fading_ir_align = 0;
         self.warmup_remaining = 0;
         if self.current.is_none() {
             self.level = 0.0;
             self.current_ir_len = 0;
+            self.current_ir_align = 0;
             self.warmed = false;
         }
     }
@@ -306,10 +400,13 @@ impl<'a> CabSlot<'a> {
         if !enabled {
             return 0;
         }
-        self.current
-            .as_ref()
-            .or(self.fading.as_ref())
-            .map_or(0, |cab| cab.latency_samples() as u32)
+        if let Some(cab) = self.current.as_ref() {
+            cab.latency_samples() as u32 + self.current_ir_align
+        } else if let Some(cab) = self.fading.as_ref() {
+            cab.latency_samples() as u32 + self.fading_ir_align
+        } else {
+            0
+        }
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -351,25 +448,97 @@ mod tests {
         let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut requests_tx, mut requests_rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
-        assert!(requests_tx.push(CabCommand::Set(adapter(0.5), 128)).is_ok());
+        assert!(requests_tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: adapter(0.5),
+                ir_len: 128
+            })
+            .is_ok());
         slot.poll(&mut requests_rx);
 
-        let mut input = vec![0.0f32; 128];
-        input[0] = 1.0;
-        let mut disabled = input.clone();
-        slot.process(&mut disabled, false, None);
-        assert_eq!(disabled, input);
+        // A constant input makes the dry and the wet signals distinguishable:
+        // the 0.5-gain IR must halve it, and a disabled cabinet must pass it.
+        let mut block = vec![1.0f32; 128];
+        slot.process(&mut block, false, None);
+        assert!(
+            block.iter().all(|sample| (sample - 1.0).abs() < 1.0e-6),
+            "disabled cabinet altered the dry signal: {block:?}"
+        );
 
-        slot.process(&mut input, true, None);
-        assert!(input.iter().any(|sample| sample.abs() > 1.0e-6));
+        // Warm-up and the 480-sample ramp take a few blocks; afterwards the
+        // IR is fully applied.
+        for _ in 0..24 {
+            block.fill(1.0);
+            slot.process(&mut block, true, None);
+        }
+        assert_eq!(slot.level, 1.0);
+        assert!(
+            block.iter().all(|sample| (sample - 0.5).abs() < 1.0e-6),
+            "enabled cabinet did not apply the IR: {block:?}"
+        );
 
-        for _ in 0..16 {
-            slot.process(&mut input, false, None);
+        for _ in 0..24 {
+            block.fill(1.0);
+            slot.process(&mut block, false, None);
         }
         assert!(slot.current.is_some(), "disable must retain the IR");
         assert_eq!(slot.level, 0.0);
-        slot.process(&mut input, true, None);
-        assert!(input.iter().any(|sample| sample.abs() > 1.0e-6));
+        assert!(
+            block.iter().all(|sample| (sample - 1.0).abs() < 1.0e-6),
+            "disabled cabinet did not return to the dry signal: {block:?}"
+        );
+    }
+
+    #[test]
+    fn latency_includes_the_ir_alignment() {
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
+        let (mut requests_tx, mut requests_rx) = SpscQueue::<CabCommand, 2>::new().split();
+        let mut slot = CabSlot::new(&mut retired_tx);
+        assert!(requests_tx
+            .push(CabCommand::Set {
+                ir_align_samples: 4,
+                adapter: adapter(0.5),
+                ir_len: 128,
+            })
+            .is_ok());
+        slot.poll(&mut requests_rx);
+        assert_eq!(slot.latency(true), 68);
+        assert_eq!(slot.latency(false), 0);
+
+        let mut block = vec![0.0f32; 64];
+        for _ in 0..10 {
+            slot.process(&mut block, true, None);
+        }
+        assert_eq!(slot.level, 1.0);
+
+        assert!(requests_tx
+            .push(CabCommand::Set {
+                ir_align_samples: 10,
+                adapter: adapter(0.25),
+                ir_len: 128,
+            })
+            .is_ok());
+        slot.poll(&mut requests_rx);
+        assert!(slot.fading.is_some());
+        assert_eq!(slot.latency(true), 74);
+        for _ in 0..128 {
+            slot.process(&mut block, true, None);
+            if slot.fading.is_none() {
+                break;
+            }
+        }
+        assert!(slot.fading.is_none());
+        assert_eq!(slot.latency(true), 74);
+
+        assert!(requests_tx.push(CabCommand::Clear).is_ok());
+        slot.poll(&mut requests_rx);
+        assert!(slot.current.is_none());
+        assert_eq!(slot.latency(true), 74);
+        for _ in 0..128 {
+            slot.process(&mut block, true, None);
+        }
+        assert_eq!(slot.latency(true), 0);
     }
 
     #[test]
@@ -377,7 +546,13 @@ mod tests {
         let (mut retired_tx, mut retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut requests_tx, mut requests_rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
-        assert!(requests_tx.push(CabCommand::Set(adapter(0.5), 128)).is_ok());
+        assert!(requests_tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: adapter(0.5),
+                ir_len: 128
+            })
+            .is_ok());
         slot.poll(&mut requests_rx);
         // A crossfade now only applies while the cabinet is on (level 1.0);
         // replacing the IR at level 0 is a direct swap (see poll's dry branch).
@@ -387,7 +562,11 @@ mod tests {
         }
         assert_eq!(slot.level, 1.0);
         assert!(requests_tx
-            .push(CabCommand::Set(adapter(0.25), 128))
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: adapter(0.25),
+                ir_len: 128
+            })
             .is_ok());
         slot.poll(&mut requests_rx);
         assert!(slot.fading.is_some());
@@ -428,7 +607,11 @@ mod transitions_tests {
         let mut a = vec![0.0f32; 128];
         a[0] = 0.5;
         assert!(requests_tx
-            .push(CabCommand::Set(ir_adapter(&a), a.len()))
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: ir_adapter(&a),
+                ir_len: a.len()
+            })
             .is_ok());
         slot.poll(&mut requests_rx);
         let mut block = vec![1.0f32; 128];
@@ -440,7 +623,11 @@ mod transitions_tests {
         let mut b = vec![0.0f32; 128];
         b[0] = 0.25;
         assert!(requests_tx
-            .push(CabCommand::Set(ir_adapter(&b), b.len()))
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: ir_adapter(&b),
+                ir_len: b.len()
+            })
             .is_ok());
         slot.poll(&mut requests_rx);
         let mut worst = 0.0f32;
@@ -468,7 +655,11 @@ mod transitions_tests {
         let mut ir = vec![0.0f32; 2048];
         ir[1000] = 1.0;
         assert!(requests_tx
-            .push(CabCommand::Set(ir_adapter(&ir), ir.len()))
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: ir_adapter(&ir),
+                ir_len: ir.len()
+            })
             .is_ok());
         slot.poll(&mut requests_rx);
         let mut block = vec![0.0f32; 128];
@@ -511,7 +702,11 @@ mod transitions_tests {
         let mut a = vec![0.0f32; 2048];
         a[1000] = 1.0;
         assert!(requests_tx
-            .push(CabCommand::Set(ir_adapter(&a), a.len()))
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: ir_adapter(&a),
+                ir_len: a.len()
+            })
             .is_ok());
         slot.poll(&mut requests_rx);
         let mut block = vec![0.0f32; 128];
@@ -526,7 +721,11 @@ mod transitions_tests {
         let mut b = vec![0.0f32; 128];
         b[0] = 1.0;
         assert!(requests_tx
-            .push(CabCommand::Set(ir_adapter(&b), b.len()))
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: ir_adapter(&b),
+                ir_len: b.len()
+            })
             .is_ok());
         slot.poll(&mut requests_rx);
         let mut peak = 0.0f32;
@@ -567,23 +766,41 @@ mod transitions_tests {
     /// A second Set waits for the running A->B crossfade (warm-up and
     /// 480-sample ramp) before it is applied.
     #[test]
-    fn s1_second_set_waits_for_the_crossfade() {
+    fn second_set_waits_for_the_crossfade() {
         let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
-        assert!(tx.push(CabCommand::Set(delta(1.0), 64)).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(1.0),
+                ir_len: 64
+            })
+            .is_ok());
         slot.poll(&mut rx);
         let mut buffer = vec![1.0f32; 64];
         for _ in 0..10 {
             buffer.fill(1.0);
             slot.process(&mut buffer, true, None);
         }
-        assert!(tx.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(0.5),
+                ir_len: 64
+            })
+            .is_ok());
         slot.poll(&mut rx);
         let mut out = Vec::new();
         for index in 0..(1301 / 64 + 1) {
             if index == 1 {
-                assert!(tx.push(CabCommand::Set(delta(0.25), 64)).is_ok());
+                assert!(tx
+                    .push(CabCommand::Set {
+                        ir_align_samples: 0,
+                        adapter: delta(0.25),
+                        ir_len: 64
+                    })
+                    .is_ok());
             }
             slot.poll(&mut rx);
             buffer.fill(1.0);
@@ -609,13 +826,19 @@ mod transitions_tests {
     /// An IR switched off is reset, so re-enabling it cannot replay the
     /// history it had before it was switched off.
     #[test]
-    fn r1_reenabling_does_not_replay_stale_audio() {
+    fn reenabling_does_not_replay_stale_audio() {
         let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
         let mut ir = vec![0.0f32; 256];
         ir[200] = 1.0;
-        assert!(tx.push(CabCommand::Set(ir_adapter(&ir), ir.len())).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: ir_adapter(&ir),
+                ir_len: ir.len()
+            })
+            .is_ok());
         slot.poll(&mut rx);
         let mut buffer = vec![0.0f32; 64];
         for _ in 0..12 {
@@ -643,17 +866,29 @@ mod transitions_tests {
 
     /// A Set issued during the activation ramp waits for the ramp to end.
     #[test]
-    fn s2_set_during_activation_waits_for_the_ramp() {
+    fn set_during_activation_waits_for_the_ramp() {
         let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
-        assert!(tx.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(0.5),
+                ir_len: 64
+            })
+            .is_ok());
         slot.poll(&mut rx);
         let mut buffer = vec![1.0f32; 64];
         let mut out = Vec::new();
         for index in 0..(1301 / 64 + 1) {
             if index == 3 {
-                assert!(tx.push(CabCommand::Set(delta(0.25), 64)).is_ok());
+                assert!(tx
+                    .push(CabCommand::Set {
+                        ir_align_samples: 0,
+                        adapter: delta(0.25),
+                        ir_len: 64
+                    })
+                    .is_ok());
             }
             slot.poll(&mut rx);
             buffer.fill(1.0);
@@ -668,13 +903,19 @@ mod transitions_tests {
         let step = max_step(&out[1..=1300]);
         assert!(step <= 1.0 / 960.0 + 1.0e-6, "max step {step}");
     }
-    /// T4': the final deactivation snap is not part of an activation.
+    /// The final deactivation snap is not part of an activation.
     #[test]
     fn activation_residual_is_not_reset() {
         let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
-        assert!(tx.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(0.5),
+                ir_len: 64
+            })
+            .is_ok());
         slot.poll(&mut rx);
         let mut block = vec![1.0f32; 64];
         slot.process(&mut block, true, None); // warm-up only: level stays 0
@@ -686,13 +927,19 @@ mod transitions_tests {
         assert!(close(slot.level, 2.0 / 480.0), "level={}", slot.level);
     }
 
-    /// T5: the end of a deactivation snaps the residual level to zero.
+    /// The end of a deactivation snaps the residual level to zero.
     #[test]
     fn deactivation_snaps_residual_to_zero() {
         let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
-        assert!(tx.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(0.5),
+                ir_len: 64
+            })
+            .is_ok());
         slot.poll(&mut rx);
         let mut block = vec![1.0f32; 64];
         for _ in 0..10 {
@@ -707,13 +954,19 @@ mod transitions_tests {
         assert!(block.iter().all(|sample| close(*sample, 1.0)));
     }
 
-    /// T6: Clear on an active cabinet starts a crossfade to the dry signal.
+    /// Clear on an active cabinet starts a crossfade to the dry signal.
     #[test]
     fn clear_while_active_crossfades() {
         let (mut retired_tx, retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
-        assert!(tx.push(CabCommand::Set(delta(1.0), 64)).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(1.0),
+                ir_len: 64
+            })
+            .is_ok());
         slot.poll(&mut rx);
         let mut block = vec![1.0f32; 64];
         for _ in 0..10 {
@@ -727,13 +980,19 @@ mod transitions_tests {
         assert!(retired_rx.is_empty());
     }
 
-    /// T7: Clear at level 0 retires the IR immediately, without a fade.
+    /// Clear at level 0 retires the IR immediately, without a fade.
     #[test]
     fn clear_while_idle_retires_immediately() {
         let (mut retired_tx, mut retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
-        assert!(tx.push(CabCommand::Set(delta(1.0), 64)).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(1.0),
+                ir_len: 64
+            })
+            .is_ok());
         slot.poll(&mut rx);
         assert!(tx.push(CabCommand::Clear).is_ok());
         slot.poll(&mut rx);
@@ -741,13 +1000,19 @@ mod transitions_tests {
         assert!(retired_rx.pop().is_some());
     }
 
-    /// T8': a Set issued during a Clear fade waits, then is applied at level 0.
+    /// A Set issued during a Clear fade waits, then is applied at level 0.
     #[test]
     fn set_after_clear_waits_then_restarts_level() {
         let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
-        assert!(tx.push(CabCommand::Set(delta(1.0), 64)).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(1.0),
+                ir_len: 64
+            })
+            .is_ok());
         slot.poll(&mut rx);
         let mut block = vec![1.0f32; 64];
         for _ in 0..10 {
@@ -760,7 +1025,13 @@ mod transitions_tests {
         block.fill(1.0);
         slot.process(&mut block, true, None);
         assert!(slot.fading.is_some());
-        assert!(tx.push(CabCommand::Set(delta(0.25), 64)).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(0.25),
+                ir_len: 64
+            })
+            .is_ok());
         slot.poll(&mut rx);
         assert!(slot.fading.is_some(), "the Set must wait");
         assert!(slot.current.is_none());
@@ -779,14 +1050,20 @@ mod transitions_tests {
         assert!(slot.current.is_some());
     }
 
-    /// T9: a full retire queue parks two IRs and then counts a leak per extra IR.
+    /// A full retire queue parks two IRs and then counts a leak per extra IR.
     #[test]
     fn full_retire_queue_parks_and_counts_leaks() {
         let (mut retired_tx, mut retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
         for _ in 0..8 {
-            assert!(tx.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+            assert!(tx
+                .push(CabCommand::Set {
+                    ir_align_samples: 0,
+                    adapter: delta(0.5),
+                    ir_len: 64
+                })
+                .is_ok());
             slot.poll(&mut rx);
         }
         assert_eq!(slot.parking_leaks(), 2);
@@ -802,14 +1079,20 @@ mod transitions_tests {
         assert_eq!(queued, 3);
     }
 
-    /// T10: drain_parking moves the parked IRs once the retire queue has room.
+    /// drain_parking moves the parked IRs once the retire queue has room.
     #[test]
     fn parking_drains_when_room_returns() {
         let (mut retired_tx, mut retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
         for _ in 0..8 {
-            assert!(tx.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+            assert!(tx
+                .push(CabCommand::Set {
+                    ir_align_samples: 0,
+                    adapter: delta(0.5),
+                    ir_len: 64
+                })
+                .is_ok());
             slot.poll(&mut rx);
         }
         let mut queued = 0;
@@ -834,21 +1117,33 @@ mod transitions_tests {
         assert!(slot.parking.iter().all(|slot| slot.is_none()));
     }
 
-    /// T11: Drop hands the current and fading IRs to the retire queue.
+    /// Drop hands the current and fading IRs to the retire queue.
     #[test]
     fn drop_retires_current_and_fading() {
         let (mut retired_tx, mut retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
         {
             let mut slot = CabSlot::new(&mut retired_tx);
-            assert!(tx.push(CabCommand::Set(delta(1.0), 64)).is_ok());
+            assert!(tx
+                .push(CabCommand::Set {
+                    ir_align_samples: 0,
+                    adapter: delta(1.0),
+                    ir_len: 64
+                })
+                .is_ok());
             slot.poll(&mut rx);
             let mut block = vec![1.0f32; 64];
             for _ in 0..10 {
                 block.fill(1.0);
                 slot.process(&mut block, true, None);
             }
-            assert!(tx.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+            assert!(tx
+                .push(CabCommand::Set {
+                    ir_align_samples: 0,
+                    adapter: delta(0.5),
+                    ir_len: 64
+                })
+                .is_ok());
             slot.poll(&mut rx);
             assert!(slot.fading.is_some());
         }
@@ -863,14 +1158,20 @@ mod transitions_tests {
         assert_eq!(dropped, 2);
     }
 
-    /// T12: an oversize block without a fade is admitted without a panic and
+    /// An oversize block without a fade is admitted without a panic and
     /// without moving the level (contract guard).
     #[test]
     fn oversize_block_without_fade_is_admitted() {
         let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
-        assert!(tx.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(0.5),
+                ir_len: 64
+            })
+            .is_ok());
         slot.poll(&mut rx);
         let mut big = vec![1.0f32; 1025];
         slot.process(&mut big, true, None);
@@ -878,33 +1179,51 @@ mod transitions_tests {
         assert!(big.iter().all(|sample| sample.is_finite()));
     }
 
-    /// T13: exactly MAX_BLOCK is not an oversize block; an idle cabinet stays dry.
+    /// Exactly MAX_BLOCK is not an oversize block; an idle cabinet stays dry.
     #[test]
     fn scratch_sized_block_stays_dry_when_idle() {
         let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
-        assert!(tx.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(0.5),
+                ir_len: 64
+            })
+            .is_ok());
         slot.poll(&mut rx);
         let mut block = vec![1.0f32; 1024];
         slot.process(&mut block, false, None);
         assert!(block.iter().all(|sample| close(*sample, 1.0)));
     }
 
-    /// T14: an oversize block during a fade retires the old IR and returns.
+    /// An oversize block during a fade retires the old IR and returns.
     #[test]
     fn oversize_block_during_fade_retires_the_old_ir() {
         let (mut retired_tx, mut retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
-        assert!(tx.push(CabCommand::Set(delta(1.0), 64)).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(1.0),
+                ir_len: 64
+            })
+            .is_ok());
         slot.poll(&mut rx);
         let mut block = vec![1.0f32; 64];
         for _ in 0..10 {
             block.fill(1.0);
             slot.process(&mut block, true, None);
         }
-        assert!(tx.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(0.5),
+                ir_len: 64
+            })
+            .is_ok());
         slot.poll(&mut rx);
         assert!(slot.fading.is_some());
         let mut big = vec![1.0f32; 1025];
@@ -914,20 +1233,32 @@ mod transitions_tests {
         assert!(retired_rx.pop().is_some());
     }
 
-    /// T15: exactly MAX_BLOCK during a fade keeps the crossfade path.
+    /// Exactly MAX_BLOCK during a fade keeps the crossfade path.
     #[test]
     fn scratch_sized_block_during_fade_still_crossfades() {
         let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
-        assert!(tx.push(CabCommand::Set(delta(1.0), 64)).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(1.0),
+                ir_len: 64
+            })
+            .is_ok());
         slot.poll(&mut rx);
         let mut block = vec![1.0f32; 64];
         for _ in 0..10 {
             block.fill(1.0);
             slot.process(&mut block, true, None);
         }
-        assert!(tx.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(0.5),
+                ir_len: 64
+            })
+            .is_ok());
         slot.poll(&mut rx);
         let mut big = vec![1.0f32; 1024];
         slot.process(&mut big, true, None);
@@ -935,25 +1266,37 @@ mod transitions_tests {
         assert!(slot.fading.is_none());
     }
 
-    /// T16: is_active and latency truth table (s1 to s5 of the study).
+    /// Truth table of `is_active` and latency over the five cases below.
     #[test]
     fn is_active_truth_table() {
-        // s1: enabled, level 0, current present.
+        // Enabled, level 0, current present.
         let (mut r1, _rr1) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut t1, mut q1) = SpscQueue::<CabCommand, 2>::new().split();
         let mut s1 = CabSlot::new(&mut r1);
-        assert!(t1.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+        assert!(t1
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(0.5),
+                ir_len: 64
+            })
+            .is_ok());
         s1.poll(&mut q1);
         assert!(s1.is_active(true));
         assert!(!s1.is_active(false));
         assert_eq!(s1.latency(true), 64);
         assert_eq!(s1.latency(false), 0);
 
-        // s2: disabled, level > 0, current present.
+        // Disabled, level > 0, current present.
         let (mut r2, _rr2) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut t2, mut q2) = SpscQueue::<CabCommand, 2>::new().split();
         let mut s2 = CabSlot::new(&mut r2);
-        assert!(t2.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+        assert!(t2
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(0.5),
+                ir_len: 64
+            })
+            .is_ok());
         s2.poll(&mut q2);
         let mut block = vec![1.0f32; 64];
         for _ in 0..10 {
@@ -967,20 +1310,32 @@ mod transitions_tests {
         assert_eq!(s2.latency(false), 0);
         assert_eq!(s2.latency(true), 64);
 
-        // s3: disabled, level 0, current present.
+        // Disabled, level 0, current present.
         let (mut r3, _rr3) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut t3, mut q3) = SpscQueue::<CabCommand, 2>::new().split();
         let mut s3 = CabSlot::new(&mut r3);
-        assert!(t3.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+        assert!(t3
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(0.5),
+                ir_len: 64
+            })
+            .is_ok());
         s3.poll(&mut q3);
         assert!(!s3.is_active(false));
         assert_eq!(s3.latency(false), 0);
 
-        // s4: enabled, no current and no fading (the Clear fade finished).
+        // Enabled, no current and no fading (the Clear fade finished).
         let (mut r4, _rr4) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut t4, mut q4) = SpscQueue::<CabCommand, 2>::new().split();
         let mut s4 = CabSlot::new(&mut r4);
-        assert!(t4.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+        assert!(t4
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(0.5),
+                ir_len: 64
+            })
+            .is_ok());
         s4.poll(&mut q4);
         for _ in 0..10 {
             block.fill(1.0);
@@ -998,17 +1353,29 @@ mod transitions_tests {
         assert!(!s4.is_active(false));
         assert_eq!(s4.latency(true), 0);
 
-        // s5: enabled, level 1, current and fading present.
+        // Enabled, level 1, current and fading present.
         let (mut r5, _rr5) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut t5, mut q5) = SpscQueue::<CabCommand, 2>::new().split();
         let mut s5 = CabSlot::new(&mut r5);
-        assert!(t5.push(CabCommand::Set(delta(1.0), 64)).is_ok());
+        assert!(t5
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(1.0),
+                ir_len: 64
+            })
+            .is_ok());
         s5.poll(&mut q5);
         for _ in 0..10 {
             block.fill(1.0);
             s5.process(&mut block, true, None);
         }
-        assert!(t5.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+        assert!(t5
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(0.5),
+                ir_len: 64
+            })
+            .is_ok());
         s5.poll(&mut q5);
         assert!(s5.is_active(true));
         assert!(s5.is_active(false));
@@ -1019,17 +1386,29 @@ mod transitions_tests {
     /// restarts the warm-up for the new IR.  A = 0.5@0, B = 0.25@0, 32-sample
     /// blocks, B pushed at n = 32.
     #[test]
-    fn x1_set_during_activation_warmup_restarts_it() {
+    fn set_during_activation_warmup_restarts_it() {
         let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
-        assert!(tx.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(0.5),
+                ir_len: 64
+            })
+            .is_ok());
         slot.poll(&mut rx);
         let mut buffer = vec![1.0f32; 32];
         let mut out = Vec::new();
         for index in 0..20 {
             if index == 1 {
-                assert!(tx.push(CabCommand::Set(delta(0.25), 64)).is_ok());
+                assert!(tx
+                    .push(CabCommand::Set {
+                        ir_align_samples: 0,
+                        adapter: delta(0.25),
+                        ir_len: 64
+                    })
+                    .is_ok());
             }
             slot.poll(&mut rx);
             buffer.fill(1.0);
@@ -1058,7 +1437,13 @@ mod transitions_tests {
         let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
-        assert!(tx.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(0.5),
+                ir_len: 64
+            })
+            .is_ok());
         slot.poll(&mut rx);
         let mut block = vec![1.0f32; 32];
         for block_index in 0..4 {
@@ -1071,6 +1456,73 @@ mod transitions_tests {
                 "block {block_index}: the disabled IR altered the signal"
             );
         }
+    }
+
+    /// The cut-off ramp reaches exactly zero after 480 samples, not at the
+    /// next block boundary, and the internal level is exactly zero.  The first
+    /// cut-off block holds 479 samples, so the ramp's last step falls on the
+    /// block boundary and the 480th sample opens the next block.
+    #[test]
+    fn cutoff_reaches_exactly_zero_after_480_samples() {
+        // Same signal as the engine tests: 200 Hz at 0.5.
+        let sine_at = |index: usize| {
+            0.5 * (2.0 * std::f32::consts::PI * 200.0 * index as f32 / 48_000.0).sin()
+        };
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
+        let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
+        let mut slot = CabSlot::new(&mut retired_tx);
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(1.0),
+                ir_len: 64
+            })
+            .is_ok());
+        slot.poll(&mut rx);
+        let mut block = vec![0.0f32; 64];
+        // 64 samples of warm-up plus the 480-sample activation ramp.
+        for index in 0..10 {
+            for (offset, sample) in block.iter_mut().enumerate() {
+                *sample = sine_at(index * 64 + offset);
+            }
+            slot.process(&mut block, true, None);
+        }
+        assert_eq!(slot.level, 1.0);
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(0.25),
+                ir_len: 64
+            })
+            .is_ok());
+        slot.poll(&mut rx);
+        // Consume the replacement's 64-sample warm-up.
+        for (offset, sample) in block.iter_mut().enumerate() {
+            *sample = sine_at(640 + offset);
+        }
+        slot.process(&mut block, true, None);
+        assert_eq!(slot.warmup_remaining, 0);
+        // The cut-off starts on this 479-sample block.  After its 479 steps
+        // the level is one step, which the ramp must snap to zero.
+        let mut first = vec![0.0f32; 479];
+        for (offset, sample) in first.iter_mut().enumerate() {
+            *sample = sine_at(704 + offset);
+        }
+        slot.process(&mut first, false, None);
+        assert_eq!(
+            slot.level, 0.0,
+            "the level must be exactly zero after 479 steps"
+        );
+        assert!(slot.fading.is_none(), "the old IR must be retired");
+        assert!(slot.current.is_some(), "the new IR must stay current");
+        // The next sample is the 480th after the cut-off and must be dry.
+        let mut next = vec![0.0f32; 64];
+        for (offset, sample) in next.iter_mut().enumerate() {
+            *sample = sine_at(704 + 479 + offset);
+        }
+        let dry = next.clone();
+        slot.process(&mut next, false, None);
+        assert_eq!(next, dry, "the 480th sample after the cut-off is not dry");
     }
 }
 
@@ -1107,19 +1559,31 @@ mod warmup_tests {
     /// B = 0.5@0, constant 1.0; both IRs are 64 taps, so the warm-up is the
     /// partition latency, 64 samples.
     #[test]
-    fn w1_new_ir_warms_up_before_the_crossfade() {
+    fn new_ir_warms_up_before_the_crossfade() {
         for block in [64usize, 128] {
             let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
             let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
             let mut slot = CabSlot::new(&mut retired_tx);
-            assert!(tx.push(CabCommand::Set(delta(1.0), 64)).is_ok());
+            assert!(tx
+                .push(CabCommand::Set {
+                    ir_align_samples: 0,
+                    adapter: delta(1.0),
+                    ir_len: 64
+                })
+                .is_ok());
             slot.poll(&mut rx);
             let mut buffer = vec![1.0f32; block];
             for _ in 0..10 {
                 buffer.fill(1.0);
                 slot.process(&mut buffer, true, None);
             }
-            assert!(tx.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+            assert!(tx
+                .push(CabCommand::Set {
+                    ir_align_samples: 0,
+                    adapter: delta(0.5),
+                    ir_len: 64
+                })
+                .is_ok());
             slot.poll(&mut rx);
             let mut out = Vec::new();
             for _ in 0..(640 / block + 1) {
@@ -1165,11 +1629,17 @@ mod warmup_tests {
     /// the cabinet is switched on from level 0.  A = 0.5@0, constant 1.0; it is
     /// 64 taps, so the warm-up is the 64-sample partition latency.
     #[test]
-    fn w2_activation_warms_up_before_the_ramp() {
+    fn activation_warms_up_before_the_ramp() {
         let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
         let mut slot = CabSlot::new(&mut retired_tx);
-        assert!(tx.push(CabCommand::Set(delta(0.5), 64)).is_ok());
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: delta(0.5),
+                ir_len: 64
+            })
+            .is_ok());
         slot.poll(&mut rx);
         let mut buffer = vec![1.0f32; 64];
         let mut out = Vec::new();
@@ -1188,11 +1658,11 @@ mod warmup_tests {
         let step = max_step(&out[1..=640]);
         assert!(step <= 1.0 / 960.0 + 1.0e-6, "max step {step}");
     }
-    /// c3: the warm-up lasts max(partition latency, min(IR length, 8192))
+    /// The warm-up lasts max(partition latency, min(IR length, 8192))
     /// samples.  The length is the number of samples of the IR array, not the
     /// partition-rounded tail of the convolution engine.
     #[test]
-    fn c3_warmup_duration_follows_the_ir_length() {
+    fn warmup_duration_follows_the_ir_length() {
         for &(ir_len, partition, expected) in &[
             (100usize, 64usize, 100usize),
             (8192, 64, 8192),
@@ -1207,7 +1677,13 @@ mod warmup_tests {
             ir[0] = 1.0;
             let conv = ConvEngine::new(&ir, partition).expect("conv");
             let adapter = Box::new(CabSimAdapter::new(Box::new(conv)).expect("adapter"));
-            assert!(requests_tx.push(CabCommand::Set(adapter, ir_len)).is_ok());
+            assert!(requests_tx
+                .push(CabCommand::Set {
+                    ir_align_samples: 0,
+                    adapter,
+                    ir_len
+                })
+                .is_ok());
             slot.poll(&mut requests_rx);
             // The activation warm-up starts on the first processed sample and
             // is consumed one sample at a time.

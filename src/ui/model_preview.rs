@@ -29,8 +29,8 @@ pub(super) struct PreviewEntry {
     pub(super) result: PreviewResult,
 }
 
-/// Returns the table and preview columns for the pre-M3 layout.  Retained for
-/// the characterization test only; the current layout puts the preview below.
+/// Returns the table height when the preview sits beside the table, or None
+/// when there is no room for it; the selector then puts the preview below.
 pub(super) fn table_height_with_preview(inner_height: u16, preview_lines: u16) -> Option<u16> {
     let reserved = FILTER_HEIGHT + HELP_HEIGHT + 1 + preview_lines;
     let table_height = inner_height.checked_sub(reserved)?;
@@ -44,11 +44,24 @@ pub(super) fn table_height_without_preview(inner_height: u16) -> u16 {
 impl App {
     /// Reads and caches the declared metadata of the selected model.  The
     /// cache is keyed by path and invalidated by size or modification time.
+    /// A failed read is cached too, so an unreadable file is not read again
+    /// until another path is selected or the models are rescanned.
     pub(super) fn refresh_model_preview(&mut self) {
         let Some(index) = self.filtered.get(self.selected_model) else {
             return;
         };
         let path = self.models[*index].path.clone();
+        if self
+            .model_previews
+            .get(&path)
+            .is_some_and(|entry| matches!(entry.result, PreviewResult::Error))
+        {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.preview_metadata_reads += 1;
+        }
         let metadata = match std::fs::metadata(&path) {
             Ok(metadata) => metadata,
             Err(_) => {

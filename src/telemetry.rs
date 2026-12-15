@@ -328,16 +328,6 @@ pub struct Telemetry {
     pub process_total_ns: AtomicU64,
     pub last_process_ns: AtomicU64,
     pub process_max_ns: AtomicU64,
-    /// Optional stage timers. Enabled only for benchmarks/diagnostics.
-    pub metrics_enabled: AtomicBool,
-    pub stage_input_ns: AtomicU64,
-    pub stage_inference_ns: AtomicU64,
-    pub stage_cab_ns: AtomicU64,
-    pub stage_output_ns: AtomicU64,
-    pub stage_input_max_ns: AtomicU64,
-    pub stage_inference_max_ns: AtomicU64,
-    pub stage_cab_max_ns: AtomicU64,
-    pub stage_output_max_ns: AtomicU64,
     pub histogram: [AtomicU32; HIST_BUCKETS],
 
     pub capture_xruns: AtomicU64,
@@ -359,14 +349,16 @@ pub struct Telemetry {
     pub model_output_dbu: AtomicU32,
     pub model_loudness: AtomicU32,
     pub model_training_esr: AtomicU32,
+    pub model_training_delay: AtomicU8,
+    pub model_training_delay_samples: AtomicI64,
+    pub model_training_delay_disagreement: AtomicBool,
+    pub model_training_delay_lookahead: AtomicBool,
     pub model_file_name: SharedText,
     pub model_format: SharedText,
     pub model_quality_steps: AtomicU8,
     pub model_quality_count: AtomicU8,
-    pub model_memory_bytes: AtomicU64,
     pub model_input_mult_adj: AtomicU32,
     pub model_output_mult_adj: AtomicU32,
-    pub loader_progress: AtomicU8,
     pub oversample_factor: AtomicU8,
     pub oversample_latency_frames: AtomicU32,
     pub resampler_latency_frames: AtomicU32,
@@ -440,15 +432,6 @@ impl Telemetry {
             process_total_ns: AtomicU64::new(0),
             last_process_ns: AtomicU64::new(0),
             process_max_ns: AtomicU64::new(0),
-            metrics_enabled: AtomicBool::new(false),
-            stage_input_ns: AtomicU64::new(0),
-            stage_inference_ns: AtomicU64::new(0),
-            stage_cab_ns: AtomicU64::new(0),
-            stage_output_ns: AtomicU64::new(0),
-            stage_input_max_ns: AtomicU64::new(0),
-            stage_inference_max_ns: AtomicU64::new(0),
-            stage_cab_max_ns: AtomicU64::new(0),
-            stage_output_max_ns: AtomicU64::new(0),
             histogram: std::array::from_fn(|_| AtomicU32::new(0)),
             capture_xruns: AtomicU64::new(0),
             playback_xruns: AtomicU64::new(0),
@@ -469,14 +452,16 @@ impl Telemetry {
             model_output_dbu: AtomicU32::new(f32::NAN.to_bits()),
             model_loudness: AtomicU32::new(f32::NAN.to_bits()),
             model_training_esr: AtomicU32::new(f32::NAN.to_bits()),
+            model_training_delay: AtomicU8::new(0),
+            model_training_delay_samples: AtomicI64::new(0),
+            model_training_delay_disagreement: AtomicBool::new(false),
+            model_training_delay_lookahead: AtomicBool::new(false),
             model_file_name: SharedText::new(),
             model_format: SharedText::new(),
             model_quality_steps: AtomicU8::new(0),
             model_quality_count: AtomicU8::new(0),
-            model_memory_bytes: AtomicU64::new(0),
             model_input_mult_adj: AtomicU32::new(f32::to_bits(1.0)),
             model_output_mult_adj: AtomicU32::new(f32::to_bits(1.0)),
-            loader_progress: AtomicU8::new(0),
             oversample_factor: AtomicU8::new(0),
             oversample_latency_frames: AtomicU32::new(0),
             resampler_latency_frames: AtomicU32::new(0),
@@ -596,12 +581,6 @@ impl Telemetry {
         self.histogram[bucket].fetch_add(1, Ordering::Relaxed);
     }
 
-    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    pub fn record_stage(&self, sum: &AtomicU64, max: &AtomicU64, ns: u64) {
-        sum.fetch_add(ns, Ordering::Relaxed);
-        max.fetch_max(ns, Ordering::Relaxed);
-    }
-
     /// Clears the model facts when the active model goes away.
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn clear_model_facts(&self) {
@@ -619,11 +598,17 @@ impl Telemetry {
             .store(f32::NAN.to_bits(), Ordering::Relaxed);
         self.model_training_esr
             .store(f32::NAN.to_bits(), Ordering::Relaxed);
+        self.model_training_delay.store(0, Ordering::Relaxed);
+        self.model_training_delay_samples
+            .store(0, Ordering::Relaxed);
+        self.model_training_delay_disagreement
+            .store(false, Ordering::Relaxed);
+        self.model_training_delay_lookahead
+            .store(false, Ordering::Relaxed);
         self.model_file_name.clear();
         self.model_format.clear();
         self.model_quality_steps.store(0, Ordering::Relaxed);
         self.model_quality_count.store(0, Ordering::Relaxed);
-        self.model_memory_bytes.store(0, Ordering::Relaxed);
         self.model_input_mult_adj
             .store(f32::to_bits(1.0), Ordering::Relaxed);
         self.model_output_mult_adj
@@ -638,18 +623,6 @@ impl Telemetry {
         self.process_total_ns.store(0, Ordering::Relaxed);
         self.last_process_ns.store(0, Ordering::Relaxed);
         self.process_max_ns.store(0, Ordering::Relaxed);
-        for counter in [
-            &self.stage_input_ns,
-            &self.stage_inference_ns,
-            &self.stage_cab_ns,
-            &self.stage_output_ns,
-            &self.stage_input_max_ns,
-            &self.stage_inference_max_ns,
-            &self.stage_cab_max_ns,
-            &self.stage_output_max_ns,
-        ] {
-            counter.store(0, Ordering::Relaxed);
-        }
         for bucket in &self.histogram {
             bucket.store(0, Ordering::Relaxed);
         }
@@ -855,7 +828,7 @@ mod tests {
         miri,
         ignore = "no unsafe or concurrency: Miri cost of Telemetry::new() with no added value"
     )]
-    fn levels_peaks_clips_and_stage_counters_are_published() {
+    fn levels_peaks_and_clips_are_published() {
         let telemetry = Telemetry::new();
         telemetry.set_levels(0.5, 2, 0.25, 3);
         assert_eq!(telemetry.input_peak(), 0.5);
@@ -873,12 +846,6 @@ mod tests {
         assert_eq!(telemetry.oversample_factor(), 2);
         telemetry.set_cab(true, 64);
         assert!(telemetry.cab_active());
-        let sum = AtomicU64::new(0);
-        let max = AtomicU64::new(0);
-        telemetry.record_stage(&sum, &max, 10);
-        telemetry.record_stage(&sum, &max, 20);
-        assert_eq!(sum.load(Ordering::Relaxed), 30);
-        assert_eq!(max.load(Ordering::Relaxed), 20);
     }
 
     #[test]
@@ -967,7 +934,7 @@ mod tests {
         assert!((load - 50.0).abs() < 0.5, "load = {load}");
     }
 
-    // T1: an empty histogram returns the all-zero default, every percentile
+    // An empty histogram returns the all-zero default, every percentile
     // included, not only `count` and `max_us` as the older test above does.
     #[test]
     #[cfg_attr(
@@ -991,7 +958,7 @@ mod tests {
     // the cumulative count reaches `total` at the last bucket and
     // `target <= total`, so the loop always returns before it. Killing them
     // would require violating the histogram invariant.
-    // T2: reference distribution over four buckets; `p99` is the exact-ceiling
+    // Reference distribution over four buckets; `p99` is the exact-ceiling
     // case (`cumulative == target`), the only case that kills `>=` -> `>`.
     #[test]
     #[cfg_attr(
@@ -1018,7 +985,7 @@ mod tests {
         assert_eq!(p.max_us, 1000.0);
     }
 
-    // T3: a percentile is the lower bound of its bucket, not a rounded value.
+    // A percentile is the lower bound of its bucket, not a rounded value.
     #[test]
     #[cfg_attr(
         miri,
@@ -1038,7 +1005,7 @@ mod tests {
         assert_eq!(p.max_us, 9_999.0_f32 / 1000.0);
     }
 
-    // T4: `max_us` is the exact maximum, not the bucket lower bound.
+    // `max_us` is the exact maximum, not the bucket lower bound.
     #[test]
     #[cfg_attr(
         miri,
@@ -1054,7 +1021,7 @@ mod tests {
         assert_eq!(p.max_us, 10_005.0_f32 / 1000.0);
     }
 
-    // T5: nearest-rank with an odd total rounds the target up, never down.
+    // Nearest-rank with an odd total rounds the target up, never down.
     #[test]
     #[cfg_attr(
         miri,
@@ -1076,7 +1043,7 @@ mod tests {
         assert_eq!(p.max_us, 100.0);
     }
 
-    // T6: durations beyond the histogram range saturate in the last bucket,
+    // Durations beyond the histogram range saturate in the last bucket,
     // and `record_cycle` clamps a u64 duration to u32::MAX.
     #[test]
     #[cfg_attr(
@@ -1102,7 +1069,7 @@ mod tests {
         assert_eq!(p.max_us, (u32::MAX as f32) / 1000.0);
     }
 
-    // L1: 48 frames at 48 kHz budget exactly 1_000_000 ns, so 500_000 ns per
+    // 48 frames at 48 kHz budget exactly 1_000_000 ns, so 500_000 ns per
     // block is exactly 50.0 %, through the return value and the accessor.
     #[test]
     fn load_meter_reports_exact_fifty_percent() {
@@ -1113,7 +1080,7 @@ mod tests {
         assert_eq!(meter.load(), 50.0);
     }
 
-    // L2: 100 % and 150 % with non-zero deltas; no clamping of over-budget load.
+    // 100 % and 150 % with non-zero deltas; no clamping of over-budget load.
     #[test]
     fn load_meter_reports_hundred_and_one_hundred_fifty_percent() {
         let mut meter = LoadMeter::new();
@@ -1123,7 +1090,7 @@ mod tests {
         assert_eq!(meter.update(30, 30_000_000, 48, 48_000), 150.0);
     }
 
-    // L3: a zero period or rate returns the previous load and keeps the
+    // A zero period or rate returns the previous load and keeps the
     // snapshot, as the final update proves by resuming from (10, 5e6).
     #[test]
     fn load_meter_zero_config_returns_previous_load() {
@@ -1136,7 +1103,7 @@ mod tests {
         assert!((load - 166.666_67).abs() < 1e-3, "load = {load}");
     }
 
-    // L4: every reset condition, each with counters that advance afterwards.
+    // Every reset condition, each with counters that advance afterwards.
     // A reset returns 0.0, not the previous load, and memorises the snapshot.
     #[test]
     fn load_meter_resets_when_counters_or_config_go_backwards() {
@@ -1157,7 +1124,7 @@ mod tests {
         assert_eq!(meter.update(13, 8_999_999, 96, 44_100), 0.0);
     }
 
-    // L5: unchanged counters keep the previous load instead of recomputing.
+    // Unchanged counters keep the previous load instead of recomputing.
     #[test]
     fn load_meter_keeps_load_when_counters_do_not_advance() {
         let mut meter = LoadMeter::new();
@@ -1175,11 +1142,6 @@ mod tests {
         for _ in 0..1_000 {
             telemetry.record_cycle(2_000_000);
         }
-        telemetry.record_stage(
-            &telemetry.stage_input_ns,
-            &telemetry.stage_input_max_ns,
-            7_000,
-        );
         telemetry.capture_xruns.store(3, Ordering::Relaxed);
         telemetry.discarded_frames.store(80, Ordering::Relaxed);
 
@@ -1198,8 +1160,6 @@ mod tests {
             telemetry.process_total_ns.load(Ordering::Relaxed),
             5_000_000
         );
-        assert_eq!(telemetry.stage_input_ns.load(Ordering::Relaxed), 0);
-        assert_eq!(telemetry.stage_input_max_ns.load(Ordering::Relaxed), 0);
         assert_eq!(telemetry.capture_xruns.load(Ordering::Relaxed), 3);
         assert_eq!(telemetry.discarded_frames.load(Ordering::Relaxed), 80);
     }

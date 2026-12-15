@@ -1,12 +1,14 @@
 //! Small, deterministic gain smoothing and bypass crossfade primitives.
 
 /// Converts decibels to a linear gain.
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 pub(crate) fn db_to_linear(db: f32) -> f32 {
     10.0f32.powf(db / 20.0)
 }
 
 /// Returns the absolute peak and the number of samples whose magnitude exceeds
 /// full scale.
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 pub fn block_peak(samples: &[f32]) -> (f32, u32) {
     let mut peak = 0.0f32;
     let mut clipped = 0u32;
@@ -29,6 +31,7 @@ pub struct SmoothedValue {
 }
 
 impl SmoothedValue {
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn new(initial: f32, tau_seconds: f32, rate: u32) -> Self {
         let coefficient = if tau_seconds <= 0.0 || rate == 0 {
             0.0
@@ -41,6 +44,7 @@ impl SmoothedValue {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn is_settled(&mut self, target: f32) -> bool {
         if !target.is_finite() {
             return true;
@@ -53,6 +57,7 @@ impl SmoothedValue {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn next(&mut self, target: f32) -> f32 {
         if !target.is_finite() {
             return self.current;
@@ -87,6 +92,7 @@ pub struct BypassCrossfade {
 }
 
 impl BypassCrossfade {
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn new(bypassed: bool, rate: u32, fade_seconds: f32) -> Self {
         let samples = (fade_seconds * rate as f32).max(1.0);
         Self {
@@ -99,11 +105,13 @@ impl BypassCrossfade {
     /// crossfade was fully wet at the start of the block.  Retargeting the dry
     /// delay then cannot step an audible signal: the dry enters the next block
     /// one crossfade step (1/480) at a time.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn dry_weight_is_zero(&self) -> bool {
         self.wet == 1.0
     }
 
     /// Mixes dry input and processed output in place on `processed`.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn mix(&mut self, bypassed: bool, dry: &[f32], processed: &mut [f32], frames: u32) {
         let target = if bypassed { 0.0 } else { 1.0 };
         let count = (frames as usize).min(dry.len()).min(processed.len());

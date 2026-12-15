@@ -25,6 +25,7 @@ impl Default for Gate {
 }
 
 impl Gate {
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn new() -> Self {
         Self {
             hysteresis: DynamicHysteresis::new(),
@@ -33,6 +34,7 @@ impl Gate {
 
     /// Applies the gate in place.  The threshold is measured on the dry input,
     /// before user gain, with `settings.hysteresis_db` of hysteresis.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn process(&mut self, samples: &mut [f32], frames: u32, rate: u32, settings: GateSettings) {
         let count = (frames as usize).min(samples.len());
         if count == 0 {
@@ -59,6 +61,7 @@ impl Gate {
 }
 
 /// Mean square energy of a block, with not-finite samples treated as silence.
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 fn block_energy(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;

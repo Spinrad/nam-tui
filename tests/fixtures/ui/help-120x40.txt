@@ -17,7 +17,7 @@
 │ │         #     │Audio/Cabinet: hw: PCM, RT priority, latency, buffer, .wav IR.                    │                 │|
 │ │        ##     │a: apply audio settings (ALSA restarts; model and IR stay loaded).                │                 │|
 │ │        ##     │Estimated latency excludes ADC/DAC converters.                                    │                 │|
-│ │       ###     │Esc, ?, q or Enter: close this help                                               │                 │|
+│ │       ###     │Esc, ?, q or Enter: close  •  ↑↓ PageUp PageDown: scroll                          │                 │|
 │ │       ###     │                                                                                  │                 │|
 │ │      ####     │Xruns 0/0        capture / playback xruns                                         │                 │|
 │ │      ####     │Clip 0/0         input / output clips                                             │                 │|

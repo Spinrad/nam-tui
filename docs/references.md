@@ -18,9 +18,10 @@ came out of it. No code from the projects below has been copied or adapted.
 What shaped nam-tui:
 
 - The crate requires Rust **1.99.0** (edition 2024) and `x86-64-v3` on x86_64
-  (AVX2, FMA, BMI, F16C, LZCNT, MOVBE), or NEON on aarch64.
+  (AVX2, FMA, BMI, F16C, LZCNT, MOVBE), or NEON on aarch64 (nam-tui has not
+  been built or tested on aarch64 yet).
 - It needs Linux **≥ 6.3** for `memfd_create(MFD_NOEXEC_SEAL)` in its delay
-  lines.
+  lines (`src/dsp/mirror_buf/posix.rs`, and its README).
 - `load_and_build_model(path, &SystemSnapshot, dual_mono, LoadOptions)` does all
   the work outside real time: I/O, JSON or binary parsing, weight allocation,
   SIMD prewarm.
@@ -91,6 +92,7 @@ the principles were kept.
 - [sched(7)](https://man7.org/linux/man-pages/man7/sched.7.html)
 - [cpuidle](https://www.kernel.org/doc/html/latest/admin-guide/pm/cpuidle.html)
 - [ALSA low latency howto](https://www.alsa-project.org/wiki/Low_latency_howto)
+  (from the Linux 2.6 era; still useful for the concepts)
 
 Takeaways: SCHED_FIFO is requested with a configurable priority (70 by default,
 not a hard-coded 90) and PREEMPT_RT is not required. `mlockall()` is called only

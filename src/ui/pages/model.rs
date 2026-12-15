@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 use ratatui::widgets::ListItem;
 
-use crate::nam::model::DeclaredFacts;
+use crate::nam::model::{DeclaredFacts, TrainingDelay, TrainingDelayWarnings};
 use crate::telemetry::ModelState;
 use crate::text::plural;
 use crate::ui::{adaptive_state_label, control_item, theme, wrap_segments, App};
@@ -177,6 +177,29 @@ pub(crate) fn quality_label(count: u8) -> String {
     }
 }
 
+pub(crate) fn training_delay_text(delay: TrainingDelay, warnings: TrainingDelayWarnings) -> String {
+    let (mut text, warnable) = match delay {
+        TrainingDelay::Manual(samples) => (format!("{samples} samples, set by hand"), true),
+        TrainingDelay::Calibrated(samples) => (format!("{samples} samples, calibrated"), true),
+        TrainingDelay::NotDetected => ("not detected".to_string(), false),
+        TrainingDelay::NotDeclared => ("not declared".to_string(), false),
+    };
+    if warnable && (warnings.disagreement_too_high || warnings.matches_lookahead) {
+        text.push_str(" (");
+        if warnings.disagreement_too_high {
+            text.push_str("peaks disagree");
+        }
+        if warnings.disagreement_too_high && warnings.matches_lookahead {
+            text.push_str(", ");
+        }
+        if warnings.matches_lookahead {
+            text.push_str("at the search limit");
+        }
+        text.push(')');
+    }
+    text
+}
+
 pub(crate) fn declared_lines(declared: &DeclaredFacts) -> Vec<Line<'static>> {
     let mut lines = vec![Line::from(ratatui::text::Span::styled(
         "Declared by the creator",
@@ -223,6 +246,15 @@ pub(crate) fn declared_lines(declared: &DeclaredFacts) -> Vec<Line<'static>> {
 
 fn details_lines(app: &App, data: &PageData) -> Vec<Line<'static>> {
     let mut lines = declared_lines(&data.declared);
+    if data.declared.has_metadata {
+        lines.push(field_line(
+            "Training delay",
+            Some(training_delay_text(
+                data.declared.training_delay,
+                data.declared.training_delay_warnings,
+            )),
+        ));
+    }
     lines.push(Line::from(ratatui::text::Span::styled(
         "Read from the file",
         theme::ACCENT,
@@ -261,13 +293,6 @@ fn details_lines(app: &App, data: &PageData) -> Vec<Line<'static>> {
         "Budget",
         Some(format!("{budget}% of a P{} block", data.period_frames)),
     ));
-    lines.push(field_line(
-        "Memory",
-        Some(format!(
-            "{:.1} MiB",
-            data.model_memory_bytes as f64 / 1_048_576.0
-        )),
-    ));
 
     lines.push(Line::from(ratatui::text::Span::styled(
         "Applied",
@@ -286,12 +311,18 @@ fn decibels(multiplier: f32) -> Option<f32> {
     (multiplier.is_finite() && multiplier > 0.0).then(|| 20.0 * multiplier.log10())
 }
 
-pub(crate) fn draw_details(frame: &mut ratatui::Frame<'_>, area: Rect, app: &App) {
+pub(crate) fn draw_details(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut App) {
     let data = PageData::new(app);
     let lines = details_lines(app, &data);
     let content_height = area.height.saturating_sub(1) as usize;
     let max_scroll = lines.len().saturating_sub(content_height);
-    let scroll = app.details_scroll.min(max_scroll) as u16;
+    app.details_max_scroll = max_scroll;
+    // `>` and `>=` do the same here: when both sides are equal, the assignment
+    // changes nothing.
+    if app.details_scroll > max_scroll {
+        app.details_scroll = max_scroll;
+    }
+    let scroll = app.details_scroll as u16;
     let content = Rect {
         height: area.height.saturating_sub(1),
         ..area
@@ -320,6 +351,93 @@ mod quality_tests {
         assert_eq!(quality_label(0), "fixed");
         assert_eq!(quality_label(1), "1 step");
         assert_eq!(quality_label(3), "3 steps");
+    }
+}
+
+#[cfg(test)]
+mod training_delay_tests {
+    use super::training_delay_text;
+    use crate::nam::model::{TrainingDelay, TrainingDelayWarnings};
+
+    fn warnings(disagreement_too_high: bool, matches_lookahead: bool) -> TrainingDelayWarnings {
+        TrainingDelayWarnings {
+            disagreement_too_high,
+            matches_lookahead,
+        }
+    }
+
+    #[test]
+    fn calibrated_delay_keeps_its_sign_and_says_calibrated() {
+        assert_eq!(
+            training_delay_text(
+                TrainingDelay::Calibrated(-17),
+                TrainingDelayWarnings::default()
+            ),
+            "-17 samples, calibrated"
+        );
+        assert_eq!(
+            training_delay_text(
+                TrainingDelay::Calibrated(5),
+                TrainingDelayWarnings::default()
+            ),
+            "5 samples, calibrated"
+        );
+    }
+
+    #[test]
+    fn manual_delay_says_set_by_hand() {
+        assert_eq!(
+            training_delay_text(TrainingDelay::Manual(12), TrainingDelayWarnings::default()),
+            "12 samples, set by hand"
+        );
+    }
+
+    #[test]
+    fn undeclared_and_undetected_delays_say_so() {
+        assert_eq!(
+            training_delay_text(TrainingDelay::NotDetected, TrainingDelayWarnings::default()),
+            "not detected"
+        );
+        assert_eq!(
+            training_delay_text(TrainingDelay::NotDeclared, TrainingDelayWarnings::default()),
+            "not declared"
+        );
+    }
+
+    #[test]
+    fn both_warnings_follow_the_delay_in_a_fixed_order() {
+        assert_eq!(
+            training_delay_text(TrainingDelay::Calibrated(5), warnings(true, true)),
+            "5 samples, calibrated (peaks disagree, at the search limit)"
+        );
+        assert_eq!(
+            training_delay_text(TrainingDelay::Manual(-3), warnings(true, true)),
+            "-3 samples, set by hand (peaks disagree, at the search limit)"
+        );
+    }
+
+    #[test]
+    fn each_warning_is_shown_on_its_own() {
+        assert_eq!(
+            training_delay_text(TrainingDelay::Calibrated(5), warnings(true, false)),
+            "5 samples, calibrated (peaks disagree)"
+        );
+        assert_eq!(
+            training_delay_text(TrainingDelay::Calibrated(5), warnings(false, true)),
+            "5 samples, calibrated (at the search limit)"
+        );
+    }
+
+    #[test]
+    fn warnings_are_hidden_when_no_delay_is_declared() {
+        assert_eq!(
+            training_delay_text(TrainingDelay::NotDetected, warnings(true, true)),
+            "not detected"
+        );
+        assert_eq!(
+            training_delay_text(TrainingDelay::NotDeclared, warnings(true, true)),
+            "not declared"
+        );
     }
 }
 

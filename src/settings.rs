@@ -504,12 +504,12 @@ mod tests {
 }
 
 #[cfg(test)]
-mod t3_tests {
+mod persistence_tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     #[test]
-    fn s0_temp_file_names_are_unique_without_touching_disk() {
+    fn temp_file_names_are_unique_without_touching_disk() {
         let names = |count: usize| -> Vec<String> {
             (0..count)
                 .map(|_| temporary_file_name("settings.json"))
@@ -683,7 +683,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn r1_config_root_prefers_xdg_and_ignores_empty_and_relative_values() {
+    fn config_root_prefers_xdg_and_ignores_empty_and_relative_values() {
         let root = Settings::config_root_from(
             Some(std::ffi::OsString::from("/xdg")),
             Some(std::ffi::OsString::from("/nonexistent/nam-tui-home")),
@@ -714,7 +714,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn r2_config_root_needs_an_absolute_home() {
+    fn config_root_needs_an_absolute_home() {
         assert_eq!(
             Settings::config_root_from(None, Some(std::ffi::OsString::new())),
             None
@@ -730,7 +730,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn r2_config_root_falls_back_to_home_dot_config() {
+    fn config_root_falls_back_to_home_dot_config() {
         assert_eq!(
             Settings::config_root_from(
                 None,
@@ -741,19 +741,19 @@ mod t3_tests {
     }
 
     #[test]
-    fn r3_config_root_is_none_without_xdg_or_home() {
+    fn config_root_is_none_without_xdg_or_home() {
         assert_eq!(Settings::config_root_from(None, None), None);
     }
 
     #[test]
-    fn l1_missing_settings_file_is_none() {
+    fn missing_settings_file_is_none() {
         let dir = TempDir::new("l1");
         let loaded = Settings::load_from(&dir.path().join("missing.json")).expect("load");
         assert!(loaded.is_none());
     }
 
     #[test]
-    fn l2_load_reads_from_the_given_root() {
+    fn load_reads_from_the_given_root() {
         let dir = TempDir::new("l2");
         let config_dir = dir.path().join("nam-tui");
         std::fs::create_dir_all(&config_dir).expect("config dir");
@@ -769,7 +769,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn l3_corrupt_settings_file_is_an_error() {
+    fn corrupt_settings_file_is_an_error() {
         let dir = TempDir::new("l3");
         let path = dir.file("bad.json", b"not json");
         let error = Settings::load_from(&path).expect_err("corrupt");
@@ -777,7 +777,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn l4_newer_settings_version_is_an_error() {
+    fn newer_settings_version_is_an_error() {
         let dir = TempDir::new("l4");
         let path = dir.file("newer.json", br#"{"version":2}"#);
         let error = Settings::load_from(&path).expect_err("version");
@@ -785,7 +785,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn l5_partial_settings_use_field_defaults() {
+    fn partial_settings_use_field_defaults() {
         let dir = TempDir::new("l5");
         let path = dir.file(
             "partial.json",
@@ -825,7 +825,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn l6_read_error_other_than_not_found_is_an_error() {
+    fn read_error_other_than_not_found_is_an_error() {
         let dir = TempDir::new("l6");
         let error =
             Settings::load_from(dir.path()).expect_err("a directory is not a settings file");
@@ -839,7 +839,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn s1_save_then_load_round_trips_every_field() {
+    fn save_then_load_round_trips_every_field() {
         let dir = TempDir::new("s1");
         let settings = sample_settings(dir.path());
         settings.save(Some(dir.path())).expect("save");
@@ -850,7 +850,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn s2_save_creates_parents_and_leaves_no_temp_file() {
+    fn save_creates_parents_and_leaves_no_temp_file() {
         let dir = TempDir::new("s2");
         let settings = sample_settings(dir.path());
         let path = dir.path().join("a/b/settings.json");
@@ -862,7 +862,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn s3_save_reports_a_parent_that_is_a_file() {
+    fn save_reports_a_parent_that_is_a_file() {
         let dir = TempDir::new("s3");
         let parent = dir.file("parent", b"x");
         let error = Settings::default()
@@ -872,13 +872,13 @@ mod t3_tests {
     }
 
     #[test]
-    fn s4_save_without_a_root_is_an_error() {
+    fn save_without_a_root_is_an_error() {
         let error = Settings::default().save(None).expect_err("no root");
         assert_eq!(error, "configuration directory not found");
     }
 
     #[test]
-    fn s3_save_leaves_only_the_target_file() {
+    fn save_leaves_only_the_target_file() {
         let dir = TempDir::new("s3-only");
         let path = dir.path().join("settings.json");
         Settings::default().save_to(&path).expect("save");
@@ -891,7 +891,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn s4_failed_rename_leaves_no_temporary_file() {
+    fn failed_rename_leaves_no_temporary_file() {
         let dir = TempDir::new("s4-rename");
         let target = dir.path().join("settings.json");
         std::fs::create_dir(&target).expect("target dir");
@@ -908,7 +908,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn s5_concurrent_saves_do_not_collide() {
+    fn concurrent_saves_do_not_collide() {
         let dir = TempDir::new("s5-concurrent");
         let target = dir.path().join("settings.json");
         let first_target = target.clone();
@@ -941,7 +941,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn p1_preset_round_trips_every_field() {
+    fn preset_round_trips_every_field() {
         let dir = TempDir::new("p1");
         let settings = sample_settings(dir.path());
         settings
@@ -955,7 +955,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn p2_preset_name_length_limit_is_sixty_four_characters() {
+    fn preset_name_length_limit_is_sixty_four_characters() {
         let dir = TempDir::new("p2");
         let settings = Settings::default();
         let name = "x".repeat(64);
@@ -970,7 +970,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn p3_preset_names_are_validated_and_trimmed() {
+    fn preset_names_are_validated_and_trimmed() {
         let dir = TempDir::new("p3");
         let settings = Settings::default();
         for name in ["", "bad/name", "bad\\name"] {
@@ -986,7 +986,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn p4_preset_names_lists_json_files_sorted() {
+    fn preset_names_lists_json_files_sorted() {
         let dir = TempDir::new("p4");
         dir.file("b.json", b"{}");
         dir.file("A.json", b"{}");
@@ -997,9 +997,9 @@ mod t3_tests {
         );
     }
 
-    // p8: the 64 limit counts characters, not bytes (settings.rs:167-170).
+    // The 64 limit counts characters, not bytes (`Settings::preset_path`).
     #[test]
-    fn p8_preset_name_limit_counts_characters() {
+    fn preset_name_limit_counts_characters() {
         let dir = TempDir::new("p8");
         let settings = Settings::default();
         let name = "é".repeat(64);
@@ -1013,10 +1013,10 @@ mod t3_tests {
         assert!(error.contains("64 characters max"), "{error}");
     }
 
-    // p9: one trailing ".json" is stripped before building the path
-    // (settings.rs:167-178), so "x.json" is neither doubled nor missing.
+    // One trailing ".json" is stripped before building the path
+    // (`Settings::preset_path`), so "x.json" is neither doubled nor missing.
     #[test]
-    fn p9_json_suffix_is_not_doubled() {
+    fn json_suffix_is_not_doubled() {
         let dir = TempDir::new("p9");
         let settings = Settings::default();
         settings.save_preset(Some(dir.path()), "x").expect("save x");
@@ -1031,10 +1031,10 @@ mod t3_tests {
         assert!(!dir.path().join("y.json.json").exists());
     }
 
-    // p10: preset_names keeps regular files only (settings.rs:140-153);
-    // the extension check stays case-sensitive, so "U.JSON" is not listed.
+    // `Settings::preset_names` keeps regular files only; the extension check
+    // stays case-sensitive, so "U.JSON" is not listed.
     #[test]
-    fn p10_preset_names_lists_regular_files_only() {
+    fn preset_names_lists_regular_files_only() {
         let dir = TempDir::new("p10");
         dir.file("a.json", b"{}");
         std::fs::create_dir(dir.path().join("d.json")).expect("directory");
@@ -1044,7 +1044,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn p5_presets_dir_is_root_slash_nam_tui_slash_presets() {
+    fn presets_dir_is_root_slash_nam_tui_slash_presets() {
         assert_eq!(
             Settings::presets_dir(Some(Path::new("/cfg"))),
             Some(PathBuf::from("/cfg/nam-tui/presets"))
@@ -1053,7 +1053,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn q1_existing_preset_round_trips_every_field() {
+    fn existing_preset_round_trips_every_field() {
         let dir = TempDir::new("q1");
         let settings = sample_settings(dir.path());
         settings
@@ -1066,14 +1066,14 @@ mod t3_tests {
     }
 
     #[test]
-    fn q2_missing_preset_is_none() {
+    fn missing_preset_is_none() {
         let dir = TempDir::new("q2");
         let loaded = Settings::load_preset(Some(dir.path()), "missing").expect("load");
         assert!(loaded.is_none());
     }
 
     #[test]
-    fn q3_corrupt_preset_is_an_error() {
+    fn corrupt_preset_is_an_error() {
         let dir = TempDir::new("q3");
         dir.file("bad.json", b"not json");
         let error = Settings::load_preset(Some(dir.path()), "bad").expect_err("corrupt");
@@ -1081,7 +1081,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn c1_apply_to_config_copies_every_config_field() {
+    fn apply_to_config_copies_every_config_field() {
         let dir = TempDir::new("c1");
         let model = dir.file("amp.nam", b"x");
         let ir = dir.file("cab.wav", b"x");
@@ -1117,7 +1117,28 @@ mod t3_tests {
     }
 
     #[test]
-    fn c2_apply_to_config_clamps_period_buffer_channel_and_priority() {
+    fn trace_options_stay_out_of_the_settings() {
+        // `CliOverrides` only names options that also have a saved
+        // setting.  `--trace` and `--trace-seconds` have none, so the settings
+        // never serialize them and `apply_to_config` never touches them.
+        let json = serde_json::to_value(Settings::default()).expect("settings json");
+        let object = json.as_object().expect("settings object");
+        assert!(!object.contains_key("trace"));
+        assert!(!object.contains_key("trace_seconds"));
+        let mut config = Config {
+            trace: Some(std::path::PathBuf::from("trace.tsv")),
+            trace_seconds: 42,
+            trace_seconds_given: true,
+            ..Config::default()
+        };
+        Settings::default().apply_to_config(&mut config);
+        assert_eq!(config.trace, Some(std::path::PathBuf::from("trace.tsv")));
+        assert_eq!(config.trace_seconds, 42);
+        assert!(config.trace_seconds_given);
+    }
+
+    #[test]
+    fn apply_to_config_clamps_period_buffer_channel_and_priority() {
         let dir = TempDir::new("c2");
         let mut config = Config {
             models_dirs: vec![dir.path().to_path_buf()],
@@ -1175,7 +1196,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn c3_apply_to_config_guards_the_device_string() {
+    fn apply_to_config_guards_the_device_string() {
         let dir = TempDir::new("c3");
         let base = Config {
             models_dirs: vec![dir.path().to_path_buf()],
@@ -1203,7 +1224,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn c3b_apply_to_config_canonicalizes_every_device_form() {
+    fn apply_to_config_canonicalizes_every_device_form() {
         for (device, expected) in [
             ("4", "hw:4,0"),
             ("4,1", "hw:4,1"),
@@ -1222,7 +1243,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn c4_apply_to_config_matches_the_hash_and_checks_candidate_order() {
+    fn apply_to_config_matches_the_hash_and_checks_candidate_order() {
         const HASH: &str = "66915c0872933db504e7578828dd85b7e74a4e0a061f9756793b89c4151bd4b5";
         let dir = TempDir::new("c4");
         let non_matching = dir.path().join("a/amp.nam");
@@ -1258,7 +1279,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn c5_apply_to_config_drops_ir_files_that_are_not_wav_or_missing() {
+    fn apply_to_config_drops_ir_files_that_are_not_wav_or_missing() {
         let dir = TempDir::new("c5");
         let existing_txt = dir.file("cab.txt", b"x");
         let existing_wav = dir.file("cab.wav", b"x");
@@ -1293,7 +1314,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn t1_apply_to_controls_copies_every_field_in_range() {
+    fn apply_to_controls_copies_every_field_in_range() {
         let settings = Settings {
             input_db: -3.5,
             output_db: 2.5,
@@ -1331,7 +1352,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn t2_apply_to_controls_clamps_and_keeps_non_finite_values() {
+    fn apply_to_controls_clamps_and_keeps_non_finite_values() {
         let settings = Settings {
             input_db: 25.0,
             output_db: -25.0,
@@ -1377,7 +1398,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn t3_apply_to_controls_maps_adaptive_mode() {
+    fn apply_to_controls_maps_adaptive_mode() {
         for (mode, adaptive, expected) in [
             (0u8, false, AdaptiveComputeMode::Off),
             (0, true, AdaptiveComputeMode::Conservative),
@@ -1401,7 +1422,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn t4_apply_to_controls_maps_slim_override() {
+    fn apply_to_controls_maps_slim_override() {
         for (value, expected) in [
             (0u8, SlimOverride::Auto),
             (1, SlimOverride::ForceFull),
@@ -1419,7 +1440,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn f1_fixture_loads_all_fields() {
+    fn fixture_loads_all_fields() {
         let loaded = Settings::load_from(&fixture_path())
             .expect("load fixture")
             .expect("present");
@@ -1427,7 +1448,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn f2_fixture_without_six_fields_uses_their_defaults() {
+    fn fixture_without_six_fields_uses_their_defaults() {
         let bytes = std::fs::read(fixture_path()).expect("fixture");
         let mut value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
         let object = value.as_object_mut().expect("object");
@@ -1455,7 +1476,7 @@ mod t3_tests {
     }
 
     #[test]
-    fn f3_fixture_applies_to_config_and_controls() {
+    fn fixture_applies_to_config_and_controls() {
         let loaded = Settings::load_from(&fixture_path())
             .expect("load")
             .expect("present");

@@ -1,6 +1,6 @@
 [package]
 name = "nam-tui"
-version = "0.3.0-dev.3"
+version = "0.3.0-dev.4"
 edition = "2021"
 rust-version = "1.99"
 description = "Minimal TUI for nam-rs, straight to ALSA. Chasing latency."
@@ -10,6 +10,7 @@ license = "BSD-3-Clause"
 readme = "README.md"
 keywords = ["audio", "alsa", "guitar", "nam", "terminal"]
 categories = ["multimedia::audio", "command-line-utilities"]
+# Distributed as source and release archives, not on crates.io.
 publish = false
 
 [features]

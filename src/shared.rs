@@ -6,9 +6,10 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::audio::cab::CabCommand;
+use crate::audio::trace::TraceStateCell;
 use crate::ipc::{AudioCommand, Consumer, Producer, SpscQueue};
 use crate::nam::{LoadOutcome, LoadRequest, LoadedNam};
 use crate::telemetry::Telemetry;
@@ -335,6 +336,8 @@ pub struct EngineShared {
     /// command producer is gone.
     pub shutdown: AtomicBool,
     pub logs: Mutex<LogRing>,
+    /// Trace state published by the `RingTrace` of a `--trace` session.
+    pub trace_state: Arc<TraceStateCell>,
     fatal: Mutex<Option<String>>,
 }
 
@@ -352,6 +355,7 @@ impl EngineShared {
             rollback: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             logs: Mutex::new(LogRing::new(64)),
+            trace_state: Arc::new(TraceStateCell::new()),
             fatal: Mutex::new(None),
         }
     }

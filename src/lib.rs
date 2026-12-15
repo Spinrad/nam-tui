@@ -19,6 +19,7 @@ mod irs;
 mod metrics;
 mod models;
 mod nam;
+mod panic_hook;
 mod rt;
 mod settings;
 mod shared;
@@ -33,11 +34,17 @@ pub use alsa::devices::{enumerate_cards, format_listing, CardInfo, DeviceInfo};
 pub use alsa::{install_error_handler, ErrorHandlerGuard};
 pub use audio::duplex::Duplex;
 pub use audio::run_engine;
+pub use audio::trace::{
+    parse_trace, perfetto_json, trace_capacity, trace_summary, trace_tsv, write_tsv, Clock,
+    Interval, MonotonicClock, NoTrace, RingTrace, Slot, Stage, StageStats, StopReason,
+    TraceCapacity, TraceHeader, TraceParseError, TraceParseErrorKind, TraceRow, TraceState,
+    TraceStateCell, Tracer, STAGE_STATS_CLOCK_READS, TRACE_LIMIT_BYTES,
+};
 pub use bench::run as run_bench;
-pub use check::run as run_check;
+pub use check::{run as run_check, CheckInputs};
 pub use cli::{
-    detect_help_or_version, help_text, parse_from_with_base, validate_rt_cpu_flags, Config, Mode,
-    ParseOutcome,
+    detect_help_or_version, detect_standalone, help_text, parse_from_with_base,
+    validate_rt_cpu_flags, CliOverrides, Config, Mode, ParseOutcome,
 };
 pub use error::{AppError, Result};
 pub use ipc::ModelPath;
@@ -46,6 +53,9 @@ pub use models::{absolute_model_path, first_available_model};
 pub use nam::model::FixedText;
 pub use nam::{
     spawn_loader, stop_loader, LoadKind, LoadOutcome, LoadRequest, LoadedNam, ModelFacts,
+};
+pub use panic_hook::{
+    captured_panic, install_panic_hook, panic_action, print_captured_panic, PanicAction,
 };
 pub use rt::{allowed_cpus, remember_original_affinity, validate_rt_cpu};
 pub use settings::Settings;

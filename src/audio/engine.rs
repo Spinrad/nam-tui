@@ -25,6 +25,7 @@ use crate::audio::convert;
 use crate::audio::dsp::{block_peak, db_to_linear, BypassCrossfade, SmoothedValue};
 use crate::audio::duplex::{handle_stream_error, Duplex};
 use crate::audio::gate::{Gate, GateSettings};
+use crate::audio::trace::{Stage, Tracer};
 use crate::audio::{LoopError, MAX_MODEL_BLOCK};
 use crate::error::AppError;
 use crate::ipc::{AudioCommand, Consumer};
@@ -72,12 +73,13 @@ fn publish_rt_text(engine: &EngineShared, report: &rt::RtReport) {
         .write(format_cpu_list(&report.housekeeping_cpus).as_bytes());
 }
 
-pub fn run_engine(
+pub fn run_engine<T: Tracer>(
     engine: Arc<EngineShared>,
     mut config: EngineConfig,
     mut queues: AudioQueues,
     loader_queues: LoaderQueues,
-) {
+    mut trace: T,
+) -> T {
     let loader = match spawn_loader(
         Arc::clone(&engine),
         config.rate,
@@ -88,7 +90,7 @@ pub fn run_engine(
         Err(error) => {
             engine.telemetry.set_engine_state(EngineState::Error);
             engine.set_fatal(format!("creating the loader thread: {error}"));
-            return;
+            return trace;
         }
     };
     engine.telemetry.loader_alive.store(true, Ordering::Release);
@@ -115,6 +117,7 @@ pub fn run_engine(
             &mut models,
             &mut cab,
             &rt_status,
+            &mut trace,
         ) {
             Ok(SessionEnd::Restart) => {
                 let next = lock(&engine.pending_config).take();
@@ -156,10 +159,18 @@ pub fn run_engine(
         .telemetry
         .notice
         .write("audio engine stopped".as_bytes());
+    trace
 }
 
-#[expect(clippy::too_many_lines, reason = "long function, split planned")]
-fn run_inner(
+#[expect(
+    clippy::too_many_lines,
+    reason = "one audio session in order, from opening the card to stopping it; splitting engine.rs is listed in docs/ROADMAP.md"
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the session borrows the engine, queues, models, cabinet and tracer separately; grouping them needs the engine.rs refactor tracked in the roadmap"
+)]
+fn run_inner<T: Tracer>(
     engine: Arc<EngineShared>,
     config: &EngineConfig,
     commands: &mut Consumer<AudioCommand, 32>,
@@ -167,6 +178,7 @@ fn run_inner(
     models: &mut ModelManager<'_>,
     cab: &mut CabSlot<'_>,
     rt_status: &RtStatusFlags,
+    trace: &mut T,
 ) -> std::result::Result<SessionEnd, SessionFailure> {
     // A reconfigure re-enters this function while the thread may still be in
     // SCHED_FIFO from the previous session.
@@ -185,6 +197,7 @@ fn run_inner(
     engine.telemetry.output_clips.store(0, Ordering::Relaxed);
     engine.telemetry.set_cab(false, 0);
     engine.telemetry.reset_session();
+    trace.reset();
 
     let mut duplex = Duplex::open(
         &config.device,
@@ -287,6 +300,9 @@ fn run_inner(
     if !duplex.is_linked() {
         engine.log("Capture/playback link unavailable: streams start separately.".to_string());
     }
+    // The Audio page and --metrics-json show this as the TID; read it on the
+    // thread it names, before the streams start.
+    rt::publish_kernel_thread_id(&engine.telemetry);
     duplex
         .start(buffers.silence.as_slice())
         .map_err(SessionFailure::setup)?;
@@ -311,10 +327,6 @@ fn run_inner(
         .telemetry
         .rt_cpu
         .store(rt_status.rt_cpu.load(Ordering::Relaxed), Ordering::Relaxed);
-    engine
-        .telemetry
-        .rt_tid
-        .store(rt_status.rt_tid.load(Ordering::Relaxed), Ordering::Relaxed);
     engine.telemetry.rt_sched_err.store(
         rt_status.rt_sched_err.load(Ordering::Relaxed),
         Ordering::Relaxed,
@@ -345,6 +357,7 @@ fn run_inner(
         commands,
         cab_requests,
         rt_status,
+        trace,
     );
     // Leave SCHED_FIFO before the error is converted, logged, or ALSA is closed.
     crate::rt::set_normal_scheduling();
@@ -380,13 +393,16 @@ fn should_rollback(setup: bool, has_fallback: bool, attempted: bool) -> bool {
     setup && has_fallback && !attempted
 }
 
-#[expect(clippy::too_many_lines, reason = "long function, split planned")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the per-block loop and its error handling in one place; splitting engine.rs is listed in docs/ROADMAP.md"
+)]
 #[expect(
     clippy::too_many_arguments,
     reason = "session loop borrows duplex, buffers, models and cab separately; grouping them needs the engine.rs refactor tracked in the roadmap"
 )]
 #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-fn run_loop(
+fn run_loop<T: Tracer>(
     engine: &Arc<EngineShared>,
     config: &EngineConfig,
     duplex: &mut Duplex,
@@ -397,6 +413,7 @@ fn run_loop(
     commands: &mut crate::ipc::Consumer<AudioCommand, 32>,
     cab_requests: &mut Consumer<CabCommand, 2>,
     rt_status: &RtStatusFlags,
+    trace: &mut T,
 ) -> std::result::Result<SessionEnd, LoopError> {
     // SAFETY: the audio thread owns its MXCSR; only DAZ/FTZ bits are changed.
     unsafe {
@@ -465,6 +482,7 @@ fn run_loop(
                 return Err(LoopError::Pcm(error));
             }
         };
+        trace.mark_wait(available);
         if available > block {
             let backlog = available - block;
             if backlog >= block / 2 {
@@ -513,13 +531,9 @@ fn run_loop(
             }
             return Err(LoopError::Pcm(error));
         }
+        trace.mark(Stage::Read);
 
         let process_start = Instant::now();
-        let input_start = engine
-            .telemetry
-            .metrics_enabled
-            .load(Ordering::Relaxed)
-            .then(Instant::now);
 
         let replaced = convert::capture_to_mono(
             &buffers.capture_raw[..capture_needed],
@@ -548,7 +562,7 @@ fn run_loop(
             cab,
             dry_delay,
             rt_status,
-            input_start,
+            trace,
         );
 
         let process_ns = process_start.elapsed().as_nanos() as u64;
@@ -588,6 +602,7 @@ fn run_loop(
                 return Err(LoopError::Pcm(error));
             }
         }
+        trace.mark(Stage::WaitOut);
 
         if let Err(error) = duplex.write_playback(
             &buffers.playback_raw[..playback_needed],
@@ -608,6 +623,7 @@ fn run_loop(
             }
             return Err(LoopError::Pcm(error));
         }
+        trace.mark(Stage::Write);
 
         engine.telemetry.record_cycle(process_ns);
         blocks += 1;
@@ -624,6 +640,7 @@ fn run_loop(
                 .audio_deallocations
                 .store(alloc_audit::deallocations(), Ordering::Relaxed);
         }
+        trace.mark(Stage::End);
     };
 
     engine
@@ -784,16 +801,18 @@ impl BlockProcessor {
     ///
     /// Applies the gate, input gain and model inference (including the
     /// crossfade), the oversampling switch envelope, the cabinet IR, bypass
-    /// mixing, metering and playback conversion.  `input_start` carries the
-    /// start of the input stage timer so the measured stage bounds are
-    /// unchanged by the extraction.
-    #[expect(clippy::too_many_lines, reason = "long function, split planned")]
+    /// mixing, metering and playback conversion.  The tracer marks the end of
+    /// each stage.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the processing stages in the order the signal goes through them; splitting engine.rs is listed in docs/ROADMAP.md"
+    )]
     #[expect(
         clippy::too_many_arguments,
         reason = "hot path: the buffers are borrowed separately; grouping them needs a refactor of engine.rs, tracked in the roadmap"
     )]
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    fn process(
+    fn process<T: Tracer>(
         &mut self,
         engine: &EngineShared,
         block: u32,
@@ -805,14 +824,13 @@ impl BlockProcessor {
         cab: &mut CabSlot<'_>,
         dry_delay: &mut DelayLine<f32>,
         rt_status: &RtStatusFlags,
-        input_start: Option<Instant>,
+        trace: &mut T,
     ) {
         ensure_ftz_daz(engine);
         engine.telemetry.retired_leaks.store(
             models.parking_leaks() + cab.parking_leaks(),
             Ordering::Relaxed,
         );
-        let stage_metrics = input_start.is_some();
         let playback_needed = block as usize
             * playback_config.channels as usize
             * playback_config.format.bytes_per_sample();
@@ -869,14 +887,7 @@ impl BlockProcessor {
             }
         }
 
-        if let Some(start) = input_start {
-            let ns = start.elapsed().as_nanos() as u64;
-            engine.telemetry.record_stage(
-                &engine.telemetry.stage_input_ns,
-                &engine.telemetry.stage_input_max_ns,
-                ns,
-            );
-        }
+        trace.mark(Stage::Input);
 
         let oversample_latency = models.oversample_latency(self.oversample_factor);
         let uses_resampler = models.uses_resampler();
@@ -885,21 +896,13 @@ impl BlockProcessor {
         engine
             .telemetry
             .set_oversample(published_factor, published_latency);
-        let resampler_latency = models.resampler_latency(self.rate);
+        let resampler_latency = models.resampler_latency();
         engine
             .telemetry
             .resampler_latency_frames
             .store(resampler_latency, Ordering::Relaxed);
-        let os_latency = if uses_resampler {
-            0
-        } else {
-            oversample_latency
-        };
-        let dry_delay_frames = (if has_model {
-            os_latency as usize + resampler_latency as usize
-        } else {
-            0
-        }) + cab_latency as usize;
+        let dry_delay_frames =
+            models.dry_delay_latency(self.oversample_factor) as usize + cab_latency as usize;
         // Retarget the dry delay only when the dry signal had no weight in the
         // previous mix: moving the read point in one sample would otherwise
         // skip or replay up to a cabinet partition of audio.  A new session
@@ -916,10 +919,11 @@ impl BlockProcessor {
         );
         let dry: &[f32] = &buffers.bypass_dry[..block as usize];
 
-        let inference_start = stage_metrics.then(Instant::now);
         let len = block as usize;
         let (current, fading) = models.current_and_fade_mut();
-        let processed: &mut [f32] = if current.is_some() || fading.is_some() {
+        let has_fading = fading.is_some();
+        let has_model_chain = current.is_some() || has_fading;
+        if has_model_chain {
             if let Some(model) = current {
                 render_model(
                     model,
@@ -964,6 +968,12 @@ impl BlockProcessor {
                 for sample in &mut buffers.fade_output[..len] {
                     *sample *= old.output_mult_adj;
                 }
+            }
+        }
+        trace.mark(Stage::Model);
+
+        let processed: &mut [f32] = if has_model_chain {
+            if has_fading {
                 if let Some((start, step, _)) = fade_state {
                     for (index, sample) in buffers.model_output[..len].iter_mut().enumerate() {
                         let mix = (start + step * index as f32).clamp(0.0, 1.0);
@@ -1000,31 +1010,16 @@ impl BlockProcessor {
             &mut buffers.output[..len]
         };
         models.advance_fade(len);
-        if let Some(start) = inference_start {
-            let ns = start.elapsed().as_nanos() as u64;
-            engine.telemetry.record_stage(
-                &engine.telemetry.stage_inference_ns,
-                &engine.telemetry.stage_inference_max_ns,
-                ns,
-            );
-        }
 
         // The envelope must reach the cabinet input: the new oversampling
         // filters start from silence, and the cabinet's impulse response would
         // otherwise carry that start-up past the end of the fade.  It applies
         // to the processed chain only, so a bypassed dry signal stays audible.
         self.apply_oversample_gain(processed);
+        trace.mark(Stage::Fade);
 
-        let cab_start = stage_metrics.then(Instant::now);
         cab.process(processed, cab_enabled, Some(rt_status));
-        if let Some(start) = cab_start {
-            let ns = start.elapsed().as_nanos() as u64;
-            engine.telemetry.record_stage(
-                &engine.telemetry.stage_cab_ns,
-                &engine.telemetry.stage_cab_max_ns,
-                ns,
-            );
-        }
+        trace.mark(Stage::Cab);
         check_rt_status(engine, rt_status);
         self.bypass
             .mix(engine.controls.bypass(), dry, processed, block);
@@ -1036,8 +1031,8 @@ impl BlockProcessor {
         engine
             .telemetry
             .set_levels(input_peak, input_clips, output_peak, output_clips);
+        trace.mark(Stage::Mix);
 
-        let output_start = stage_metrics.then(Instant::now);
         convert::mono_to_playback(
             processed,
             &mut buffers.playback_raw[..playback_needed],
@@ -1046,14 +1041,7 @@ impl BlockProcessor {
             playback_config.format,
         )
         .unwrap_or_else(|_| buffers.playback_raw[..playback_needed].fill(0));
-        if let Some(start) = output_start {
-            let ns = start.elapsed().as_nanos() as u64;
-            engine.telemetry.record_stage(
-                &engine.telemetry.stage_output_ns,
-                &engine.telemetry.stage_output_max_ns,
-                ns,
-            );
-        }
+        trace.mark(Stage::Out);
     }
 }
 
@@ -1337,8 +1325,7 @@ mod resampler_tests {
             .all(|sample| sample.is_finite()));
     }
 
-    #[test]
-    fn render_model_carries_output_resampler_leftovers() {
+    fn leftover_test_model() -> LoadedNam {
         let system = SystemSnapshot::capture();
         let json = br#"{"version":"0.7.0","architecture":"Linear",
             "config":{"receptive_field":1,"bias":false},"weights":[1.0],
@@ -1350,41 +1337,103 @@ mod resampler_tests {
         model.set_max_buffer_size(4096).expect("max block");
         model.reset(44_100, 4096).expect("reset");
         let resampler = NamResampler::new_simple(48_000, 44_100).expect("resampler");
-        let mut loaded =
-            LoadedNam::for_test(model, 44_100, Some(4096), Path::new("/tmp/resample.nam"))
-                .with_resampler(resampler)
-                .with_resample_carry(4096 + 512);
+        LoadedNam::for_test(model, 44_100, Some(4096), Path::new("/tmp/resample.nam"))
+            .with_resampler(resampler, 12)
+            .with_resample_carry(4096 + 512)
+    }
 
+    #[test]
+    fn render_model_carries_output_resampler_leftovers() {
         let input = vec![0.1f32; 1024];
-        let mut output = vec![0.0f32; 1024];
+        let mut output_a = vec![0.0f32; 1024];
+        let mut output_b = vec![0.0f32; 1024];
         let mut resample_l = vec![0.0f32; 4096];
         let mut resample_r = vec![0.0f32; 4096];
         let mut resample_stage = vec![0.0f32; 4608];
         let mut host_r = vec![0.0f32; 1024];
         let rt = RtStatusFlags::new();
+        let mut a = leftover_test_model();
+        let mut b = leftover_test_model();
+
         crate::alloc_audit::enter_audio();
         let allocs = crate::alloc_audit::allocations();
         let deallocs = crate::alloc_audit::deallocations();
-        for _ in 0..4 {
-            render_model(
-                &mut loaded,
-                &input,
-                &mut output,
-                0,
-                &mut [],
-                &mut [],
-                &mut resample_l,
-                &mut resample_r,
-                &mut resample_stage,
-                &mut host_r,
-                &rt,
-            );
-            assert!(output.iter().all(|sample| sample.is_finite()));
-        }
+
+        // First block: both models start from an empty carry, so they agree.
+        render_model(
+            &mut a,
+            &input,
+            &mut output_a,
+            0,
+            &mut [],
+            &mut [],
+            &mut resample_l,
+            &mut resample_r,
+            &mut resample_stage,
+            &mut host_r,
+            &rt,
+        );
+        render_model(
+            &mut b,
+            &input,
+            &mut output_b,
+            0,
+            &mut [],
+            &mut [],
+            &mut resample_l,
+            &mut resample_r,
+            &mut resample_stage,
+            &mut host_r,
+            &rt,
+        );
+        assert!(output_a.iter().all(|sample| sample.is_finite()));
+        assert!(output_a == output_b, "identical models disagree on block 1");
+
+        // The output resampler cannot consume the whole model-rate block: one
+        // sample must wait for the next call.
+        assert_eq!(a.resample_carry_len, 1);
+        assert_eq!(b.resample_carry_len, 1);
+        assert!((a.resample_carry[0] - 0.1).abs() < 1.0e-6);
+
+        // `b` loses the leftover: if the next block does not read the carry,
+        // both outputs stay identical even though `b` was starved of one
+        // sample.
+        b.resample_carry[0] = 0.0;
+        render_model(
+            &mut a,
+            &input,
+            &mut output_a,
+            0,
+            &mut [],
+            &mut [],
+            &mut resample_l,
+            &mut resample_r,
+            &mut resample_stage,
+            &mut host_r,
+            &rt,
+        );
+        render_model(
+            &mut b,
+            &input,
+            &mut output_b,
+            0,
+            &mut [],
+            &mut [],
+            &mut resample_l,
+            &mut resample_r,
+            &mut resample_stage,
+            &mut host_r,
+            &rt,
+        );
+        assert!(output_a.iter().all(|sample| sample.is_finite()));
+        assert!(
+            output_a != output_b,
+            "the second block did not use the leftover from the first"
+        );
+
         assert_eq!(crate::alloc_audit::allocations(), allocs);
         assert_eq!(crate::alloc_audit::deallocations(), deallocs);
         crate::alloc_audit::leave_audio();
-        assert!(loaded.resample_carry_len < loaded.resample_carry.len());
     }
 }
 
@@ -1595,7 +1644,7 @@ mod update_delays_tests {
     }
 
     #[test]
-    fn u2_reference_latency() {
+    fn reference_latency() {
         let engine = run(Some(200), Some(422), 128, 48_000, 0, 0, 0);
         assert_eq!(capture_delay(&engine), 200);
         assert_eq!(playback_delay(&engine), 422);
@@ -1603,7 +1652,7 @@ mod update_delays_tests {
     }
 
     #[test]
-    fn u3_negative_capture_is_published_raw_but_clamped_for_the_estimate() {
+    fn negative_capture_is_published_raw_but_clamped_for_the_estimate() {
         let engine = run(Some(-6), Some(622), 128, 48_000, 0, 0, 0);
         assert_eq!(capture_delay(&engine), -6);
         assert_eq!(playback_delay(&engine), 622);
@@ -1611,7 +1660,7 @@ mod update_delays_tests {
     }
 
     #[test]
-    fn u3_bis_negative_playback_is_published_raw_but_clamped_for_the_estimate() {
+    fn negative_playback_is_published_raw_but_clamped_for_the_estimate() {
         let engine = run(Some(622), Some(-6), 128, 48_000, 0, 0, 0);
         assert_eq!(capture_delay(&engine), 622);
         assert_eq!(playback_delay(&engine), -6);
@@ -1619,25 +1668,31 @@ mod update_delays_tests {
     }
 
     #[test]
-    fn u4_two_times_oversampling_latency() {
+    fn two_times_oversampling_latency() {
         let engine = run(Some(200), Some(410), 128, 48_000, 12, 0, 0);
         assert_eq!(estimate(&engine), 15_625);
     }
 
     #[test]
-    fn u5_four_times_oversampling_latency() {
+    fn four_times_oversampling_latency() {
         let engine = run(Some(200), Some(404), 128, 48_000, 18, 0, 0);
         assert_eq!(estimate(&engine), 15_625);
     }
 
     #[test]
-    fn u6_resampler_and_cab_latency() {
+    fn resampler_and_cab_latency() {
         let engine = run(Some(200), Some(338), 128, 48_000, 0, 20, 64);
         assert_eq!(estimate(&engine), 15_625);
     }
 
     #[test]
-    fn u7_missing_playback_delay_keeps_the_previous_estimate() {
+    fn measured_ir_and_resampler_latency_reach_the_estimate() {
+        let engine = run(Some(200), Some(410), 128, 48_000, 0, 7, 68);
+        assert_eq!(estimate(&engine), 16_937);
+    }
+
+    #[test]
+    fn missing_playback_delay_keeps_the_previous_estimate() {
         let engine = EngineShared::new();
         engine
             .telemetry

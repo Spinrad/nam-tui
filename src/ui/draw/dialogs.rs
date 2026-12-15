@@ -1,3 +1,5 @@
+//! The help, the log and the save-preset window.
+
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph, Wrap};
@@ -23,7 +25,7 @@ fn help_lines() -> Vec<Line<'static>> {
         Line::from("Audio/Cabinet: hw: PCM, RT priority, latency, buffer, .wav IR."),
         Line::from("a: apply audio settings (ALSA restarts; model and IR stay loaded)."),
         Line::from("Estimated latency excludes ADC/DAC converters."),
-        Line::from("Esc, ?, q or Enter: close this help"),
+        Line::from("Esc, ?, q or Enter: close  •  ↑↓ PageUp PageDown: scroll"),
         Line::from(""),
         Line::from("Xruns 0/0        capture / playback xruns"),
         Line::from("Clip 0/0         input / output clips"),
@@ -34,8 +36,7 @@ fn help_lines() -> Vec<Line<'static>> {
 
 impl App {
     pub(in crate::ui) fn draw_preset_name(&self, frame: &mut Frame<'_>, area: Rect) {
-        let popup = centered_rect(area, 60, 30);
-        frame.render_widget(Clear, popup);
+        let horizontal = centered_rect(area, 60, 30);
         let lines = vec![
             Line::from("Preset name:"),
             Line::from(format!("{}_", self.preset_input)),
@@ -43,6 +44,19 @@ impl App {
             Line::from("Enter: save  •  Esc: cancel"),
             Line::from("Letters, digits, space, '-', '_' and '.'"),
         ];
+        let content_width = horizontal.width.saturating_sub(4);
+        let content_height: u16 = lines
+            .iter()
+            .map(|line| wrapped_lines(&line_text(line), content_width) as u16)
+            .sum();
+        let height = content_height.saturating_add(2).min(area.height);
+        let popup = Rect {
+            x: horizontal.x,
+            y: area.y + area.height.saturating_sub(height) / 2,
+            width: horizontal.width,
+            height,
+        };
+        frame.render_widget(Clear, popup);
         frame.render_widget(
             Paragraph::new(Text::from(lines))
                 .wrap(Wrap { trim: true })
@@ -109,21 +123,46 @@ impl App {
         );
     }
 
-    pub(in crate::ui) fn draw_help(&self, frame: &mut Frame<'_>, area: Rect) {
+    pub(in crate::ui) fn draw_help(&mut self, frame: &mut Frame<'_>, area: Rect) {
         let width = if area.width < 100 { 90 } else { 70 };
         let height = if area.height < 28 { 92 } else { 80 };
         let popup = centered_rect(area, width, height);
         frame.render_widget(Clear, popup);
-        let paragraph = Paragraph::new(Text::from(help_lines()))
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(theme::LABEL)
-                    .title(" Help "),
-            )
-            .wrap(Wrap { trim: true });
-        frame.render_widget(paragraph, popup);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme::LABEL)
+            .title(" Help ");
+        let inner = block.inner(popup);
+        frame.render_widget(block, popup);
+        let lines = help_lines();
+        let total_lines: usize = lines
+            .iter()
+            .map(|line| wrapped_lines(&line_text(line), inner.width))
+            .sum();
+        let visible_lines = inner.height as usize;
+        self.help_page_height = visible_lines.max(1);
+        let max_scroll = total_lines.saturating_sub(visible_lines);
+        // `>` and `>=` do the same here: when both sides are equal, the
+        // assignment changes nothing.
+        if self.help_scroll > max_scroll {
+            self.help_scroll = max_scroll;
+        }
+        let scroll = u16::try_from(self.help_scroll).unwrap_or(u16::MAX);
+        frame.render_widget(
+            Paragraph::new(Text::from(lines))
+                .scroll((scroll, 0))
+                .wrap(Wrap { trim: true }),
+            inner,
+        );
     }
+}
+
+/// The visible text of a help line, used to count its wrapped rows.
+fn line_text(line: &Line<'_>) -> String {
+    line.spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect()
 }
 
 #[cfg(test)]
@@ -146,7 +185,9 @@ mod tests {
         assert!(lines.contains(
             &"r/F5: rescan models; on the System page, r refreshes the report".to_string()
         ));
-        assert!(lines.contains(&"Esc, ?, q or Enter: close this help".to_string()));
+        assert!(
+            lines.contains(&"Esc, ?, q or Enter: close  •  ↑↓ PageUp PageDown: scroll".to_string())
+        );
         assert!(lines.contains(&"q or Ctrl-C: quit; l: read the log".to_string()));
     }
 

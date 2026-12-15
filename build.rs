@@ -1,5 +1,6 @@
-// Compiles the tiny C shim that intercepts libasound diagnostics and injects
-// optional snapshot version metadata without changing Cargo.toml.
+//! Build script: compiles the small C shim that catches libasound's
+//! diagnostics, and sets the version nam-tui shows
+//! (`NAM_TUI_SNAPSHOT_VERSION` overrides it for snapshot builds).
 
 use std::env;
 
