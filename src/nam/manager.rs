@@ -23,6 +23,19 @@ const QUALITY_EPSILON: f32 = 0.005;
 /// block larger than this still fades smoothly.
 const MODEL_FADE_FRAMES: usize = 480;
 
+/// The quality ceiling a manual lock imposes on the user's quality.
+///
+/// `Auto` and `ForceFull` leave the user's ceiling: the controls and the
+/// loader clamp it to 0..=1, the same ceiling as `ForceFull`'s 1.0.
+/// `ForceLite` lowers it to 0.25, the engine's slimmable size for its reduced
+/// mode.  The render mode uses the same rule with adaptive compute off.
+pub(crate) fn quality_lock_ceiling(user: f32, slim: SlimOverride) -> f32 {
+    match slim {
+        SlimOverride::ForceLite => user.min(0.25),
+        _ => user,
+    }
+}
+
 #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 fn optional_bits(value: Option<f32>) -> u32 {
     value.map_or(f32::NAN.to_bits(), f32::to_bits)
@@ -83,6 +96,12 @@ pub(crate) fn publish_facts(
     telemetry
         .model_output_mult_adj
         .store(facts.output_mult_adj.to_bits(), Ordering::Relaxed);
+    telemetry
+        .model_calibrate_input
+        .store(facts.calibrate_input, Ordering::Relaxed);
+    telemetry
+        .model_normalise_output
+        .store(facts.normalise_output, Ordering::Relaxed);
 }
 
 const BACKOFF_INITIAL: Duration = Duration::from_secs(30);
@@ -291,10 +310,12 @@ impl QualityGovernor {
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    fn on_model_installed(&mut self, quality: f32, now: Instant) {
+    fn on_model_installed(&mut self, quality: f32, kind: Option<LoadKind>, now: Instant) {
         self.effective = quality;
         self.last_change = Some(now);
-        self.backoff.clear();
+        if kind != Some(LoadKind::Quality) {
+            self.backoff.clear();
+        }
         self.suppress_failure = false;
     }
 
@@ -399,6 +420,27 @@ impl<'a> ModelManager<'a> {
         self.slot.current.as_deref()
     }
 
+    /// Input calibration of the model that is fading out, if any.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn fading_input_mult_adj(&self) -> Option<f32> {
+        self.slot
+            .fading
+            .as_deref()
+            .map(|model| model.input_mult_adj)
+    }
+
+    /// True while a newly installed first model fades in from the dry signal.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn fades_from_dry(&self) -> bool {
+        self.slot.fade_from_dry
+    }
+
+    /// Records that a block was processed with no model playing.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn note_rendered_without_model(&mut self) {
+        self.slot.note_rendered_without_model();
+    }
+
     /// Current and outgoing models, borrowed disjointly for the crossfade.
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn current_and_fade_mut(&mut self) -> (Option<&mut LoadedNam>, Option<&mut LoadedNam>) {
@@ -476,6 +518,19 @@ impl<'a> ModelManager<'a> {
         }
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn reload_playing_model(&mut self, engine: &EngineShared) {
+        if self.load_in_progress {
+            return;
+        }
+        let Some(model) = self.slot.current.as_ref() else {
+            return;
+        };
+        let path = model.path;
+        let quality = model.quality;
+        let _ = self.request(engine, path, quality, LoadKind::GainSwitches);
+    }
+
     /// Processes loader outcomes, loader failures and the quality debounce.
     /// Called once per audio cycle before waiting for capture.
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -535,12 +590,15 @@ impl<'a> ModelManager<'a> {
                 self.slot.install(loaded);
                 self.load_in_progress = false;
                 self.quality_change_at = None;
-                self.quality_disabled = false;
-                self.quality_notice_shown = false;
-                if kind == Some(LoadKind::Quality) {
-                    self.adaptive.reset(self.rt_status);
+                if kind != Some(LoadKind::GainSwitches) {
+                    self.quality_disabled = false;
+                    self.quality_notice_shown = false;
+                    if kind == Some(LoadKind::Quality) {
+                        self.adaptive.reset(self.rt_status);
+                    }
+                    self.governor
+                        .on_model_installed(quality, kind, Instant::now());
                 }
-                self.governor.on_model_installed(quality, Instant::now());
                 self.publish(engine);
             }
             LoadOutcome::Failed { kind, message } => {
@@ -607,8 +665,17 @@ impl<'a> ModelManager<'a> {
         }
 
         let manual_override = slim != SlimOverride::Auto;
+        // The `supports ||` mutation is equivalent: with `supports` false,
+        // `select` ignores `fsm_quality`; with `supports` true, adaptive
+        // compute off and no lock, `select` returns the user quality at its
+        // `mode == Off && !manual_override` branch before reading `fsm_quality`,
+        // and `slimmable_size` is only an accessor.
         let fsm_quality = if supports && (mode != AdaptiveComputeMode::Off || manual_override) {
-            self.adaptive.slimmable_size()
+            if manual_override {
+                quality_lock_ceiling(user_quality, slim)
+            } else {
+                self.adaptive.slimmable_size()
+            }
         } else {
             user_quality
         };
@@ -727,10 +794,14 @@ impl<'a> ModelManager<'a> {
                 .write("a load is already in progress".as_bytes());
             return false;
         }
+        let calibrate_input = engine.controls.calibrate_input();
+        let normalise_output = engine.controls.normalise_output();
         let request = LoadRequest {
             path,
             quality,
             kind,
+            calibrate_input,
+            normalise_output,
         };
         if self.model_requests.push(request).is_err() {
             engine
@@ -754,7 +825,7 @@ impl<'a> ModelManager<'a> {
         engine.telemetry.model_path.write(path.as_bytes());
         engine.telemetry.set_model_state(ModelState::Loading);
         engine.telemetry.model_message.write(match kind {
-            LoadKind::User => "loading in progress…".as_bytes(),
+            LoadKind::User | LoadKind::GainSwitches => "loading in progress…".as_bytes(),
             LoadKind::Quality => "applying quality…".as_bytes(),
         });
         engine.telemetry.model_loads.fetch_add(1, Ordering::Relaxed);
@@ -805,6 +876,8 @@ struct ModelSlot<'a, const N: usize> {
     current: Option<Box<LoadedNam>>,
     fading: Option<Box<LoadedNam>>,
     fade_remaining: usize,
+    fade_from_dry: bool,
+    rendered_without_model: bool,
     parking: [Option<Box<LoadedNam>>; 2],
     leaks: u64,
     retired: &'a mut Producer<Box<LoadedNam>, N>,
@@ -816,6 +889,8 @@ impl<'a, const N: usize> ModelSlot<'a, N> {
             current: None,
             fading: None,
             fade_remaining: 0,
+            fade_from_dry: false,
+            rendered_without_model: false,
             parking: std::array::from_fn(|_| None),
             leaks: 0,
             retired,
@@ -829,14 +904,22 @@ impl<'a, const N: usize> ModelSlot<'a, N> {
             if let Some(previous_fade) = self.fading.replace(old) {
                 self.retire(previous_fade);
             }
+            self.fade_from_dry = false;
             self.fade_remaining = MODEL_FADE_FRAMES;
+        } else if self.rendered_without_model {
+            self.fade_from_dry = true;
+            self.fade_remaining = MODEL_FADE_FRAMES;
+        } else {
+            self.fade_from_dry = false;
+            self.fade_remaining = 0;
         }
+        self.rendered_without_model = false;
         self.current = Some(new);
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn fade_state(&self) -> Option<(f32, f32, usize)> {
-        if self.fading.is_none() || self.fade_remaining == 0 {
+        if self.fading.is_none() && !self.fade_from_dry {
             return None;
         }
         let total = MODEL_FADE_FRAMES as f32;
@@ -845,13 +928,21 @@ impl<'a, const N: usize> ModelSlot<'a, N> {
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    fn note_rendered_without_model(&mut self) {
+        if self.current.is_none() {
+            self.rendered_without_model = true;
+        }
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn advance_fade(&mut self, frames: usize) {
         self.drain_parking();
-        if self.fading.is_none() {
+        if self.fading.is_none() && !self.fade_from_dry {
             return;
         }
         if frames >= self.fade_remaining {
             self.fade_remaining = 0;
+            self.fade_from_dry = false;
             if let Some(old) = self.fading.take() {
                 self.retire(old);
             }
@@ -1292,6 +1383,63 @@ mod tests {
     }
 
     #[test]
+    fn request_reads_both_model_gain_switches_from_the_controls() {
+        for (calibrate_input, normalise_output) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let engine = EngineShared::new();
+            engine.loader_alive.store(true, Ordering::Release);
+            engine.controls.set_calibrate_input(calibrate_input);
+            engine.controls.set_normalise_output(normalise_output);
+            let (mut requests_tx, mut requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+            let (_outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+            let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+            let rt_status = RtStatusFlags::new();
+            let mut manager = ModelManager::new(
+                &engine,
+                &mut requests_tx,
+                &mut outcomes_rx,
+                &mut retired_tx,
+                None,
+                1.0,
+                &rt_status,
+            );
+            let path = ModelPath::from_path(Path::new("/tmp/switches.nam")).expect("path");
+            assert!(manager.request(&engine, path, 1.0, LoadKind::User));
+            let request = requests_rx.pop().expect("request queued");
+            assert_eq!(request.calibrate_input, calibrate_input);
+            assert_eq!(request.normalise_output, normalise_output);
+        }
+    }
+
+    #[test]
+    fn publish_facts_publishes_both_gain_switch_flags() {
+        let engine = EngineShared::new();
+        for (calibrate_input, normalise_output) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let mut facts = facts_named("Flags");
+            facts.calibrate_input = calibrate_input;
+            facts.normalise_output = normalise_output;
+            publish_facts(&engine.telemetry, &facts);
+            assert_eq!(
+                engine
+                    .telemetry
+                    .model_calibrate_input
+                    .load(Ordering::Relaxed),
+                calibrate_input
+            );
+            assert_eq!(
+                engine
+                    .telemetry
+                    .model_normalise_output
+                    .load(Ordering::Relaxed),
+                normalise_output
+            );
+        }
+    }
+
+    #[test]
     fn a_failed_load_puts_the_playing_model_back_in_the_header() {
         use crate::nam::model::FixedText;
 
@@ -1580,10 +1728,289 @@ mod tests {
             governor.backoff_remaining(start + Duration::from_secs(1)),
             0
         );
-        governor.on_model_installed(1.0, start + Duration::from_secs(3));
+        let mut governor = QualityGovernor::new(1.0);
+        governor.select(
+            1.0,
+            0.25,
+            AdaptiveComputeMode::Aggressive,
+            true,
+            false,
+            start,
+        );
+        assert!(governor.backoff_remaining(start) > 0);
+        governor.on_model_installed(1.0, Some(LoadKind::User), start + Duration::from_secs(3));
         assert_eq!(
             governor.backoff_remaining(start + Duration::from_secs(3)),
             0
+        );
+    }
+
+    #[test]
+    fn quality_reload_keeps_the_backoff_before_rising_again() {
+        let start = Instant::now();
+        let mode = AdaptiveComputeMode::Aggressive;
+        let mut governor = QualityGovernor::new(1.0);
+        assert_eq!(governor.select(1.0, 0.25, mode, true, false, start), 0.25);
+        assert!(governor.backoff_remaining(start) > 0);
+
+        // The quality reload that applies the lower level is not a user
+        // change: the history of the drop must survive it.
+        governor.on_model_installed(
+            0.25,
+            Some(LoadKind::Quality),
+            start + Duration::from_secs(1),
+        );
+
+        assert_eq!(
+            governor.select(1.0, 1.0, mode, true, false, start + Duration::from_secs(11)),
+            0.25
+        );
+        assert_eq!(
+            governor.select(1.0, 1.0, mode, true, false, start + Duration::from_secs(29)),
+            0.25
+        );
+        assert_eq!(
+            governor.select(1.0, 1.0, mode, true, false, start + Duration::from_secs(30)),
+            1.0
+        );
+
+        // A second drop from 1.0 doubles the delay to 60 s.
+        assert_eq!(
+            governor.select(
+                1.0,
+                0.25,
+                mode,
+                true,
+                false,
+                start + Duration::from_secs(31)
+            ),
+            0.25
+        );
+        assert_eq!(
+            governor.select(1.0, 1.0, mode, true, false, start + Duration::from_secs(90)),
+            0.25
+        );
+        assert_eq!(
+            governor.select(1.0, 1.0, mode, true, false, start + Duration::from_secs(91)),
+            1.0
+        );
+    }
+
+    #[test]
+    fn accept_loaded_keeps_the_backoff_only_for_a_quality_reload() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (mut outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+        assert!(outcomes_tx
+            .push(LoadOutcome::Loaded(synthetic_model("/tmp/initial.nam")))
+            .is_ok());
+        manager.poll(&engine, 128);
+
+        let start = Instant::now();
+        manager.governor.backoff.record_failure(1.0, start);
+        assert!(manager.governor.backoff_remaining(start) > 0);
+
+        manager.pending_load_kind = Some(LoadKind::Quality);
+        assert!(outcomes_tx
+            .push(LoadOutcome::Loaded(synthetic_model("/tmp/quality.nam")))
+            .is_ok());
+        manager.poll(&engine, 128);
+        assert!(
+            manager.governor.backoff_remaining(Instant::now()) > 0,
+            "a quality reload must keep the back-off history"
+        );
+
+        manager.pending_load_kind = Some(LoadKind::User);
+        assert!(outcomes_tx
+            .push(LoadOutcome::Loaded(synthetic_model("/tmp/user.nam")))
+            .is_ok());
+        manager.poll(&engine, 128);
+        assert_eq!(
+            manager.governor.backoff_remaining(Instant::now()),
+            0,
+            "a user model change must clear the back-off history"
+        );
+    }
+
+    #[test]
+    fn reload_playing_model_requests_the_applied_quality() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let (mut requests_tx, mut requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (mut outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+        let mut playing = synthetic_model("/tmp/playing.nam");
+        playing.quality = 0.25;
+        playing.supports_quality = true;
+        assert!(outcomes_tx.push(LoadOutcome::Loaded(playing)).is_ok());
+        manager.poll(&engine, 128);
+        assert!(requests_rx.is_empty());
+
+        engine.controls.set_quality(1.0);
+        manager.reload_playing_model(&engine);
+        let request = requests_rx.pop().expect("a reload request");
+        assert_eq!(request.path.display(), "/tmp/playing.nam");
+        assert_eq!(request.quality.to_bits(), 0.25f32.to_bits());
+        assert_eq!(request.kind, LoadKind::GainSwitches);
+    }
+
+    #[test]
+    fn reload_for_gain_switches_keeps_the_governor_state() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (mut outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+        assert!(outcomes_tx
+            .push(LoadOutcome::Loaded(synthetic_model("/tmp/initial.nam")))
+            .is_ok());
+        manager.poll(&engine, 128);
+
+        let start = Instant::now();
+        manager.governor.backoff.record_failure(1.0, start);
+        let backoff = manager.governor.backoff_remaining(start);
+        assert!(backoff > 0);
+        manager.quality_disabled = true;
+        manager.quality_notice_shown = true;
+
+        manager.pending_load_kind = Some(LoadKind::GainSwitches);
+        assert!(outcomes_tx
+            .push(LoadOutcome::Loaded(synthetic_model("/tmp/reloaded.nam")))
+            .is_ok());
+        manager.poll(&engine, 128);
+        assert_eq!(manager.governor.backoff_remaining(start), backoff);
+        assert!(manager.quality_disabled);
+        assert!(manager.quality_notice_shown);
+    }
+
+    #[test]
+    fn reload_playing_model_requests_nothing_without_a_model_or_during_a_load() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let (mut requests_tx, mut requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (mut outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+        manager.reload_playing_model(&engine);
+        assert!(requests_rx.pop().is_none(), "no model is playing");
+
+        assert!(outcomes_tx
+            .push(LoadOutcome::Loaded(synthetic_model("/tmp/playing.nam")))
+            .is_ok());
+        manager.poll(&engine, 128);
+        let path = ModelPath::from_path(Path::new("/tmp/other.nam")).expect("path");
+        assert!(manager.request(&engine, path, 1.0, LoadKind::User));
+        assert!(requests_rx.pop().is_some());
+        manager.reload_playing_model(&engine);
+        assert!(requests_rx.pop().is_none(), "a load is already in progress");
+    }
+
+    #[test]
+    fn poll_quality_applies_the_lock_when_adaptive_is_off() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (_outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+        let mut model = synthetic_model("/tmp/locked.nam");
+        model.supports_quality = true;
+        manager.slot.install(model);
+        engine.controls.set_slim_override(SlimOverride::ForceLite);
+        manager.poll_quality(&engine, 128);
+        assert_eq!(
+            f32::from_bits(engine.telemetry.effective_quality.load(Ordering::Relaxed)).to_bits(),
+            0.25f32.to_bits()
+        );
+    }
+
+    #[test]
+    fn poll_quality_uses_the_adaptive_state_when_adaptive_is_on() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (_outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+        let mut model = synthetic_model("/tmp/adaptive.nam");
+        model.supports_quality = true;
+        manager.slot.install(model);
+        manager
+            .adaptive
+            .set_mode(AdaptiveComputeMode::Aggressive, &rt_status);
+        for _ in 0..3 {
+            manager
+                .adaptive
+                .update(100_000, 100_000, 48_000, &rt_status);
+        }
+        assert_eq!(manager.adaptive.state(), AdaptiveState::Reduced);
+        engine
+            .controls
+            .set_adaptive_mode(AdaptiveComputeMode::Aggressive);
+        engine.telemetry.last_process_ns.store(0, Ordering::Relaxed);
+        manager.poll_quality(&engine, 128);
+        assert_eq!(
+            f32::from_bits(engine.telemetry.effective_quality.load(Ordering::Relaxed)).to_bits(),
+            0.25f32.to_bits()
         );
     }
 
@@ -1691,6 +2118,88 @@ mod tests {
         drop(retired_rx.pop().expect("old retired"));
     }
 
+    #[test]
+    fn first_model_fade_state_tracks_the_dry_source() {
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 4>::new().split();
+        let mut slot = ModelSlot::new(&mut retired_tx);
+        assert!(slot.fade_state().is_none());
+        slot.install(synthetic_model("/tmp/early.nam"));
+        assert!(
+            slot.fade_state().is_none(),
+            "a model installed before any block does not fade"
+        );
+        drop(slot);
+
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 4>::new().split();
+        let mut slot = ModelSlot::new(&mut retired_tx);
+        slot.note_rendered_without_model();
+        slot.install(synthetic_model("/tmp/late.nam"));
+        let (start, step, remaining) = slot.fade_state().expect("the first model fades from dry");
+        assert_eq!(remaining, MODEL_FADE_FRAMES);
+        assert_eq!(start, 0.0);
+        assert!((step - 1.0 / MODEL_FADE_FRAMES as f32).abs() < 1.0e-6);
+        slot.advance_fade(MODEL_FADE_FRAMES / 2);
+        let (middle, _, remaining) = slot.fade_state().expect("the dry fade is still running");
+        assert!((middle - 0.5).abs() < 0.01);
+        assert_eq!(remaining, MODEL_FADE_FRAMES / 2);
+        slot.advance_fade(MODEL_FADE_FRAMES / 2);
+        assert!(slot.fade_state().is_none(), "the dry fade has finished");
+
+        slot.install(synthetic_model("/tmp/next.nam"));
+        assert!(slot.fade_state().is_some(), "a model crossfade still fades");
+    }
+
+    #[test]
+    fn fades_from_dry_is_true_only_during_the_dry_fade() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let rt_status = RtStatusFlags::new();
+        {
+            let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+            let (_outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+            let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+            let mut manager = ModelManager::new(
+                &engine,
+                &mut requests_tx,
+                &mut outcomes_rx,
+                &mut retired_tx,
+                None,
+                1.0,
+                &rt_status,
+            );
+            assert!(!manager.fades_from_dry());
+            manager.slot.install(synthetic_model("/tmp/early.nam"));
+            assert!(!manager.fades_from_dry());
+            manager.advance_fade(MODEL_FADE_FRAMES);
+            manager.slot.install(synthetic_model("/tmp/next.nam"));
+            assert!(
+                !manager.fades_from_dry(),
+                "a model crossfade is not a dry fade"
+            );
+        }
+        {
+            let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+            let (_outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+            let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+            let mut manager = ModelManager::new(
+                &engine,
+                &mut requests_tx,
+                &mut outcomes_rx,
+                &mut retired_tx,
+                None,
+                1.0,
+                &rt_status,
+            );
+            manager.note_rendered_without_model();
+            manager.slot.install(synthetic_model("/tmp/late.nam"));
+            assert!(manager.fades_from_dry());
+            manager.advance_fade(MODEL_FADE_FRAMES / 2);
+            assert!(manager.fades_from_dry());
+            manager.advance_fade(MODEL_FADE_FRAMES / 2);
+            assert!(!manager.fades_from_dry());
+        }
+    }
+
     fn facts_named(name: &str) -> crate::nam::model::ModelFacts {
         use crate::nam::model::{FixedText, ModelFacts, TrainingDelay, TrainingDelayWarnings};
 
@@ -1716,6 +2225,8 @@ mod tests {
         facts.quality_count = 3;
         facts.input_mult_adj = 1.5;
         facts.output_mult_adj = 0.5;
+        facts.calibrate_input = true;
+        facts.normalise_output = true;
         facts
     }
 
@@ -1756,6 +2267,8 @@ mod tests {
             f32::from_bits(telemetry.model_output_mult_adj.load(Ordering::Relaxed)),
             1.0
         );
+        assert!(!telemetry.model_calibrate_input.load(Ordering::Relaxed));
+        assert!(!telemetry.model_normalise_output.load(Ordering::Relaxed));
     }
 
     #[test]

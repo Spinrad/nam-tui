@@ -36,6 +36,8 @@ pub struct Controls {
     output_db: AtomicU32,
     quality: AtomicU32,
     bypass: AtomicBool,
+    calibrate_input: AtomicBool,
+    normalise_output: AtomicBool,
     gate_enabled: AtomicBool,
     gate_threshold_db: AtomicU32,
     gate_hysteresis_db: AtomicU32,
@@ -55,6 +57,8 @@ impl Controls {
             output_db: AtomicU32::new(0.0f32.to_bits()),
             quality: AtomicU32::new(1.0f32.to_bits()),
             bypass: AtomicBool::new(false),
+            calibrate_input: AtomicBool::new(true),
+            normalise_output: AtomicBool::new(true),
             gate_enabled: AtomicBool::new(false),
             gate_threshold_db: AtomicU32::new((-60.0f32).to_bits()),
             gate_hysteresis_db: AtomicU32::new(10.0f32.to_bits()),
@@ -111,6 +115,24 @@ impl Controls {
 
     pub fn set_bypass(&self, value: bool) {
         self.bypass.store(value, Ordering::Relaxed);
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn calibrate_input(&self) -> bool {
+        self.calibrate_input.load(Ordering::Relaxed)
+    }
+
+    pub fn set_calibrate_input(&self, value: bool) {
+        self.calibrate_input.store(value, Ordering::Relaxed);
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn normalise_output(&self) -> bool {
+        self.normalise_output.load(Ordering::Relaxed)
+    }
+
+    pub fn set_normalise_output(&self, value: bool) {
+        self.normalise_output.store(value, Ordering::Relaxed);
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -430,6 +452,21 @@ mod tests {
         assert_eq!(controls.quality(), 0.0);
         controls.set_bypass(true);
         assert!(controls.bypass());
+    }
+
+    #[test]
+    fn model_gain_controls_default_on_and_toggle_independently() {
+        let controls = Controls::new();
+        assert!(controls.calibrate_input());
+        assert!(controls.normalise_output());
+        controls.set_calibrate_input(false);
+        assert!(!controls.calibrate_input());
+        assert!(controls.normalise_output());
+        controls.set_normalise_output(false);
+        assert!(!controls.normalise_output());
+        controls.set_calibrate_input(true);
+        assert!(controls.calibrate_input());
+        assert!(!controls.normalise_output());
     }
 
     #[test]

@@ -20,6 +20,8 @@ mod metrics;
 mod models;
 mod nam;
 mod panic_hook;
+pub mod render;
+mod render_cli;
 mod rt;
 mod settings;
 mod shared;
@@ -28,6 +30,7 @@ mod telemetry;
 mod text;
 mod ui;
 mod version;
+pub mod wav;
 
 pub use alloc_audit::{allocations, deallocations, enter_audio, leave_audio};
 pub use alsa::devices::{enumerate_cards, format_listing, CardInfo, DeviceInfo};
@@ -57,6 +60,7 @@ pub use nam::{
 pub use panic_hook::{
     captured_panic, install_panic_hook, panic_action, print_captured_panic, PanicAction,
 };
+pub use render_cli::{load_render_preset, run as run_render_wav};
 pub use rt::{allowed_cpus, remember_original_affinity, validate_rt_cpu};
 pub use settings::Settings;
 pub use shared::{

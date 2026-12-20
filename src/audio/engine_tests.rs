@@ -192,11 +192,35 @@ mod block_processor_tests {
         Box::new(CabSimAdapter::new(Box::new(conv)).expect("cab adapter"))
     }
 
+    fn linear_model(path: &str, input_mult_adj: f32, output_mult_adj: f32) -> Box<LoadedNam> {
+        let system = SystemSnapshot::capture();
+        let json = br#"{"version":"0.7.0","architecture":"Linear",
+            "config":{"receptive_field":1,"bias":false},"weights":[1.0],
+            "sample_rate":48000}"#;
+        let mut pair =
+            load_and_build_model_from_bytes(json, &system, false, LoadOptions::default())
+                .expect("synthetic linear model");
+        let mut model = pair.model_l.take().expect("mono model");
+        model
+            .set_max_buffer_size(MAX_MODEL_BLOCK as usize)
+            .expect("max buffer");
+        model.reset(RATE, MAX_MODEL_BLOCK as usize).expect("reset");
+        Box::new(
+            LoadedNam::for_test(
+                model,
+                RATE,
+                Some(MAX_MODEL_BLOCK as usize),
+                std::path::Path::new(path),
+            )
+            .with_calibration(input_mult_adj, output_mult_adj),
+        )
+    }
+
     /// Runs the extracted block path on a fresh chain and returns the
     /// interleaved stereo playback samples.
     fn run_chain<C, I>(
         initial_model: Box<LoadedNam>,
-        mut switch_to: Option<(Box<LoadedNam>, usize)>,
+        switch_to: Option<(Box<LoadedNam>, usize)>,
         blocks: usize,
         block: u32,
         cab_enabled: bool,
@@ -206,6 +230,99 @@ mod block_processor_tests {
     where
         C: Fn(usize, &EngineShared),
         I: Fn(usize, &mut [f32]),
+    {
+        run_chain_inner(
+            Some(initial_model),
+            switch_to,
+            blocks,
+            block,
+            cab_enabled,
+            controls,
+            input,
+            |_, _| {},
+        )
+    }
+
+    /// Same as [`run_chain`] with the cabinet installed already active, the
+    /// way the offline render installs it.
+    fn run_chain_with_active_cab<C, I>(
+        initial_model: Box<LoadedNam>,
+        switch_to: Option<(Box<LoadedNam>, usize)>,
+        blocks: usize,
+        block: u32,
+        controls: C,
+        input: I,
+    ) -> Vec<f32>
+    where
+        C: Fn(usize, &EngineShared),
+        I: Fn(usize, &mut [f32]),
+    {
+        run_chain_inner_mode(
+            Some(initial_model),
+            switch_to,
+            blocks,
+            block,
+            true,
+            true,
+            controls,
+            input,
+            |_, _| {},
+        )
+    }
+
+    /// Same as [`run_chain`], starting without a model when `initial_model` is
+    /// `None`, and passing every block's buffers to `observe` after it ran.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "test helper mirrors the session inputs; grouping them would hide which control each test sets"
+    )]
+    fn run_chain_inner<C, I, O>(
+        initial_model: Option<Box<LoadedNam>>,
+        switch_to: Option<(Box<LoadedNam>, usize)>,
+        blocks: usize,
+        block: u32,
+        cab_enabled: bool,
+        controls: C,
+        input: I,
+        observe: O,
+    ) -> Vec<f32>
+    where
+        C: Fn(usize, &EngineShared),
+        I: Fn(usize, &mut [f32]),
+        O: FnMut(usize, &Buffers),
+    {
+        run_chain_inner_mode(
+            initial_model,
+            switch_to,
+            blocks,
+            block,
+            cab_enabled,
+            false,
+            controls,
+            input,
+            observe,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "test helper mirrors the session inputs; grouping them would hide which control each test sets"
+    )]
+    fn run_chain_inner_mode<C, I, O>(
+        initial_model: Option<Box<LoadedNam>>,
+        mut switch_to: Option<(Box<LoadedNam>, usize)>,
+        blocks: usize,
+        block: u32,
+        cab_enabled: bool,
+        cab_active: bool,
+        controls: C,
+        input: I,
+        mut observe: O,
+    ) -> Vec<f32>
+    where
+        C: Fn(usize, &EngineShared),
+        I: Fn(usize, &mut [f32]),
+        O: FnMut(usize, &Buffers),
     {
         let engine = EngineShared::new();
         engine.loader_alive.store(true, Ordering::Release);
@@ -229,19 +346,30 @@ mod block_processor_tests {
         );
         let mut cab = CabSlot::new(&mut cab_retired_tx);
 
-        outcomes_tx
-            .push(LoadOutcome::Loaded(initial_model))
-            .unwrap_or_else(|_| panic!("initial outcome queue full"));
-        models.poll(&engine, block as usize);
-        assert!(models.current().is_some(), "fixture did not install");
+        if let Some(initial_model) = initial_model {
+            outcomes_tx
+                .push(LoadOutcome::Loaded(initial_model))
+                .unwrap_or_else(|_| panic!("initial outcome queue full"));
+            models.poll(&engine, block as usize);
+            assert!(models.current().is_some(), "fixture did not install");
+        } else {
+            assert!(
+                models.current().is_none(),
+                "fixture did not start without a model"
+            );
+        }
         if cab_enabled {
-            cab_requests_tx
-                .push(CabCommand::Set {
-                    ir_align_samples: 0,
-                    adapter: cabinet(),
-                    ir_len: 4,
-                })
-                .unwrap_or_else(|_| panic!("cab command queue full"));
+            if cab_active {
+                cab.install_active_for_render(cabinet(), 4, 0);
+            } else {
+                cab_requests_tx
+                    .push(CabCommand::Set {
+                        ir_align_samples: 0,
+                        adapter: cabinet(),
+                        ir_len: 4,
+                    })
+                    .unwrap_or_else(|_| panic!("cab command queue full"));
+            }
         }
         cab.poll(&mut cab_requests_rx);
         let cab_latency = cab.latency(cab_enabled);
@@ -313,6 +441,7 @@ mod block_processor_tests {
             for chunk in buffers.playback_raw[..playback_needed].as_chunks::<4>().0 {
                 output.push(f32::from_le_bytes(*chunk));
             }
+            observe(index, &buffers);
         }
         output
     }
@@ -770,6 +899,72 @@ mod block_processor_tests {
         }
     }
 
+    #[test]
+    fn settled_input_and_output_gains_scale_a_calibrated_linear_model_by_the_literal_product() {
+        let mut model = fixture_model("linear.nam");
+        model.input_mult_adj = 1.5;
+        let controls = |index: usize, engine: &EngineShared| {
+            engine
+                .controls
+                .set_input_db(if index == 0 { 0.0 } else { 6.0 });
+            engine
+                .controls
+                .set_output_db(if index == 0 { 0.0 } else { -6.0 });
+            engine.controls.set_gate_enabled(false);
+            engine.controls.set_oversample(0);
+        };
+        let output = run_chain(model, None, 64, 128, false, controls, |_, buffer| {
+            buffer.fill(0.5);
+        });
+        // Block 1 is still smoothing: the symmetric +6/-6 dB ramps cancel,
+        // and only the 1.5 input calibration remains in the product.
+        let first = 128 * 2;
+        assert!(
+            (output[first] - 0.75).abs() <= 1.0e-5,
+            "smoothing sample: {}",
+            output[first]
+        );
+        assert!(
+            (output[first + 1] - 0.75).abs() <= 1.0e-5,
+            "smoothing right sample: {}",
+            output[first + 1]
+        );
+        // The huge tail is settled at the gain targets.
+        for (index, sample) in output[output.len() - 256..].iter().enumerate() {
+            assert!(
+                (sample - 0.75).abs() <= 1.0e-5,
+                "settled sample {index}: {sample}"
+            );
+        }
+    }
+
+    #[test]
+    fn settled_input_and_output_gains_scale_the_dry_path_by_the_literal_product() {
+        let controls = |index: usize, engine: &EngineShared| {
+            engine
+                .controls
+                .set_input_db(if index == 0 { 0.0 } else { 6.0 });
+            engine
+                .controls
+                .set_output_db(if index == 0 { 0.0 } else { -6.0 });
+            engine.controls.set_gate_enabled(false);
+            engine.controls.set_oversample(0);
+        };
+        let output = run_dry(64, 128, controls, |_, buffer| buffer.fill(0.5));
+        let first = 128 * 2;
+        assert!(
+            (output[first] - 0.5).abs() <= 1.0e-5,
+            "smoothing sample: {}",
+            output[first]
+        );
+        for (index, sample) in output[output.len() - 256..].iter().enumerate() {
+            assert!(
+                (sample - 0.5).abs() <= 1.0e-5,
+                "settled sample {index}: {sample}"
+            );
+        }
+    }
+
     fn run_dry<C, I>(blocks: usize, block: u32, controls: C, input: I) -> Vec<f32>
     where
         C: Fn(usize, &EngineShared),
@@ -871,6 +1066,391 @@ mod block_processor_tests {
     }
 
     #[test]
+    fn outgoing_model_follows_the_same_smoothed_input_gain_during_a_crossfade() {
+        let old = linear_model("/tmp/old.nam", 1.5, 1.0);
+        let new = linear_model("/tmp/new.nam", 0.5, 1.0);
+        let controls = |index: usize, engine: &EngineShared| {
+            engine
+                .controls
+                .set_input_db(if index < 2 { 0.0 } else { 6.0 });
+            engine.controls.set_output_db(0.0);
+            engine.controls.set_gate_enabled(false);
+            engine.controls.set_oversample(0);
+        };
+        let mut new_inputs = Vec::new();
+        let mut old_inputs = Vec::new();
+        let _ = run_chain_inner(
+            Some(old),
+            Some((new, 2)),
+            3,
+            128,
+            false,
+            controls,
+            |_, buffer| buffer.fill(1.0),
+            |index, buffers| {
+                if index == 2 {
+                    new_inputs.extend_from_slice(&buffers.model_input[..128]);
+                    old_inputs.extend_from_slice(&buffers.fade_input[..128]);
+                }
+            },
+        );
+
+        // The gain starts moving to +6 dB during the fade.  The incoming
+        // model sees the smoothed gain times its input calibration of 0.5.
+        let new_expected = [
+            (0usize, 0.500_719_3f32),
+            (1, 0.501_438_1),
+            (63, 0.545_025_5),
+            (127, 0.587_745_7),
+        ];
+        for (index, expected) in new_expected {
+            let actual = new_inputs[index];
+            assert!(
+                (actual - expected).abs() <= 1.0e-5,
+                "incoming sample {index}: {actual} != {expected}"
+            );
+        }
+
+        // The outgoing model follows the same ramp times its calibration of
+        // 1.5, instead of jumping to the target gain.
+        let old_expected = [
+            (0usize, 1.502_157_9f32),
+            (1, 1.504_314_4),
+            (63, 1.635_076_4),
+            (127, 1.763_237),
+        ];
+        for (index, expected) in old_expected {
+            let actual = old_inputs[index];
+            assert!(
+                (actual - expected).abs() <= 1.0e-5,
+                "outgoing sample {index}: {actual} != {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_model_fade_continues_the_ramp_with_a_resampler() {
+        assert_first_model_fade_continues_the_ramp(resampled_fixture_model(), 0);
+    }
+
+    #[test]
+    fn first_model_fade_continues_the_ramp_with_oversampling() {
+        let model = linear_model("/tmp/first-fade-os.nam", 1.0, 2.0);
+        assert_first_model_fade_continues_the_ramp(model, 1);
+    }
+
+    #[test]
+    fn first_model_fade_continues_the_ramp_without_latency() {
+        let model = linear_model("/tmp/first-fade-zero.nam", 1.0, 2.0);
+        assert_first_model_fade_continues_the_ramp(model, 0);
+    }
+
+    fn assert_first_model_fade_continues_the_ramp(model: Box<LoadedNam>, oversample: u8) {
+        // The model doubles the ramp at unity gain, so its output advances by
+        // two source indices per frame.  A mix of the dry ramp and the model
+        // can only fall back by at most that slope; a latency jump is a
+        // multiple of the chain latency, far above it.
+        let model_slope = model.input_mult_adj * model.output_mult_adj;
+        let controls = move |_: usize, engine: &EngineShared| {
+            engine.controls.set_input_db(0.0);
+            engine.controls.set_output_db(0.0);
+            engine.controls.set_gate_enabled(false);
+            engine.controls.set_oversample(oversample);
+        };
+        let output = run_chain_inner(
+            None,
+            Some((model, 2)),
+            6,
+            128,
+            false,
+            controls,
+            |index, buffer| {
+                let start = index * buffer.len();
+                for (offset, sample) in buffer.iter_mut().enumerate() {
+                    *sample = (start + offset) as f32 * 1.0e-4;
+                }
+            },
+            |_, _| {},
+        );
+        let fade_start = 2 * 128;
+        let slope = 1.0e-4f32;
+        let expected = fade_start as f32 * slope;
+        let first = output[2 * fade_start];
+        assert_eq!(
+            first.to_bits(),
+            expected.to_bits(),
+            "the first fade sample is {first}, not the undelayed input {expected}"
+        );
+        let mut previous = output[2 * (fade_start - 1)] / slope;
+        for frame in fade_start..fade_start + 480 {
+            let current = output[2 * frame] / slope;
+            assert!(
+                current >= previous - model_slope,
+                "the fade rewinds at frame {frame}: {current} < {previous} - {model_slope}"
+            );
+            previous = current;
+        }
+    }
+
+    #[test]
+    fn first_model_fade_dry_lines_up_with_the_model_input_before_an_active_cabinet() {
+        let model = linear_model("/tmp/first-fade-cab.nam", 1.0, 1.0);
+        let controls = |_: usize, engine: &EngineShared| {
+            engine.controls.set_input_db(0.0);
+            engine.controls.set_output_db(0.0);
+            engine.controls.set_gate_enabled(false);
+            engine.controls.set_oversample(0);
+        };
+        let mut fade = Vec::new();
+        let mut model_input = Vec::new();
+        let _ = run_chain_inner(
+            None,
+            Some((model, 2)),
+            4,
+            128,
+            true,
+            controls,
+            |index, buffer| {
+                buffer.fill(0.0);
+                if index == 2 {
+                    buffer[10] = 1.0;
+                }
+            },
+            |index, buffers| {
+                if index == 2 {
+                    fade.extend_from_slice(&buffers.fade_output[..128]);
+                    model_input.extend_from_slice(&buffers.model_input[..128]);
+                }
+            },
+        );
+        let peak_index = |samples: &[f32]| -> usize {
+            samples
+                .iter()
+                .enumerate()
+                .max_by(|left, right| {
+                    left.1
+                        .abs()
+                        .partial_cmp(&right.1.abs())
+                        .expect("finite samples")
+                })
+                .map(|(index, _)| index)
+                .expect("non-empty samples")
+        };
+        assert_eq!(peak_index(&fade), 10, "fade dry peak");
+        assert_eq!(peak_index(&model_input), 10, "model input peak");
+        assert_eq!(fade[10], 1.0);
+        assert_eq!(model_input[10], 1.0);
+    }
+
+    #[test]
+    fn first_model_fade_without_latency_keeps_its_bits() {
+        let model = linear_model("/tmp/first-bits.nam", 1.0, 2.0);
+        let controls = |_: usize, engine: &EngineShared| {
+            engine.controls.set_input_db(0.0);
+            engine.controls.set_output_db(0.0);
+            engine.controls.set_gate_enabled(false);
+            engine.controls.set_oversample(0);
+        };
+        let output = run_chain_inner(
+            None,
+            Some((model, 2)),
+            8,
+            128,
+            false,
+            controls,
+            |_, buffer| buffer.fill(0.25),
+            |_, _| {},
+        );
+        let mut hash = 0xcbf29ce484222325u64;
+        for sample in &output {
+            hash ^= u64::from(sample.to_bits());
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        assert_eq!(
+            hash, 13_731_899_925_238_082_811,
+            "the zero-latency fade changed its bits"
+        );
+    }
+
+    fn resampled_fixture_model() -> Box<LoadedNam> {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/models/linear_delay_0_pos_44100.nam");
+        let system = SystemSnapshot::capture();
+        let mut pair = load_and_build_model(&path, &system, false, LoadOptions::default())
+            .unwrap_or_else(|error| panic!("44.1 kHz fixture: {error:#}"));
+        let max_block = crate::audio::MAX_MODEL_BLOCK as usize;
+        let mut model = pair.model_l.take().expect("mono model");
+        model.set_max_buffer_size(max_block).expect("max buffer");
+        model.reset(pair.sample_rate, max_block).expect("reset");
+        let dispatch_profile = crate::nam::model::dispatch_profile(&model);
+        let mut resampler = NamResampler::new_simple(RATE, pair.sample_rate).expect("resampler");
+        let latency = crate::audio::align::measure_resampler_delay(&mut resampler, RATE)
+            .unwrap_or_else(|_| resampler.latency_samples(RATE));
+        resampler.reset();
+        Box::new(
+            LoadedNam::for_test(model, pair.sample_rate, Some(max_block), &path)
+                .with_os_window(max_block)
+                .with_resampler(resampler, latency)
+                .with_resample_carry(max_block + 512)
+                .with_architecture(pair.architecture)
+                .with_topology(&pair.topology)
+                .with_dispatch_profile(dispatch_profile)
+                .with_calibration(1.0, 1.0),
+        )
+    }
+
+    #[test]
+    fn first_model_fades_in_from_the_dry_signal_when_the_sound_is_playing() {
+        let model = linear_model("/tmp/first.nam", 1.0, 2.0);
+        let controls = |_: usize, engine: &EngineShared| {
+            engine.controls.set_input_db(0.0);
+            engine.controls.set_output_db(0.0);
+            engine.controls.set_gate_enabled(false);
+            engine.controls.set_oversample(0);
+        };
+        let output = run_chain_inner(
+            None,
+            Some((model, 2)),
+            8,
+            128,
+            false,
+            controls,
+            |_, buffer| buffer.fill(0.25),
+            |_, _| {},
+        );
+        // Two dry blocks pass the input at unity gain before the model
+        // installs at block 2; the fade then runs over 480 samples.
+        assert_eq!(output[0], 0.25);
+        assert_eq!(output[2 * 255], 0.25);
+        let fade_start = 2 * 128;
+        let expected = [
+            (0usize, 0.25f32),
+            (1, 0.250_520_83),
+            (240, 0.375),
+            (479, 0.499_479_17),
+            (480, 0.5),
+        ];
+        for (sample, expected) in expected {
+            let actual = output[2 * (fade_start + sample)];
+            assert!(
+                (actual - expected).abs() <= 1.0e-5,
+                "fade sample {sample}: {actual} != {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_model_fade_follows_a_moving_input_gain() {
+        let model = linear_model("/tmp/first-gain.nam", 1.0, 2.0);
+        let controls = |index: usize, engine: &EngineShared| {
+            engine
+                .controls
+                .set_input_db(if index < 2 { 0.0 } else { 6.0 });
+            engine.controls.set_output_db(0.0);
+            engine.controls.set_gate_enabled(false);
+            engine.controls.set_oversample(0);
+        };
+        let output = run_chain_inner(
+            None,
+            Some((model, 2)),
+            8,
+            128,
+            false,
+            controls,
+            |_, buffer| buffer.fill(0.25),
+            |_, _| {},
+        );
+        let fade_start = 2 * 128;
+        // The input gain moves to +6 dB during the fade, so both the dry
+        // source and the model see the same per-sample smoothed gain.
+        let expected = [
+            (0usize, 0.250_359_65f32),
+            (1, 0.251_241_4),
+            (64, 0.309_236_6),
+            (240, 0.492_546_96),
+            (479, 0.772_947_25),
+            (480, 0.774_162_53),
+        ];
+        for (sample, expected) in expected {
+            let actual = output[2 * (fade_start + sample)];
+            assert!(
+                (actual - expected).abs() <= 1.0e-5,
+                "fade sample {sample}: {actual} != {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_model_fade_at_a_settled_non_unity_input_gain() {
+        let model = linear_model("/tmp/first-settled.nam", 1.0, 2.0);
+        let controls = |_: usize, engine: &EngineShared| {
+            engine.controls.set_input_db(6.0);
+            engine.controls.set_output_db(0.0);
+            engine.controls.set_gate_enabled(false);
+            engine.controls.set_oversample(0);
+        };
+        let output = run_chain_inner(
+            None,
+            Some((model, 2)),
+            8,
+            128,
+            false,
+            controls,
+            |_, buffer| buffer.fill(0.25),
+            |_, _| {},
+        );
+        let fade_start = 2 * 128;
+        assert!(
+            (output[0] - 0.498_815_6).abs() <= 1.0e-5,
+            "dry block: {}",
+            output[0]
+        );
+        let expected = [
+            (0usize, 0.498_815_6f32),
+            (1, 0.499_854_77),
+            (240, 0.748_223_4),
+            (479, 0.996_592_04),
+            (480, 0.997_631_2),
+        ];
+        for (sample, expected) in expected {
+            let actual = output[2 * (fade_start + sample)];
+            assert!(
+                (actual - expected).abs() <= 1.0e-5,
+                "fade sample {sample}: {actual} != {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_model_installed_before_the_first_block_starts_without_a_fade() {
+        let model = linear_model("/tmp/early.nam", 1.0, 2.0);
+        assert_eq!(model.output_mult_adj, 2.0);
+        let controls = |_: usize, engine: &EngineShared| {
+            engine.controls.set_input_db(0.0);
+            engine.controls.set_output_db(0.0);
+            engine.controls.set_gate_enabled(false);
+            engine.controls.set_oversample(0);
+        };
+        let output = run_chain_inner(
+            Some(model),
+            None,
+            2,
+            128,
+            false,
+            controls,
+            |_, buffer| buffer.fill(0.25),
+            |_, _| {},
+        );
+        for sample in 0..128 {
+            let actual = output[2 * sample];
+            assert!(
+                (actual - 0.5).abs() <= 1.0e-6,
+                "first block sample {sample}: {actual} != 0.5"
+            );
+        }
+    }
+
+    #[test]
     fn full_chain_does_not_allocate_on_the_audio_path() {
         // `run_chain` audits every block after the first warm-up block.
         let output = run_chain(
@@ -888,6 +1468,127 @@ mod block_processor_tests {
             fill_noise,
         );
         assert!(output.iter().all(|sample| sample.is_finite()));
+    }
+
+    /// The offline WAV path must produce exactly the same samples as
+    /// `run_chain` for the same input, model, cabinet and controls.
+    #[test]
+    fn offline_wav_path_matches_run_chain() {
+        use crate::render::{render_wav, RenderOptions};
+        use crate::wav::write_float32_mono;
+
+        let root = std::env::temp_dir().join(format!("nam-tui-ww1-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("temp dir");
+        let input_path = root.join("input.wav");
+        let ir_path = root.join("ir.wav");
+        let block = 128u32;
+        let blocks = 16usize;
+
+        let mut samples = Vec::with_capacity(blocks * block as usize);
+        let mut buffer = vec![0.0f32; block as usize];
+        for index in 0..blocks {
+            fill_noise(index, &mut buffer);
+            samples.extend_from_slice(&buffer);
+        }
+        write_float32_mono(&input_path, &samples, 48_000).expect("write input");
+        write_float32_mono(&ir_path, &[1.0, 0.5, 0.25, 0.125], 48_000).expect("write ir");
+
+        let cases = [
+            ("linear.nam", 0u8, false),
+            ("linear.nam", 0, true),
+            ("linear.nam", 1, false),
+            ("linear.nam", 1, true),
+            ("wavenet_small.nam", 0, false),
+            ("wavenet_small.nam", 0, true),
+            ("wavenet_small.nam", 1, false),
+            ("wavenet_small.nam", 1, true),
+            ("lstm_small.nam", 0, false),
+            ("lstm_small.nam", 0, true),
+            ("lstm_small.nam", 1, false),
+            ("lstm_small.nam", 1, true),
+        ];
+        for (model, oversample, cab) in cases {
+            let controls = move |_: usize, engine: &EngineShared| {
+                engine.controls.set_input_db(-6.0);
+                engine.controls.set_output_db(3.0);
+                engine.controls.set_gate_enabled(true);
+                engine.controls.set_gate_threshold_db(-45.0);
+                engine.controls.set_gate_hysteresis_db(10.0);
+                engine.controls.set_gate_hold_ms(5);
+                engine.controls.set_gate_release_ms(5);
+                engine.controls.set_oversample(oversample);
+                engine.controls.set_bypass(false);
+                engine.controls.set_activation_fast(false);
+            };
+            let expected = if cab {
+                run_chain_with_active_cab(
+                    fixture_model(model),
+                    None,
+                    blocks,
+                    block,
+                    controls,
+                    fill_noise,
+                )
+            } else {
+                run_chain(
+                    fixture_model(model),
+                    None,
+                    blocks,
+                    block,
+                    false,
+                    controls,
+                    fill_noise,
+                )
+            };
+            let expected_left: Vec<f32> = expected.iter().step_by(2).copied().collect();
+            let model_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/models")
+                .join(model);
+            let options = RenderOptions {
+                model: model_path,
+                input: input_path.clone(),
+                period: block,
+                input_channel: 0,
+                ir: cab.then(|| ir_path.clone()),
+                ir_normalize: false,
+                oversample,
+                input_db: -6.0,
+                output_db: 3.0,
+                quality: 1.0,
+                bypass: false,
+                gate_enabled: true,
+                gate_threshold_db: -45.0,
+                gate_hysteresis_db: 10.0,
+                gate_hold_ms: 5,
+                gate_release_ms: 5,
+                activation_fast: false,
+                calibrate_input: true,
+                normalise_output: true,
+                raw_model_gains: false,
+            };
+            let report = render_wav(&options).expect("offline render");
+            assert_eq!(report.frames, blocks * block as usize);
+            let actual = report.output;
+            assert_eq!(actual.len(), expected_left.len());
+            let mut differing = 0usize;
+            for (index, (left, right)) in actual.iter().zip(&expected_left).enumerate() {
+                if left.to_bits() != right.to_bits() {
+                    differing += 1;
+                    if differing <= 5 {
+                        eprintln!(
+                            "{model} os={oversample} cab={cab} diff at {index}: offline {left:?} ({:#010x}) run_chain {right:?} ({:#010x})",
+                            left.to_bits(),
+                            right.to_bits()
+                        );
+                    }
+                }
+            }
+            assert_eq!(
+                differing, 0,
+                "{model} os={oversample} cab={cab}: {differing} samples differ"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

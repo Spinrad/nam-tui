@@ -23,12 +23,13 @@ use ratatui::Terminal;
 use nam_tui::{
     absolute_model_path, allowed_cpus, detect_help_or_version, detect_standalone, display,
     enumerate_cards, first_available_model, format_listing, help_text, install_error_handler,
-    install_panic_hook, lock, parse_from_with_base, parse_trace, perfetto_json,
-    print_captured_panic, remember_original_affinity, run_bench, run_check, run_engine, run_ui,
-    split_queues, trace_capacity, trace_summary, validate_rt_cpu, validate_rt_cpu_flags,
-    write_snapshot, write_tsv, AppError, AudioQueues, CheckInputs, Config, EngineConfig,
-    EngineShared, EngineState, LoaderQueues, Mode, MonotonicClock, NoTrace, ParseOutcome, Result,
-    RingTrace, Settings, StageStats, StopReason, TraceHeader, TraceRow, TraceStateCell,
+    install_panic_hook, load_render_preset, lock, parse_from_with_base, parse_trace, perfetto_json,
+    print_captured_panic, remember_original_affinity, run_bench, run_check, run_engine,
+    run_render_wav, run_ui, split_queues, trace_capacity, trace_summary, validate_rt_cpu,
+    validate_rt_cpu_flags, write_snapshot, write_tsv, AppError, AudioQueues, CheckInputs, Config,
+    EngineConfig, EngineShared, EngineState, LoaderQueues, Mode, MonotonicClock, NoTrace,
+    ParseOutcome, Result, RingTrace, Settings, StageStats, StopReason, TraceHeader, TraceRow,
+    TraceStateCell,
 };
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -258,9 +259,23 @@ fn run() -> Result<RunFailures> {
     // for the session, but must not replace it in the saved settings unless a
     // session with that card really ran.
     let stored_device = base.device.clone();
-    let Some(config) = print_help_or_version(parse_from_with_base(args, base)?) else {
+    let Some(mut config) = print_help_or_version(parse_from_with_base(args.clone(), base)?) else {
         return Ok(RunFailures::default());
     };
+    let mut render_preset: Option<Settings> = None;
+    if config.render_wav.is_some() {
+        if let Some(name) = config.preset.clone() {
+            let preset = load_render_preset(&name)?;
+            let mut base = Config::default();
+            settings.apply_to_config(&mut base);
+            preset.apply_to_config(&mut base);
+            let Some(reparsed) = print_help_or_version(parse_from_with_base(args, base)?) else {
+                return Ok(RunFailures::default());
+            };
+            config = reparsed;
+            render_preset = Some(preset);
+        }
+    }
 
     validate_rt_cpu_flags(config.rt_cpu, config.rt_hardening, config.no_rt)
         .map_err(AppError::cli)?;
@@ -283,6 +298,10 @@ fn run() -> Result<RunFailures> {
         }
         Mode::Bench => {
             run_bench(&config)?;
+            return Ok(failures);
+        }
+        Mode::RenderWav => {
+            run_render_wav(&config, &settings, render_preset.as_ref())?;
             return Ok(failures);
         }
         Mode::TraceReport | Mode::TraceExport => {

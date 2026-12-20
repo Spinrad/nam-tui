@@ -136,9 +136,10 @@ which move to 0.4 (below):
   the settings file and the help, with a test that every engine option is in
   it or listed as not applicable, with the reason.
 - Input calibration and output normalisation as two switches, both on by
-  default, as today. The rest of the gain chain stays in 0.4.
+  default: done, on the Amp page. The rest of the gain chain stays in 0.4.
 - A warning when a model does not declare its sample rate (48 kHz is assumed
-  today).
+  today). NeuralAmpModeler-rs does not say yet whether the rate was declared
+  or assumed; we will ask for it.
 
 ### Harden
 
@@ -146,8 +147,9 @@ A guitar processor should survive a yanked cable and an xrun in the middle of a
 song.
 
 - USB hot reconnect after `ENODEV` ([proposal](proposals/enodev-reconnect.md)).
-- A WAV-to-WAV mode, so the whole chain can be tested, and reamped, with a
-  real guitar signal.
+- A WAV-to-WAV mode: done, `--render-wav` runs a WAV file through the whole
+  chain, for tests and reamping. Still to come: a short DI recording of a real
+  guitar in the repository, so that the tests run on one.
 - Loopback (`snd-aloop`) tests that carry a signal through the whole chain,
   with forced xruns and session restarts, in CI if the runners allow it. The
   loopback test that exists today only opens the streams, recovers them and
@@ -184,8 +186,9 @@ together with the gain chain, which touches the same code.
 - **Impulse responses, redone**: a zero-latency cabinet as an option (the
   engine already has the convolver), a level that does not depend on the IR's
   original sample rate, the normalisation methods as options, cabinets in
-  `.nam` format, previous and next IR in the folder, `--ir` on the command
-  line. An active IR never lets the bare amp through when it changes or fails
+  `.nam` format, previous and next IR in the folder, `--ir` for a session
+  (it exists for `--render-wav`). An active IR never lets the bare amp
+  through when it changes or fails
   to load.
 - **Stereo output**: one guitar in, two outputs or more, for impulse responses
   recorded with two microphones, models with several output channels and

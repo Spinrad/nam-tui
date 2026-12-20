@@ -1,13 +1,21 @@
 //! Cabinet IR slot owned by the audio thread.
 
+use std::path::Path;
+
 use neural_amp_modeler_rs::common::spsc::RtStatusFlags;
 use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
+use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
+use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
 
+use crate::audio::align::{ir_align_or_log, measure_ir_delay};
 use crate::audio::MAX_BLOCK;
 use crate::ipc::{Consumer, Producer};
+use crate::shared::EngineShared;
 
 /// 10 ms at 48 kHz, applied per sample.
 const CAB_FADE_FRAMES: usize = 480;
+/// Convolution partition used for every cabinet IR.
+const CAB_PARTITION: usize = 64;
 
 /// Longest zero-weight warm-up, in samples: about 170 ms at 48 kHz.
 ///
@@ -17,6 +25,26 @@ const CAB_FADE_FRAMES: usize = 480;
 /// about 170 ms; past it the fade starts with only part of the tail fed in,
 /// which is the smallest error this latency bound allows.
 const CAB_WARMUP_MAX: usize = 8192;
+
+/// Loads, aligns and builds one IR adapter off the real-time thread.  The
+/// interface and the offline renderer share this exact path; the messages are
+/// the ones the interface reports in its status line.
+pub(crate) fn build_cab_adapter(
+    path: &Path,
+    normalize: bool,
+    rate: u32,
+    engine: &EngineShared,
+) -> Result<(Box<CabSimAdapter>, usize, u32), String> {
+    let ir =
+        CabSimIr::load(path, rate, normalize).map_err(|error| format!("IR loading: {error}"))?;
+    let ir_len = ir.samples.len();
+    let ir_align_samples = ir_align_or_log(engine, measure_ir_delay(&ir.samples, rate));
+    let conv =
+        ConvEngine::new(&ir.samples, CAB_PARTITION).map_err(|error| format!("IR: {error}"))?;
+    CabSimAdapter::new(Box::new(conv))
+        .map(|adapter| (Box::new(adapter), ir_len, ir_align_samples))
+        .map_err(|error| format!("IR adapter: {error}"))
+}
 
 /// Samples a new IR runs at zero weight before its fade-in.
 ///
@@ -81,6 +109,33 @@ impl<'a> CabSlot<'a> {
             leaks: 0,
             retired,
         }
+    }
+
+    /// Installs an IR already at full weight for the offline render.
+    ///
+    /// A render starts with zero input history, so the convolution is exact
+    /// from the first sample: it needs neither the session warm-up nor a fade.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn install_active_for_render(
+        &mut self,
+        adapter: Box<CabSimAdapter>,
+        ir_len: usize,
+        ir_align_samples: u32,
+    ) {
+        if let Some(old) = self.current.take() {
+            self.retire(old);
+        }
+        if let Some(old) = self.fading.take() {
+            self.retire(old);
+        }
+        self.current = Some(adapter);
+        self.current_ir_len = ir_len;
+        self.current_ir_align = ir_align_samples;
+        self.fading_ir_align = 0;
+        self.fade_remaining = 0;
+        self.warmup_remaining = 0;
+        self.level = 1.0;
+        self.warmed = true;
     }
 
     /// Applies pending UI commands without allocating in the audio path.
@@ -229,8 +284,9 @@ impl<'a> CabSlot<'a> {
                 cab.process_block(&mut self.scratch[..len], rt_status);
             }
             let step = 1.0 / CAB_FADE_FRAMES as f32;
-            // Reached only when |level - target| > f32::EPSILON (early return
-            // above), so target != level and `>` is equivalent to `>=` here.
+            // A disabled cabinet can still be in its initial warm-up with
+            // target == level == 0; `>` and `>=` then pick opposite ramps,
+            // covered by `disabling_during_the_initial_warmup_stays_dry`.
             let direction = if target > self.level { 1.0 } else { -1.0 };
             let start_level = self.level;
             let mut warmup_here = 0usize;
@@ -488,6 +544,40 @@ mod tests {
             block.iter().all(|sample| (sample - 1.0).abs() < 1.0e-6),
             "disabled cabinet did not return to the dry signal: {block:?}"
         );
+    }
+
+    #[test]
+    fn active_render_install_plays_without_warmup_or_fade() {
+        let (mut retired_tx, mut retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
+        let mut slot = CabSlot::new(&mut retired_tx);
+        slot.install_active_for_render(adapter(0.5), 128, 7);
+        assert_eq!(slot.level, 1.0);
+        assert!(slot.warmed);
+        assert_eq!(slot.warmup_remaining, 0);
+        assert_eq!(slot.fade_remaining, 0);
+        assert_eq!(slot.current_ir_len, 128);
+        assert_eq!(slot.latency(true), 71);
+        assert_eq!(slot.latency(false), 0);
+
+        let mut block = vec![1.0f32; 128];
+        slot.process(&mut block, true, None);
+        assert!(
+            block[..64].iter().all(|sample| sample.abs() < 1.0e-6),
+            "the cabinet must start at its partition latency: {block:?}"
+        );
+        assert!(
+            block[64..]
+                .iter()
+                .all(|sample| (sample - 0.5).abs() < 1.0e-6),
+            "the cabinet must play at full weight from its first output: {block:?}"
+        );
+
+        slot.install_active_for_render(adapter(0.25), 64, 3);
+        assert!(retired_rx.pop().is_some(), "the old adapter is retired");
+        assert_eq!(slot.level, 1.0);
+        assert!(slot.fading.is_none());
+        assert_eq!(slot.current_ir_len, 64);
+        assert_eq!(slot.latency(true), 67);
     }
 
     #[test]
@@ -925,6 +1015,36 @@ mod transitions_tests {
         assert!(close(slot.level, 1.0 / 480.0), "level={}", slot.level);
         slot.process(&mut one, true, None);
         assert!(close(slot.level, 2.0 / 480.0), "level={}", slot.level);
+    }
+
+    #[test]
+    fn disabling_during_the_initial_warmup_stays_dry() {
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
+        let (mut tx, mut rx) = SpscQueue::<CabCommand, 2>::new().split();
+        let mut slot = CabSlot::new(&mut retired_tx);
+        let mut ir = vec![0.0f32; 128];
+        ir[0] = 0.5;
+        assert!(tx
+            .push(CabCommand::Set {
+                ir_align_samples: 0,
+                adapter: ir_adapter(&ir),
+                ir_len: 128,
+            })
+            .is_ok());
+        slot.poll(&mut rx);
+
+        let mut block = vec![1.0f32; 100];
+        slot.process(&mut block, true, None);
+        assert_eq!(slot.level, 0.0);
+        assert_eq!(slot.warmup_remaining, 28);
+
+        block.fill(1.0);
+        slot.process(&mut block, false, None);
+        assert!(
+            block.iter().all(|sample| (sample - 1.0).abs() < 1.0e-6),
+            "disabled warm-up leaked the cabinet: {block:?}"
+        );
+        assert_eq!(slot.level, 0.0);
     }
 
     /// The end of a deactivation snaps the residual level to zero.

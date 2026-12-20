@@ -99,6 +99,9 @@ impl App {
                     };
                     let preview_area = Rect {
                         y: table_area.bottom().saturating_add(1),
+                        // The paragraph has exactly `preview_height` lines and
+                        // no area style, so keeping the taller `chunks[1]`
+                        // height draws the same cells for every terminal size.
                         height: preview_height,
                         ..chunks[1]
                     };

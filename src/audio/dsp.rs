@@ -116,6 +116,9 @@ impl BypassCrossfade {
         let target = if bypassed { 0.0 } else { 1.0 };
         let count = (frames as usize).min(dry.len()).min(processed.len());
         for frame in 0..count {
+            // When `wet == target`, both clamps return `target` unchanged
+            // (`(target + step).min(target)` and `(target - step).max(target)`),
+            // so `<`/`<=` and `>`/`>=` are equivalent here.
             if self.wet < target {
                 self.wet = (self.wet + self.step).min(target);
             } else if self.wet > target {
@@ -138,6 +141,13 @@ mod tests {
         assert_eq!(clipped, 1);
         let (silent, clipped) = block_peak(&[0.0, 0.0]);
         assert_eq!(silent, 0.0);
+        assert_eq!(clipped, 0);
+    }
+
+    #[test]
+    fn block_peak_does_not_count_full_scale_as_clipped() {
+        let (peak, clipped) = block_peak(&[1.0, -1.0]);
+        assert_eq!(peak, 1.0);
         assert_eq!(clipped, 0);
     }
 
@@ -198,6 +208,14 @@ mod tests {
         assert!(smoother.is_settled(-6.0));
         assert_eq!(smoother.next(-6.0), -6.0);
         assert_eq!(smoother.process_block(-6.0, 1024), -6.0);
+    }
+
+    #[test]
+    fn smoothed_value_is_not_settled_at_exactly_one_thousandth() {
+        let mut smoother = SmoothedValue::new(0.0, 0.010, 48_000);
+        assert!(!smoother.is_settled(0.001));
+        assert!(!smoother.is_settled(-0.001));
+        assert!(smoother.is_settled(0.000_9));
     }
 
     #[test]

@@ -6,16 +6,10 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use crossterm::event::{KeyCode, KeyEvent};
-use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
-use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
-use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
 
-use crate::audio::align::{ir_align_or_log, measure_ir_delay};
-use crate::audio::cab::CabCommand;
+use crate::audio::cab::{build_cab_adapter, CabCommand};
 use crate::irs;
 use crate::ui::App;
-
-const CAB_PARTITION: usize = 64;
 
 impl App {
     pub(super) fn open_ir_selector(&mut self) {
@@ -117,23 +111,4 @@ impl App {
             self.cab_clearing = false;
         }
     }
-}
-
-fn build_cab_adapter(
-    path: &std::path::Path,
-    normalize: bool,
-    rate: u32,
-    engine: &crate::shared::EngineShared,
-) -> Result<(Box<CabSimAdapter>, usize, u32), String> {
-    // The IR is loaded and measured on the UI thread, before the adapter is
-    // queued to the audio thread.
-    let ir =
-        CabSimIr::load(path, rate, normalize).map_err(|error| format!("IR loading: {error}"))?;
-    let ir_len = ir.samples.len();
-    let ir_align_samples = ir_align_or_log(engine, measure_ir_delay(&ir.samples, rate));
-    let conv =
-        ConvEngine::new(&ir.samples, CAB_PARTITION).map_err(|error| format!("IR: {error}"))?;
-    CabSimAdapter::new(Box::new(conv))
-        .map(|adapter| (Box::new(adapter), ir_len, ir_align_samples))
-        .map_err(|error| format!("IR adapter: {error}"))
 }

@@ -396,6 +396,8 @@ fn loader_thread_delivers_a_model_and_failure_is_reported() {
             path: model_path,
             quality: 1.0,
             kind: LoadKind::User,
+            calibrate_input: true,
+            normalise_output: true,
         })
         .is_ok());
 
@@ -424,6 +426,8 @@ fn loader_thread_delivers_a_model_and_failure_is_reported() {
             path: ModelPath::from_path(missing).expect("path fits"),
             quality: 1.0,
             kind: LoadKind::User,
+            calibrate_input: true,
+            normalise_output: true,
         })
         .is_ok());
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -459,6 +463,8 @@ fn loader_clears_its_message_after_delivering() {
             path: ModelPath::from_path(&path).expect("path fits"),
             quality: 1.0,
             kind: LoadKind::User,
+            calibrate_input: true,
+            normalise_output: true,
         })
         .is_ok());
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -534,6 +540,8 @@ fn slimmable_quality_is_applied_off_rt() {
             path: ModelPath::from_path(&path).expect("path fits"),
             quality: 0.25,
             kind: LoadKind::User,
+            calibrate_input: true,
+            normalise_output: true,
         })
         .is_ok());
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -591,6 +599,8 @@ fn slimmable_wavenet_plays_the_widths_of_the_requested_quality() {
                 path: ModelPath::from_path(&path).expect("path fits"),
                 quality,
                 kind: LoadKind::User,
+                calibrate_input: true,
+                normalise_output: true,
             })
             .is_ok());
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -637,6 +647,8 @@ fn loads_a_44100_model_through_the_resampler() {
             path: model_path,
             quality: 1.0,
             kind: LoadKind::User,
+            calibrate_input: true,
+            normalise_output: true,
         })
         .is_ok());
 
@@ -704,6 +716,8 @@ fn loads_a_96000_model_and_resamples_a_full_block() {
             path: ModelPath::from_path(&path).expect("path"),
             quality: 1.0,
             kind: LoadKind::User,
+            calibrate_input: true,
+            normalise_output: true,
         })
         .is_ok());
     let deadline = Instant::now() + Duration::from_secs(30);

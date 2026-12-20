@@ -11,6 +11,7 @@ repository that has no line here is a description, not a guarantee.
 | Inside its processing loop, the audio thread does not allocate, lock, sleep or do file I/O. | At build time, every nam-tui function the loop calls carries `#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]`, and `clippy.toml` lists the calls they may not make. At run time, a counting allocator (`src/alloc_audit.rs`) counts every Rust allocation the loop makes, NeuralAmpModeler-rs included; the engine tests require zero, and the header shows the live count. | `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` |
 | Changes to the sound do not go unnoticed. | Frozen audio references, compared sample by sample at 1e-6. | `cargo test --locked` |
 | The processed and the dry signal line up. | Models with a known delay (`Linear` fixtures) and Dirac impulse responses at 48 and 44.1 kHz: the announced latency equals the measured delay, for every oversampling mode and through the resampler. | `cargo test --locked` |
+| `--render-wav` runs the chain of a session. | It drives the same block processing as the audio thread. A test compares its output, bit for bit, with the chain the engine tests drive, for three models, with and without an IR and 2× oversampling; another renders the same file twice and compares the two. | `cargo test --locked` |
 | The lock-free queues, the telemetry seqlock and the trace buffer have no data race that Miri can find. | Miri, 8 seeds, in CI. | `MIRIFLAGS=-Zmiri-many-seeds=0..8 cargo +nightly miri test --lib ipc::`, then `telemetry::` and `audio::trace` |
 | Every `unsafe` block says why it is sound. | `#![deny(clippy::undocumented_unsafe_blocks)]` and `#![deny(unsafe_op_in_unsafe_fn)]`: clippy refuses an `unsafe` block without a `SAFETY:` comment, and the compiler refuses an unsafe call outside an `unsafe` block, even inside an `unsafe fn`. | `cargo clippy --locked --all-targets -- -D warnings` |
 | Tracing costs nothing when it is off. | The audio loop is generic over its tracer, and the default one is empty. A script reads the release binary: the block processing without tracing calls no clock, and the two traced versions do. The loop around it reads the clock for its own deadlines and the DSP load, traced or not. | `scripts/check-zero-cost.sh`, in CI |
@@ -32,8 +33,9 @@ check that:
   comment at the mutated line that says why. This is how changes are made
   here; nothing in the CI enforces it.
 
-On the dev.4 code, a full run over the whole crate tried 3,932 mutants:
-2,819 caught, 867 missed, 23 timeouts, 223 that did not build. That is 76 %
+On the dev.4 code, before its last fixes, a full run over the whole crate
+tried 3,932 mutants: 2,819 caught, 867 missed, 23 timeouts, 223 that did not
+build. That is 76 %
 of the mutants that built, against 69 % on 5 December 2026. Of the missed
 ones, 297 are in code that needs a sound card (`src/alsa/`,
 `src/audio/duplex.rs`, `src/rt.rs`) and 170 in the benchmark; most of the
@@ -71,3 +73,5 @@ and it takes about 29 hours of computing with two jobs.
   `--check` and the System page show what is in the way.
 - The real round-trip latency (converters, USB) is not measured yet.
 - Benchmarks are not compared with a stored baseline yet.
+- `--render-wav` checks the signal processing only: not ALSA, not timing, not
+  xruns. Adaptive compute, which depends on timing, is off in it.

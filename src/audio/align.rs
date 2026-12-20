@@ -231,6 +231,9 @@ pub fn measure_ir_delay(ir: &[f32], rate: u32) -> Result<u32, BandLagError> {
         let last = index.min(taps - 1);
         let mut accumulator = 0.0f32;
         for tap in 0..=last {
+            // Negating every tap flips the sign of `delayed`; the correlation
+            // uses its absolute value and the same lag maximises it, so `-=`
+            // returns the same delay for every IR and machine.
             accumulator += ir[tap] * reference[index - tap];
         }
         *output = accumulator;
@@ -272,6 +275,11 @@ fn resampler_identity_roundtrip(
     let native_capacity = NamResampler::min_output_samples(BLOCK, host_rate, nam_rate)
         .max(BLOCK)
         .saturating_mul(2);
+    // `native_capacity * BLOCK` is larger than `native_capacity + BLOCK`; the
+    // extra scratch room changes nothing, so the `*` mutant is equivalent. The
+    // `-` mutant is not: it makes the stage too small when the carry is one
+    // sample and the rates are close, covered by
+    // `resampler_roundtrip_keeps_a_carry_sample_when_rates_are_close`.
     let carry_capacity = native_capacity + BLOCK;
     let mut native_l = vec![0.0f32; native_capacity];
     let mut native_r = vec![0.0f32; native_capacity];
@@ -285,6 +293,10 @@ fn resampler_identity_roundtrip(
         let input_progress = resampler.process_input_mono(chunk, &mut native_l, &mut native_r);
         let native_len = input_progress.samples_written.min(native_l.len());
         let total = carry_len + native_len;
+        // The input stage writes at most half of `native_capacity`, and the
+        // carry stays below `BLOCK` (the largest input consumed per output is
+        // `ceil(nam_rate / host_rate)` <= 96 for the supported rates), so this
+        // guard never fires and `>`, `>=` and `==` are equivalent here.
         if total > stage.len() {
             return Err(BandLagError::NoClearCorrelationPeak);
         }
@@ -617,6 +629,15 @@ mod tests {
             measure_resampler_delay(&mut resampler, 48_000).ok(),
             Some(7)
         );
+    }
+
+    #[test]
+    fn resampler_roundtrip_keeps_a_carry_sample_when_rates_are_close() {
+        let mut resampler = NamResampler::new_simple(48_000, 47_999).expect("resampler");
+        let input = vec![0.0f32; 256];
+        let output = resampler_identity_roundtrip(&mut resampler, &input)
+            .expect("the stage buffer holds the carry");
+        assert_eq!(output.len(), 256);
     }
 
     #[test]

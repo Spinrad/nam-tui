@@ -4,6 +4,19 @@ All dates are UTC. Format: Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.3.0-dev.5] - 2026-12-20 "Finländaren" (pre-release)
+
+### Added
+
+- `--render-wav IN OUT` runs a WAV file through the same chain as a session, block by block, with no audio device, and writes the result as a 32-bit float WAV: for tests, reamping and comparing models or settings. `--preset`, `--ir` and `--raw-model-gains` go with it.
+- Amp page: Calibrate input and Normalise output turn off the two gains nam-tui reads from each model's metadata; both stay on by default, as before. A change reloads the playing model, through the usual crossfade. Both are saved in the settings and in presets, and `--render-wav` follows them.
+
+### Fixed
+
+- The quality governor waits again before rising back to a level it has just dropped from (30 s, then longer): the reload that followed the drop used to clear that wait.
+- During a crossfade between two models, the outgoing model now follows the same smoothed input gain as the incoming one.
+- The first model to load while the sound is already playing fades in from the dry signal, instead of cutting in.
+
 ## [0.3.0-dev.4] - 2026-12-15 "Finländaren" (pre-release)
 
 ### Added
@@ -292,7 +305,8 @@ Pre-release of 0.3 "Finländaren": it works on our machine, it is not finished. 
 
 - First version (unpublished).
 
-[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.4...HEAD
+[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.5...HEAD
+[0.3.0-dev.5]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.4...v0.3.0-dev.5
 [0.3.0-dev.4]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.3...v0.3.0-dev.4
 [0.3.0-dev.3]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.2...v0.3.0-dev.3
 [0.3.0-dev.2]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev...v0.3.0-dev.2

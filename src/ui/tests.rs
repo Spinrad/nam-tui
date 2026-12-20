@@ -27,6 +27,13 @@ fn test_app() -> App {
     test_app_with_queues().0
 }
 
+/// A unique temporary path that exists only for this call: it stands in for
+/// the default IR directory so the tests never scan the real home.
+fn isolated_ir_dirs() -> Vec<PathBuf> {
+    let dir = TempDir::new("empty-ir");
+    vec![dir.path().to_path_buf()]
+}
+
 fn test_app_with_queues() -> (App, AudioQueues) {
     let engine = Arc::new(EngineShared::new());
     engine.telemetry.set_engine_state(EngineState::Running);
@@ -67,7 +74,10 @@ fn test_app_with_queues() -> (App, AudioQueues) {
     let mut app = App::new(
         engine,
         ui,
-        Config::default(),
+        Config {
+            ir_dirs: isolated_ir_dirs(),
+            ..Config::default()
+        },
         Vec::new(),
         None,
         Settings::default(),
@@ -82,6 +92,10 @@ fn app_with_cli_and_models(stored: Settings, config: Config, models_dirs: Vec<Pa
     let engine = Arc::new(EngineShared::new());
     engine.telemetry.set_engine_state(EngineState::Running);
     let (ui, _audio, _) = split_queues();
+    let mut config = config;
+    if config.ir_dirs.is_empty() {
+        config.ir_dirs = isolated_ir_dirs();
+    }
     let mut app = App::new(engine, ui, config, models_dirs, None, stored);
     app.set_system_collector(|| SystemReport::new(Vec::new()));
     app
@@ -89,6 +103,17 @@ fn app_with_cli_and_models(stored: Settings, config: Config, models_dirs: Vec<Pa
 
 fn app_with_cli(stored: Settings, config: Config) -> App {
     app_with_cli_and_models(stored, config, Vec::new())
+}
+
+fn set_applied_gain_switches(app: &App, calibrate_input: bool, normalise_output: bool) {
+    app.engine
+        .telemetry
+        .model_calibrate_input
+        .store(calibrate_input, Ordering::Relaxed);
+    app.engine
+        .telemetry
+        .model_normalise_output
+        .store(normalise_output, Ordering::Relaxed);
 }
 
 fn system_check(id: &'static str, section: &'static str, value: &str) -> SystemCheck {
@@ -1236,7 +1261,10 @@ fn queue_full_model_selection_does_not_change_desired_model() {
     let mut app = App::new(
         engine,
         ui,
-        Config::default(),
+        Config {
+            ir_dirs: isolated_ir_dirs(),
+            ..Config::default()
+        },
         vec![root.clone()],
         None,
         Settings::default(),
@@ -1266,7 +1294,10 @@ fn model_selector_renders_a_table() {
     let mut app = App::new(
         engine,
         ui,
-        Config::default(),
+        Config {
+            ir_dirs: isolated_ir_dirs(),
+            ..Config::default()
+        },
         vec![root.clone()],
         None,
         Settings::default(),
@@ -2634,7 +2665,10 @@ fn selector_app() -> (App, AudioQueues, TempDir) {
     let mut app = App::new(
         engine,
         ui,
-        Config::default(),
+        Config {
+            ir_dirs: isolated_ir_dirs(),
+            ..Config::default()
+        },
         vec![dir.path().to_path_buf()],
         None,
         Settings::default(),
@@ -3327,6 +3361,7 @@ fn a_preset_saves_what_plays() {
             buffer: true,
             ..CliOverrides::default()
         },
+        ir_dirs: isolated_ir_dirs(),
         ..Config::default()
     };
     let engine = Arc::new(EngineShared::new());
@@ -3772,12 +3807,12 @@ fn save_preset_window_shows_every_line_at_sixty_by_eighteen_and_eighty_by_twenty
 fn main_control_list_wraps_and_preset_save_is_page_scoped() {
     let mut app = test_app();
     app.page = Page::Amp;
-    assert_eq!(app.page_len(), 4);
+    assert_eq!(app.page_len(), 6);
 
     app.selected_control = 0;
     app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert_eq!(
-        app.selected_control, 3,
+        app.selected_control, 5,
         "Up from the first row wraps to the last"
     );
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
@@ -4791,6 +4826,24 @@ fn model_details_hint_is_a_single_line() {
 }
 
 #[test]
+fn model_details_hint_does_not_style_the_page_border() {
+    let mut app = screen_app("model");
+    app.selected_control = 2;
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let backend = TestBackend::new(120, 40);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal.draw(|frame| app.draw(frame)).expect("draw");
+    let buffer = terminal.backend().buffer();
+    let border = &buffer[(60, 34)];
+    assert_eq!(border.symbol(), "─", "page block bottom border");
+    assert_eq!(
+        border.fg,
+        Color::Blue,
+        "the hint paragraph must not style the page border"
+    );
+}
+
+#[test]
 fn model_details_rate_is_unknown_at_zero_and_shown_at_one() {
     let mut app = screen_app("model");
     publish_fixture_facts(&app, "metadata_full.nam");
@@ -5407,4 +5460,579 @@ fn engine_state_is_written_in_every_layout() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn amp_input_and_output_arrows_scale_by_direction_and_clamp() {
+    let mut app = test_app();
+    app.page = Page::Amp;
+    app.selected_control = 0;
+    app.adjust_page(2.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.input_db(), 2.0);
+    app.adjust_page(-2.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.input_db(), 0.0);
+    app.engine.controls.set_input_db(20.0);
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.input_db(), 20.0);
+    app.engine.controls.set_input_db(-20.0);
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.input_db(), -20.0);
+
+    app.selected_control = 1;
+    app.adjust_page(2.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.output_db(), 2.0);
+    app.adjust_page(-2.0, KeyModifiers::SHIFT);
+    assert!((app.engine.controls.output_db() - 1.8).abs() < 1.0e-6);
+    app.engine.controls.set_output_db(20.0);
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.output_db(), 20.0);
+    app.engine.controls.set_output_db(-20.0);
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.output_db(), -20.0);
+}
+
+#[test]
+fn amp_quality_and_bypass_arrows_step_and_clamp() {
+    let mut app = test_app();
+    app.page = Page::Amp;
+    app.selected_control = 2;
+    app.engine.controls.set_quality(0.4);
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.quality(), 1.0);
+    app.engine.controls.set_quality(0.5);
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.quality(), 0.0);
+    app.engine.controls.set_quality(0.4);
+    app.adjust_page(1.0, KeyModifiers::SHIFT);
+    assert!((app.engine.controls.quality() - 0.5).abs() < 1.0e-6);
+    app.engine.controls.set_quality(0.4);
+    app.adjust_page(2.0, KeyModifiers::SHIFT);
+    assert!((app.engine.controls.quality() - 0.6).abs() < 1.0e-6);
+    app.engine.controls.set_quality(0.05);
+    app.adjust_page(-1.0, KeyModifiers::SHIFT);
+    assert_eq!(app.engine.controls.quality(), 0.0);
+    app.engine.controls.set_quality(0.95);
+    app.adjust_page(1.0, KeyModifiers::SHIFT);
+    assert_eq!(app.engine.controls.quality(), 1.0);
+
+    app.selected_control = 3;
+    app.engine.controls.set_bypass(false);
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert!(app.engine.controls.bypass());
+    app.adjust_page(1.0, KeyModifiers::SHIFT);
+    assert!(!app.engine.controls.bypass());
+}
+
+#[test]
+fn bypass_toggles_from_activate_and_arrows() {
+    let mut app = test_app();
+    app.page = Page::Amp;
+    app.selected_control = 3;
+    app.engine.controls.set_bypass(false);
+    app.activate_page();
+    assert!(app.engine.controls.bypass());
+    app.activate_page();
+    assert!(!app.engine.controls.bypass());
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert!(app.engine.controls.bypass());
+    app.adjust_page(1.0, KeyModifiers::SHIFT);
+    assert!(!app.engine.controls.bypass());
+}
+
+#[test]
+fn amp_gain_switches_toggle_with_exact_statuses() {
+    let mut app = test_app();
+    app.page = Page::Amp;
+    app.selected_control = 4;
+    assert!(app.engine.controls.calibrate_input());
+    app.activate_page();
+    assert!(!app.engine.controls.calibrate_input());
+    assert_eq!(app.status, "Calibrate input: off");
+    app.activate_page();
+    assert!(app.engine.controls.calibrate_input());
+    assert_eq!(app.status, "Calibrate input: on");
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert!(!app.engine.controls.calibrate_input());
+    assert_eq!(app.status, "Calibrate input: off");
+    app.adjust_page(-1.0, KeyModifiers::SHIFT);
+    assert!(app.engine.controls.calibrate_input());
+    assert_eq!(app.status, "Calibrate input: on");
+    assert!(app.engine.controls.normalise_output());
+
+    app.selected_control = 5;
+    app.activate_page();
+    assert!(!app.engine.controls.normalise_output());
+    assert_eq!(app.status, "Normalise output: off");
+    app.activate_page();
+    assert!(app.engine.controls.normalise_output());
+    assert_eq!(app.status, "Normalise output: on");
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert!(!app.engine.controls.normalise_output());
+    assert_eq!(app.status, "Normalise output: off");
+    app.adjust_page(1.0, KeyModifiers::SHIFT);
+    assert!(app.engine.controls.normalise_output());
+    assert_eq!(app.status, "Normalise output: on");
+    assert!(app.engine.controls.calibrate_input());
+}
+
+#[test]
+fn amp_page_shows_both_gain_switch_rows_with_on_and_off() {
+    let mut app = test_app();
+    app.page = Page::Amp;
+    set_applied_gain_switches(&app, true, true);
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("Calibrate input  ON"), "{text}");
+    assert!(text.contains("Normalise output ON"), "{text}");
+
+    app.engine.controls.set_calibrate_input(false);
+    app.engine.controls.set_normalise_output(false);
+    set_applied_gain_switches(&app, false, false);
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("Calibrate input  OFF"), "{text}");
+    assert!(text.contains("Normalise output OFF"), "{text}");
+}
+
+#[test]
+fn changing_either_gain_switch_reloads_the_playing_model_once() {
+    for (calibrate_input, normalise_output) in [(false, true), (true, false)] {
+        let (mut app, mut audio) = test_app_with_queues();
+        set_applied_gain_switches(&app, true, true);
+        app.engine.controls.set_calibrate_input(calibrate_input);
+        app.engine.controls.set_normalise_output(normalise_output);
+        render_size(&mut app, 120, 40);
+        match audio.commands.pop() {
+            Some(AudioCommand::ReloadModel) => {}
+            _ => panic!(
+                "expected one ReloadModel for switch ({calibrate_input}, {normalise_output})"
+            ),
+        }
+        assert!(audio.commands.pop().is_none());
+        render_size(&mut app, 120, 40);
+        assert!(audio.commands.pop().is_none(), "no second reload");
+    }
+}
+
+#[test]
+fn gain_switch_reload_is_not_requested_without_a_playing_model() {
+    let (mut app, mut audio) = test_app_with_queues();
+    set_applied_gain_switches(&app, true, true);
+    app.engine.controls.set_calibrate_input(false);
+    app.engine.telemetry.set_model_state(ModelState::None);
+    render_size(&mut app, 120, 40);
+    assert!(audio.commands.pop().is_none());
+
+    app.engine.telemetry.set_model_state(ModelState::Failed);
+    render_size(&mut app, 120, 40);
+    assert!(audio.commands.pop().is_none());
+}
+
+#[test]
+fn gain_switch_reload_waits_for_a_load_in_progress_to_finish() {
+    let (mut app, mut audio) = test_app_with_queues();
+    set_applied_gain_switches(&app, true, true);
+    app.engine.controls.set_calibrate_input(false);
+    app.engine.telemetry.set_model_state(ModelState::Loading);
+    render_size(&mut app, 120, 40);
+    assert!(audio.commands.pop().is_none());
+
+    app.engine.telemetry.set_model_state(ModelState::Active);
+    render_size(&mut app, 120, 40);
+    assert!(matches!(
+        audio.commands.pop(),
+        Some(AudioCommand::ReloadModel)
+    ));
+    assert!(audio.commands.pop().is_none());
+    render_size(&mut app, 120, 40);
+    assert!(audio.commands.pop().is_none());
+}
+
+#[test]
+fn failed_gain_switch_reload_is_retried_only_after_a_switch_changes() {
+    let (mut app, mut audio) = test_app_with_queues();
+    set_applied_gain_switches(&app, true, true);
+    app.engine.controls.set_calibrate_input(false);
+    render_size(&mut app, 120, 40);
+    assert!(matches!(
+        audio.commands.pop(),
+        Some(AudioCommand::ReloadModel)
+    ));
+
+    // The reload failed: the old model keeps playing with the old flags.
+    render_size(&mut app, 120, 40);
+    assert!(audio.commands.pop().is_none());
+
+    app.engine.controls.set_calibrate_input(true);
+    render_size(&mut app, 120, 40);
+    assert!(audio.commands.pop().is_none());
+
+    app.engine.controls.set_calibrate_input(false);
+    render_size(&mut app, 120, 40);
+    assert!(matches!(
+        audio.commands.pop(),
+        Some(AudioCommand::ReloadModel)
+    ));
+    assert!(audio.commands.pop().is_none());
+}
+
+#[test]
+fn gain_switch_reload_is_retried_when_the_command_queue_is_full() {
+    let (mut app, mut audio) = test_app_with_queues();
+    set_applied_gain_switches(&app, true, true);
+    app.engine.controls.set_calibrate_input(false);
+    while app.commands.push(AudioCommand::Quit).is_ok() {}
+    render_size(&mut app, 120, 40);
+    assert!(matches!(audio.commands.pop(), Some(AudioCommand::Quit)));
+
+    render_size(&mut app, 120, 40);
+    render_size(&mut app, 120, 40);
+    let mut load_requests = 0;
+    while let Some(command) = audio.commands.pop() {
+        match command {
+            AudioCommand::ReloadModel => {
+                load_requests += 1;
+            }
+            AudioCommand::Quit => {}
+            _ => panic!("unexpected command"),
+        }
+    }
+    assert_eq!(load_requests, 1);
+}
+
+#[test]
+fn load_preset_sets_both_model_gain_switches() {
+    let preset_dir = TempDir::new("gain-preset");
+    Settings {
+        calibrate_input: false,
+        normalise_output: false,
+        ..Settings::default()
+    }
+    .save_preset(Some(preset_dir.path()), "gains")
+    .expect("save preset");
+    let (mut app, _audio, _ir_dir) = app_with_presets(preset_dir.path());
+    app.load_preset(0);
+    assert!(!app.engine.controls.calibrate_input());
+    assert!(!app.engine.controls.normalise_output());
+}
+
+#[test]
+fn saved_settings_include_both_model_gain_switches() {
+    let mut app = test_app();
+    app.engine.controls.set_calibrate_input(false);
+    app.engine.controls.set_normalise_output(true);
+    let settings = app.current_settings();
+    assert!(!settings.calibrate_input);
+    assert!(settings.normalise_output);
+    app.engine.controls.set_normalise_output(false);
+    let settings = app.current_settings();
+    assert!(!settings.calibrate_input);
+    assert!(!settings.normalise_output);
+    let value = serde_json::to_value(&settings).expect("settings JSON");
+    assert_eq!(value["calibrate_input"], false);
+    assert_eq!(value["normalise_output"], false);
+}
+
+#[test]
+fn model_details_calibration_line_shows_each_gain_combination() {
+    const INPUT_ADJ: f32 = f32::from_bits(0x3f80_000c);
+    const OUTPUT_ADJ: f32 = f32::from_bits(0x3f87_95a1);
+    for (calibrate_input, normalise_output, expected) in [
+        (true, true, "input +0.0 dB, output +0.5 dB"),
+        (true, false, "input +0.0 dB, output off"),
+        (false, true, "input off, output +0.5 dB"),
+        (false, false, "input off, output off"),
+    ] {
+        let mut app = screen_app("model-details");
+        app.engine
+            .telemetry
+            .model_input_mult_adj
+            .store(INPUT_ADJ.to_bits(), Ordering::Relaxed);
+        app.engine
+            .telemetry
+            .model_output_mult_adj
+            .store(OUTPUT_ADJ.to_bits(), Ordering::Relaxed);
+        set_applied_gain_switches(&app, calibrate_input, normalise_output);
+        app.engine.controls.set_calibrate_input(calibrate_input);
+        app.engine.controls.set_normalise_output(normalise_output);
+        let text = snapshot_text(&mut app, 120, 40);
+        assert!(
+            text.contains(&format!("Calibration   {expected}")),
+            "switches ({calibrate_input}, {normalise_output}): {text}"
+        );
+    }
+}
+
+#[test]
+fn dsp_gate_arrows_toggle_and_report_the_new_state() {
+    let mut app = test_app();
+    app.page = Page::Dsp;
+    app.selected_control = 0;
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert!(app.engine.controls.gate_enabled());
+    assert_eq!(app.status, "Gate: on");
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert!(!app.engine.controls.gate_enabled());
+    assert_eq!(app.status, "Gate: off");
+}
+
+#[test]
+fn dsp_gate_threshold_arrows_use_fine_steps_direction_and_bounds() {
+    let mut app = test_app();
+    app.page = Page::Dsp;
+    app.selected_control = 1;
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.gate_threshold_db(), -59.0);
+    app.adjust_page(1.0, KeyModifiers::SHIFT);
+    assert!((app.engine.controls.gate_threshold_db() + 58.5).abs() < 1.0e-6);
+    app.engine.controls.set_gate_threshold_db(-58.5);
+    app.adjust_page(2.0, KeyModifiers::NONE);
+    assert!((app.engine.controls.gate_threshold_db() + 56.5).abs() < 1.0e-6);
+    app.engine.controls.set_gate_threshold_db(-20.0);
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.gate_threshold_db(), -20.0);
+    app.engine.controls.set_gate_threshold_db(-80.0);
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.gate_threshold_db(), -80.0);
+}
+
+#[test]
+fn dsp_gate_hysteresis_arrows_use_fine_steps_direction_and_bounds() {
+    let mut app = test_app();
+    app.page = Page::Dsp;
+    app.selected_control = 2;
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.gate_hysteresis_db(), 11.0);
+    app.adjust_page(-1.0, KeyModifiers::SHIFT);
+    assert_eq!(app.engine.controls.gate_hysteresis_db(), 10.5);
+    app.adjust_page(1.0, KeyModifiers::SHIFT);
+    assert_eq!(app.engine.controls.gate_hysteresis_db(), 11.0);
+    app.engine.controls.set_gate_hysteresis_db(10.5);
+    app.adjust_page(2.0, KeyModifiers::SHIFT);
+    assert_eq!(app.engine.controls.gate_hysteresis_db(), 11.5);
+    app.engine.controls.set_gate_hysteresis_db(40.0);
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.gate_hysteresis_db(), 40.0);
+    app.engine.controls.set_gate_hysteresis_db(0.0);
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.gate_hysteresis_db(), 0.0);
+}
+
+#[test]
+fn dsp_gate_hold_arrows_use_ten_ms_fine_steps_direction_and_bounds() {
+    let mut app = test_app();
+    app.page = Page::Dsp;
+    app.selected_control = 3;
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.gate_hold_ms(), 110);
+    app.adjust_page(-1.0, KeyModifiers::SHIFT);
+    assert_eq!(app.engine.controls.gate_hold_ms(), 109);
+    app.adjust_page(1.0, KeyModifiers::SHIFT);
+    assert_eq!(app.engine.controls.gate_hold_ms(), 110);
+    app.engine.controls.set_gate_hold_ms(100);
+    app.adjust_page(2.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.gate_hold_ms(), 120);
+    app.engine.controls.set_gate_hold_ms(0);
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.gate_hold_ms(), 0);
+    app.engine.controls.set_gate_hold_ms(500);
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.gate_hold_ms(), 500);
+    app.engine.controls.set_gate_hold_ms(5);
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.gate_hold_ms(), 0);
+}
+
+#[test]
+fn dsp_gate_release_arrows_use_five_ms_fine_steps_direction_and_bounds() {
+    let mut app = test_app();
+    app.page = Page::Dsp;
+    app.selected_control = 4;
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.gate_release_ms(), 35);
+    app.adjust_page(-1.0, KeyModifiers::SHIFT);
+    assert_eq!(app.engine.controls.gate_release_ms(), 34);
+    app.adjust_page(1.0, KeyModifiers::SHIFT);
+    assert_eq!(app.engine.controls.gate_release_ms(), 35);
+    app.engine.controls.set_gate_release_ms(30);
+    app.adjust_page(2.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.gate_release_ms(), 40);
+    app.engine.controls.set_gate_release_ms(1);
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.gate_release_ms(), 1);
+    app.engine.controls.set_gate_release_ms(200);
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.gate_release_ms(), 200);
+    app.engine.controls.set_gate_release_ms(3);
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.gate_release_ms(), 1);
+}
+
+#[test]
+fn dsp_activation_arrows_toggle_and_report_the_new_state() {
+    let mut app = test_app();
+    app.page = Page::Dsp;
+    app.selected_control = 5;
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert!(app.engine.controls.activation_fast());
+    assert_eq!(app.status, "Activation: Fast");
+    app.adjust_page(-1.0, KeyModifiers::SHIFT);
+    assert!(!app.engine.controls.activation_fast());
+    assert_eq!(app.status, "Activation: Standard");
+}
+
+#[test]
+fn dsp_oversampling_arrows_cycle_through_every_factor() {
+    let mut app = test_app();
+    app.page = Page::Dsp;
+    app.selected_control = 6;
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.oversample(), 1);
+    assert_eq!(app.status, "Oversampling: 2x");
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.oversample(), 2);
+    assert_eq!(app.status, "Oversampling: 4x");
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.oversample(), 0);
+    assert_eq!(app.status, "Oversampling: off");
+}
+
+#[test]
+fn dsp_adaptive_quality_arrows_cycle_through_every_mode() {
+    let mut app = test_app();
+    app.page = Page::Dsp;
+    app.selected_control = 7;
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(
+        app.engine.controls.adaptive_mode(),
+        AdaptiveComputeMode::Conservative
+    );
+    assert_eq!(app.status, "Adaptive quality: Conservative");
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(
+        app.engine.controls.adaptive_mode(),
+        AdaptiveComputeMode::Aggressive
+    );
+    assert_eq!(app.status, "Adaptive quality: Aggressive");
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert_eq!(
+        app.engine.controls.adaptive_mode(),
+        AdaptiveComputeMode::Off
+    );
+    assert_eq!(app.status, "Adaptive quality: Off");
+}
+
+#[test]
+fn dsp_quality_lock_arrows_cycle_through_every_override() {
+    let mut app = test_app();
+    app.page = Page::Dsp;
+    app.selected_control = 8;
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.slim_override(), SlimOverride::ForceFull);
+    assert_eq!(app.status, "Quality lock: Full");
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.slim_override(), SlimOverride::ForceLite);
+    assert_eq!(app.status, "Quality lock: Lite");
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.slim_override(), SlimOverride::Auto);
+    assert_eq!(app.status, "Quality lock: Auto");
+}
+
+#[test]
+fn audio_channel_arrows_step_by_one_and_clamp() {
+    let mut app = test_app();
+    app.page = Page::Audio;
+    app.selected_control = 4;
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.input_channel, 1);
+    assert!(app.audio_dirty);
+    assert_eq!(app.status, "Pending channel: 1 (press a to apply)");
+    app.adjust_page(1.0, KeyModifiers::SHIFT);
+    assert_eq!(app.input_channel, 2);
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert_eq!(app.input_channel, 1);
+    app.input_channel = 31;
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.input_channel, 31);
+    app.input_channel = 0;
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert_eq!(app.input_channel, 0);
+}
+
+#[test]
+fn audio_rt_priority_arrows_use_steps_direction_and_bounds() {
+    let mut app = test_app();
+    app.page = Page::Audio;
+    app.selected_control = 5;
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.rt_priority, 75);
+    assert!(app.audio_dirty);
+    assert_eq!(app.status, "Target RT priority: 75 (press a to apply)");
+    app.adjust_page(-1.0, KeyModifiers::SHIFT);
+    assert_eq!(app.rt_priority, 74);
+    app.rt_priority = 70;
+    app.adjust_page(2.0, KeyModifiers::SHIFT);
+    assert_eq!(app.rt_priority, 72);
+    app.rt_priority = 99;
+    app.adjust_page(1.0, KeyModifiers::NONE);
+    assert_eq!(app.rt_priority, 99);
+    app.rt_priority = 1;
+    app.adjust_page(-1.0, KeyModifiers::NONE);
+    assert_eq!(app.rt_priority, 1);
+}
+
+#[test]
+fn model_page_activate_opens_the_selector_and_rescans() {
+    let mut app = test_app();
+    app.page = Page::Model;
+    app.selected_control = 0;
+    app.activate_page();
+    assert!(app.selector_open);
+    app.selector_open = false;
+    app.status = "stale".to_string();
+    app.selected_control = 1;
+    app.activate_page();
+    assert_eq!(app.status, "No .nam/.namb model found.");
+}
+
+#[test]
+fn presets_activate_loads_the_selected_preset_and_saves_when_out_of_range() {
+    let dir = TempDir::new("mt1-presets");
+    Settings {
+        input_db: -6.0,
+        ..Settings::default()
+    }
+    .save_preset(Some(dir.path()), "one")
+    .expect("save one");
+    Settings {
+        input_db: -12.0,
+        ..Settings::default()
+    }
+    .save_preset(Some(dir.path()), "two")
+    .expect("save two");
+    let (mut app, _audio, _ir) = app_with_presets(dir.path());
+    assert_eq!(app.presets, vec!["one".to_string(), "two".to_string()]);
+    app.page = Page::Presets;
+    app.selected_control = 1;
+    app.activate_page();
+    assert_eq!(app.engine.controls.input_db(), -12.0);
+    assert!(!app.preset_open);
+    assert_eq!(
+        app.status,
+        "Preset loaded: two (press a to apply the audio settings)"
+    );
+    app.selected_control = 0;
+    app.activate_page();
+    assert_eq!(app.engine.controls.input_db(), -6.0);
+    assert!(!app.preset_open);
+    assert_eq!(
+        app.status,
+        "Preset loaded: one (press a to apply the audio settings)"
+    );
+    app.selected_control = 2;
+    app.activate_page();
+    assert!(app.preset_open);
+    app.preset_open = false;
+    app.presets.clear();
+    app.selected_control = 0;
+    app.activate_page();
+    assert!(app.preset_open);
 }

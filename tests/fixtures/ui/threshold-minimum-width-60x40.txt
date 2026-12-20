@@ -12,8 +12,8 @@
 │   Output           +3.0 dB                               │|
 │   Quality          1.00  ########                        │|
 │   Bypass           OFF                                   │|
-│                                                          │|
-│                                                          │|
+│   Calibrate input  ON                                    │|
+│   Normalise output ON                                    │|
 │                                                          │|
 │                                                          │|
 │                                                          │|

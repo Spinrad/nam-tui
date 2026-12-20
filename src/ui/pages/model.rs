@@ -298,17 +298,42 @@ fn details_lines(app: &App, data: &PageData) -> Vec<Line<'static>> {
         "Applied",
         theme::ACCENT,
     )));
-    let input_db = decibels(data.model_input_mult_adj);
-    let output_db = decibels(data.model_output_mult_adj);
-    let calibration = input_db
-        .zip(output_db)
-        .map(|(input, output)| format!("input {input:+.1} dB, output {output:+.1} dB"));
-    lines.push(field_line("Calibration", calibration));
+    let calibration = calibration_text(
+        data.model_input_mult_adj,
+        data.model_calibrate_input,
+        data.model_output_mult_adj,
+        data.model_normalise_output,
+    );
+    lines.push(field_line("Calibration", Some(calibration)));
     lines
 }
 
 fn decibels(multiplier: f32) -> Option<f32> {
     (multiplier.is_finite() && multiplier > 0.0).then(|| 20.0 * multiplier.log10())
+}
+
+/// Text of the two model calibration gains, shared by the Model page and the
+/// offline render summary.
+pub(crate) fn calibration_text(
+    input_mult_adj: f32,
+    calibrate_input: bool,
+    output_mult_adj: f32,
+    normalise_output: bool,
+) -> String {
+    fn gain(multiplier: f32, applied: bool) -> String {
+        if !applied {
+            return "off".to_string();
+        }
+        match decibels(multiplier) {
+            Some(db) => format!("{db:+.1} dB"),
+            None => "unknown".to_string(),
+        }
+    }
+    format!(
+        "input {}, output {}",
+        gain(input_mult_adj, calibrate_input),
+        gain(output_mult_adj, normalise_output)
+    )
 }
 
 pub(crate) fn draw_details(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut App) {
@@ -471,5 +496,31 @@ mod guard_tests {
         assert_eq!(decibels(0.0), None);
         assert_eq!(decibels(1.0), Some(0.0));
         assert!(decibels(f32::MIN_POSITIVE).is_some());
+    }
+}
+
+#[cfg(test)]
+mod calibration_tests {
+    use super::calibration_text;
+
+    #[test]
+    fn calibration_text_reports_each_gain_or_off() {
+        const INPUT_ADJ: f32 = f32::from_bits(0x3f80_000c);
+        const OUTPUT_ADJ: f32 = f32::from_bits(0x3f87_95a1);
+        for (calibrate_input, normalise_output, expected) in [
+            (true, true, "input +0.0 dB, output +0.5 dB"),
+            (true, false, "input +0.0 dB, output off"),
+            (false, true, "input off, output +0.5 dB"),
+            (false, false, "input off, output off"),
+        ] {
+            assert_eq!(
+                calibration_text(INPUT_ADJ, calibrate_input, OUTPUT_ADJ, normalise_output),
+                expected
+            );
+        }
+        assert_eq!(
+            calibration_text(1.0, true, 1.0, true),
+            "input +0.0 dB, output +0.0 dB"
+        );
     }
 }

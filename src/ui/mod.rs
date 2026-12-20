@@ -26,7 +26,7 @@ use crate::models::ModelEntry;
 use crate::settings::Settings;
 use crate::shared::{lock, EngineShared, UiQueues};
 use crate::system::SystemReport;
-use crate::telemetry::{EngineState, LoadMeter};
+use crate::telemetry::{EngineState, LoadMeter, ModelState};
 use crate::text::clean_text;
 use neural_amp_modeler_rs::common::params::AdaptiveComputeMode;
 use widgets::{
@@ -50,6 +50,8 @@ mod system;
 mod test_support;
 mod theme;
 mod widgets;
+
+pub(crate) use pages::model::calibration_text;
 
 const REFRESH: Duration = Duration::from_millis(66);
 
@@ -239,6 +241,7 @@ struct App {
     housekeeping_pinned: bool,
     housekeeping_attempts: u8,
     dsp_history: VecDeque<u64>,
+    model_gain_reload_attempt: Option<(bool, bool)>,
 }
 
 impl App {
@@ -350,6 +353,7 @@ impl App {
             housekeeping_pinned: false,
             housekeeping_attempts: 0,
             dsp_history: VecDeque::with_capacity(120),
+            model_gain_reload_attempt: None,
         };
         app.reload_models(false);
         app.status = if app.models.is_empty() {
@@ -418,6 +422,41 @@ impl App {
         self.trace_state = current;
     }
 
+    /// Reloads the playing model when the applied gain switches no longer
+    /// match the controls.  One attempt per switch change: a failed reload
+    /// is not retried until a switch changes again.
+    fn sync_model_gain_switches(&mut self) {
+        let controls = (
+            self.engine.controls.calibrate_input(),
+            self.engine.controls.normalise_output(),
+        );
+        if self.model_gain_reload_attempt != Some(controls) {
+            self.model_gain_reload_attempt = None;
+        }
+        if self.model_gain_reload_attempt.is_some() {
+            return;
+        }
+        if self.engine.telemetry.model_state() != ModelState::Active {
+            return;
+        }
+        let applied = (
+            self.engine
+                .telemetry
+                .model_calibrate_input
+                .load(Ordering::Relaxed),
+            self.engine
+                .telemetry
+                .model_normalise_output
+                .load(Ordering::Relaxed),
+        );
+        if applied == controls {
+            return;
+        }
+        if self.commands.push(AudioCommand::ReloadModel).is_ok() {
+            self.model_gain_reload_attempt = Some(controls);
+        }
+    }
+
     /// The settings the session is playing.  Command-line values are part of
     /// them, unlike what `settings.json` keeps.
     fn playing_settings(&mut self) -> Settings {
@@ -482,6 +521,8 @@ impl App {
             output_db: controls.output_db(),
             quality: controls.quality(),
             bypass: controls.bypass(),
+            calibrate_input: controls.calibrate_input(),
+            normalise_output: controls.normalise_output(),
             gate_enabled: controls.gate_enabled(),
             gate_threshold_db: controls.gate_threshold_db(),
             gate_hysteresis_db: controls.gate_hysteresis_db(),
@@ -855,6 +896,7 @@ impl App {
         self.note_model_in_force();
         self.settle_cab_clear();
         self.sync_trace_state();
+        self.sync_model_gain_switches();
 
         if area.width < 60 || area.height < 18 {
             let message = format!(

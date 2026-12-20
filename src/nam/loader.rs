@@ -325,6 +325,10 @@ pub(crate) fn build_model_facts(
         },
         input_mult_adj: pair.input_mult_adj,
         output_mult_adj: pair.output_mult_adj,
+        // Standalone snapshots report the metadata gains as applied;
+        // `load_model_blocking` clears the flags a request turned off.
+        calibrate_input: true,
+        normalise_output: true,
     }
 }
 
@@ -349,11 +353,7 @@ fn split_prewarm(
             return Err("loading cancelled".to_string());
         }
         pending = model.prewarm_step(1024);
-        let percent = if pending == 0 {
-            100
-        } else {
-            ((total.saturating_sub(pending) * 100) / total).min(99) as u8
-        };
+        let percent = prewarm_percent(total, pending);
         engine
             .telemetry
             .loader_message
@@ -369,11 +369,33 @@ fn split_prewarm(
     Ok(())
 }
 
+fn prewarm_percent(total: usize, pending: usize) -> u8 {
+    if pending == 0 {
+        100
+    } else {
+        ((total.saturating_sub(pending) * 100) / total).min(99) as u8
+    }
+}
+
+fn load_one(
+    system: &SystemSnapshot,
+    engine: &EngineShared,
+    request: LoadRequest,
+    rate: u32,
+    max_block: u32,
+) -> LoadOutcome {
+    load_model_blocking(system, engine, request, rate, max_block)
+}
+
+/// Loads a model synchronously, with the same prewarm, resampler, slimmable
+/// quality, cost measurement and oversampling engines the loader thread
+/// delivers.  The loader thread calls this through [`load_one`]; the offline
+/// renderer calls it directly on the thread that processes the file.
 #[expect(
     clippy::too_many_lines,
     reason = "one model load, step by step, in the order the steps depend on each other"
 )]
-fn load_one(
+pub(crate) fn load_model_blocking(
     system: &SystemSnapshot,
     engine: &EngineShared,
     request: LoadRequest,
@@ -398,6 +420,14 @@ fn load_one(
         }
     };
 
+    let calibrate_input = request.calibrate_input;
+    let normalise_output = request.normalise_output;
+    if !calibrate_input {
+        pair.input_mult_adj = 1.0;
+    }
+    if !normalise_output {
+        pair.output_mult_adj = 1.0;
+    }
     if !pair.input_mult_adj.is_finite() || !pair.output_mult_adj.is_finite() {
         return LoadOutcome::failed(request.kind, "non-finite calibration multipliers");
     }
@@ -550,7 +580,9 @@ fn load_one(
         }
     };
     let dispatch_profile = crate::nam::model::dispatch_profile(&model);
-    let facts = build_model_facts(&pair, &path, quality_steps);
+    let mut facts = build_model_facts(&pair, &path, quality_steps);
+    facts.calibrate_input = calibrate_input;
+    facts.normalise_output = normalise_output;
     LoadOutcome::Loaded(Box::new(LoadedNam {
         model,
         sample_rate: pair.sample_rate,
@@ -565,6 +597,8 @@ fn load_one(
         quality: if supports_quality { quality } else { 1.0 },
         input_mult_adj: pair.input_mult_adj,
         output_mult_adj: pair.output_mult_adj,
+        calibrate_input,
+        normalise_output,
         architecture: clean_text(&pair.architecture, 32),
         topology: clean_text(&pair.topology, 32),
         dispatch_profile,
@@ -623,6 +657,56 @@ mod facts_tests {
     }
 
     #[test]
+    fn split_prewarm_completes_when_the_model_declares_zero_samples() {
+        let (mut pair, _) = load_pair("linear.nam");
+        let mut model = pair.model_l.take().expect("model");
+        match model.as_mut() {
+            StaticModel::Linear(linear) => linear.receptive_field = 0,
+            _ => panic!("linear.nam did not load as a Linear model"),
+        }
+        let engine = EngineShared::new();
+        engine.loader_running.store(true, Ordering::Release);
+        assert_eq!(split_prewarm(&mut model, 48_000, 1024, &engine), Ok(()));
+        assert_eq!(
+            engine.telemetry.loader_message.read(),
+            "Prewarming model: 100%"
+        );
+    }
+
+    #[test]
+    fn split_prewarm_completes_when_the_model_declares_one_sample() {
+        let (mut pair, _) = load_pair("linear.nam");
+        let mut model = pair.model_l.take().expect("model");
+        let engine = EngineShared::new();
+        engine.loader_running.store(true, Ordering::Release);
+        assert_eq!(split_prewarm(&mut model, 48_000, 1024, &engine), Ok(()));
+        assert_eq!(
+            engine.telemetry.loader_message.read(),
+            "Prewarming model: 100%"
+        );
+    }
+
+    #[test]
+    fn prewarm_percent_matches_the_literal_progress_values() {
+        for (total, pending, expected) in [
+            (1, 0, 100),
+            (1, 1, 0),
+            (2050, 2050, 0),
+            (2050, 1026, 49),
+            (2050, 2, 99),
+            (2050, 0, 100),
+            (100, 1, 99),
+            (100, 150, 0),
+        ] {
+            assert_eq!(
+                prewarm_percent(total, pending),
+                expected,
+                "total {total}, pending {pending}"
+            );
+        }
+    }
+
+    #[test]
     fn metadata_full_facts_are_exact() {
         let (pair, facts) = facts_for("metadata_full.nam");
         assert!(facts.has_metadata);
@@ -641,6 +725,70 @@ mod facts_tests {
         assert_eq!(facts.quality_count, 0);
         assert_eq!(facts.input_mult_adj, pair.input_mult_adj);
         assert_eq!(facts.output_mult_adj, pair.output_mult_adj);
+    }
+
+    #[test]
+    fn model_gain_switches_choose_each_calibration_multiplier() {
+        const INPUT_ADJ: f32 = f32::from_bits(0x3f80_000c);
+        const OUTPUT_ADJ: f32 = f32::from_bits(0x3f87_95a1);
+        let path = fixture("metadata_control.nam");
+        let system = SystemSnapshot::capture();
+        for (calibrate_input, normalise_output) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let engine = EngineShared::new();
+            engine.loader_running.store(true, Ordering::Release);
+            let request = LoadRequest {
+                path: crate::ipc::ModelPath::from_path(&path).expect("path"),
+                quality: 1.0,
+                kind: crate::nam::LoadKind::User,
+                calibrate_input,
+                normalise_output,
+            };
+            let outcome = load_model_blocking(
+                &system,
+                &engine,
+                request,
+                48_000,
+                crate::audio::MAX_MODEL_BLOCK,
+            );
+            let LoadOutcome::Loaded(loaded) = outcome else {
+                panic!("metadata_control.nam did not load");
+            };
+            let expected_input = if calibrate_input { INPUT_ADJ } else { 1.0 };
+            let expected_output = if normalise_output { OUTPUT_ADJ } else { 1.0 };
+            let context = format!("calibrate {calibrate_input}, normalise {normalise_output}");
+            assert_eq!(
+                loaded.input_mult_adj.to_bits(),
+                expected_input.to_bits(),
+                "{context}: input"
+            );
+            assert_eq!(
+                loaded.output_mult_adj.to_bits(),
+                expected_output.to_bits(),
+                "{context}: output"
+            );
+            assert_eq!(loaded.calibrate_input, calibrate_input, "{context}: flag");
+            assert_eq!(loaded.normalise_output, normalise_output, "{context}: flag");
+            assert_eq!(
+                loaded.facts.input_mult_adj.to_bits(),
+                expected_input.to_bits(),
+                "{context}: facts input"
+            );
+            assert_eq!(
+                loaded.facts.output_mult_adj.to_bits(),
+                expected_output.to_bits(),
+                "{context}: facts output"
+            );
+            assert_eq!(
+                loaded.facts.calibrate_input, calibrate_input,
+                "{context}: facts flag"
+            );
+            assert_eq!(
+                loaded.facts.normalise_output, normalise_output,
+                "{context}: facts flag"
+            );
+        }
     }
 
     #[test]

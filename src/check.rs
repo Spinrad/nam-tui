@@ -792,6 +792,22 @@ fn join_paths(paths: &[std::path::PathBuf]) -> String {
 mod tests {
     use super::*;
 
+    fn empty_config_dirs() -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "nam-tui-check-dirs-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        let models = root.join("models");
+        let irs = root.join("irs");
+        std::fs::create_dir_all(&models).expect("create models dir");
+        std::fs::create_dir_all(&irs).expect("create irs dir");
+        (root, models, irs)
+    }
+
     fn system_check(
         id: &'static str,
         section: &'static str,
@@ -839,6 +855,19 @@ mod tests {
                 "Kernel: unknown (cannot read /proc/sys/kernel/osrelease: denied)".to_string()
             )
         );
+    }
+
+    #[test]
+    fn kernel_level_accepts_6_3_and_newer_only() {
+        for (release, expected) in [
+            ("5.15", Level::Fail),
+            ("6.2", Level::Fail),
+            ("6.3", Level::Ok),
+            ("6.10", Level::Ok),
+            ("7.0", Level::Ok),
+        ] {
+            assert_eq!(kernel_level(release), expected, "{release}");
+        }
     }
 
     fn test_pcm(
@@ -913,20 +942,27 @@ mod tests {
 
     #[test]
     fn run_fails_for_an_absent_requested_device() {
+        let (root, models, irs) = empty_config_dirs();
         let config = Config {
             device: "hw:31,0".to_string(),
             check: true,
+            models_dirs: vec![models],
+            ir_dirs: vec![irs],
             ..Config::default()
         };
         let inputs = CheckInputs::detect(&config);
         assert!(!run(&config, &inputs), "{}", config.device);
+        std::fs::remove_dir_all(root).expect("cleanup");
     }
 
     #[test]
     fn run_passes_with_injected_host_data() {
+        let (root, models, irs) = empty_config_dirs();
         let config = Config {
             device: "hw:2,0".to_string(),
             check: true,
+            models_dirs: vec![models],
+            ir_dirs: vec![irs],
             ..Config::default()
         };
         let inputs = CheckInputs {
@@ -939,6 +975,7 @@ mod tests {
             system: SystemReport::new(Vec::new()),
         };
         assert!(run(&config, &inputs), "{}", config.device);
+        std::fs::remove_dir_all(root).expect("cleanup");
     }
 
     #[test]

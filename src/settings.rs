@@ -59,6 +59,8 @@ pub struct Settings {
     pub output_db: f32,
     pub quality: f32,
     pub bypass: bool,
+    pub calibrate_input: bool,
+    pub normalise_output: bool,
     pub gate_enabled: bool,
     pub gate_threshold_db: f32,
     pub gate_hysteresis_db: f32,
@@ -95,6 +97,8 @@ impl Default for Settings {
             output_db: 0.0,
             quality: 1.0,
             bypass: false,
+            calibrate_input: true,
+            normalise_output: true,
             gate_enabled: false,
             gate_threshold_db: -60.0,
             gate_hysteresis_db: 10.0,
@@ -300,6 +304,8 @@ impl Settings {
         controls.set_output_db(self.output_db);
         controls.set_quality(self.quality);
         controls.set_bypass(self.bypass);
+        controls.set_calibrate_input(self.calibrate_input);
+        controls.set_normalise_output(self.normalise_output);
         controls.set_gate_enabled(self.gate_enabled);
         controls.set_gate_threshold_db(self.gate_threshold_db);
         controls.set_gate_hysteresis_db(self.gate_hysteresis_db);
@@ -313,12 +319,17 @@ impl Settings {
             AdaptiveComputeMode::from_f32(self.adaptive_mode as f32)
         };
         controls.set_adaptive_mode(mode);
-        controls.set_slim_override(match self.slim_override {
+        controls.set_slim_override(self.quality_lock());
+        controls.set_cab_enabled(self.cab_enabled);
+    }
+
+    /// The saved quality lock as the engine's slim override.
+    pub fn quality_lock(&self) -> SlimOverride {
+        match self.slim_override {
             1 => SlimOverride::ForceFull,
             2 => SlimOverride::ForceLite,
             _ => SlimOverride::Auto,
-        });
-        controls.set_cab_enabled(self.cab_enabled);
+        }
     }
 }
 
@@ -467,6 +478,63 @@ mod tests {
     }
 
     #[test]
+    fn model_gain_switches_default_to_on_for_new_and_old_files() {
+        let defaults = Settings::default();
+        assert!(defaults.calibrate_input);
+        assert!(defaults.normalise_output);
+        let controls = Controls::new();
+        assert!(controls.calibrate_input());
+        assert!(controls.normalise_output());
+
+        let path =
+            std::env::temp_dir().join(format!("nam-tui-gain-old-{}.json", std::process::id()));
+        std::fs::write(&path, br#"{"version":1,"device":"hw:1,0","input_db":-3.0}"#)
+            .expect("write");
+        let loaded = Settings::load_from(&path).expect("load").expect("present");
+        assert!(loaded.calibrate_input);
+        assert!(loaded.normalise_output);
+        loaded.apply_to_controls(&controls);
+        assert!(controls.calibrate_input());
+        assert!(controls.normalise_output());
+        std::fs::remove_file(&path).expect("cleanup");
+    }
+
+    #[test]
+    fn model_gain_switches_round_trip_through_settings_and_presets() {
+        let root =
+            std::env::temp_dir().join(format!("nam-tui-gain-round-trip-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("dir");
+        let settings = Settings {
+            calibrate_input: false,
+            normalise_output: false,
+            ..Settings::default()
+        };
+        let path = root.join("settings.json");
+        settings.save_to(&path).expect("save settings");
+        let loaded = Settings::load_from(&path).expect("load").expect("present");
+        assert!(!loaded.calibrate_input);
+        assert!(!loaded.normalise_output);
+        let controls = Controls::new();
+        loaded.apply_to_controls(&controls);
+        assert!(!controls.calibrate_input());
+        assert!(!controls.normalise_output());
+
+        settings
+            .save_preset(Some(&root), "gains")
+            .expect("save preset");
+        let preset = Settings::load_preset(Some(&root), "gains")
+            .expect("load preset")
+            .expect("present");
+        assert!(!preset.calibrate_input);
+        assert!(!preset.normalise_output);
+        let preset_controls = Controls::new();
+        preset.apply_to_controls(&preset_controls);
+        assert!(!preset_controls.calibrate_input());
+        assert!(!preset_controls.normalise_output());
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
     fn save_load_and_file_hash_edge_cases() {
         let root =
             std::env::temp_dir().join(format!("nam-tui-settings-edge-{}", std::process::id()));
@@ -603,6 +671,8 @@ mod persistence_tests {
             output_db: 1.0,
             quality: 1.0,
             bypass: false,
+            calibrate_input: true,
+            normalise_output: true,
             gate_enabled: true,
             gate_threshold_db: -58.0,
             gate_hysteresis_db: 10.0,
@@ -637,6 +707,8 @@ mod persistence_tests {
             output_db: 2.5,
             quality: 0.5,
             bypass: true,
+            calibrate_input: false,
+            normalise_output: false,
             gate_enabled: true,
             gate_threshold_db: -45.0,
             gate_hysteresis_db: 6.0,
@@ -670,6 +742,8 @@ mod persistence_tests {
         assert_eq!(actual.output_db, expected.output_db);
         assert_eq!(actual.quality, expected.quality);
         assert_eq!(actual.bypass, expected.bypass);
+        assert_eq!(actual.calibrate_input, expected.calibrate_input);
+        assert_eq!(actual.normalise_output, expected.normalise_output);
         assert_eq!(actual.gate_enabled, expected.gate_enabled);
         assert_eq!(actual.gate_threshold_db, expected.gate_threshold_db);
         assert_eq!(actual.gate_hysteresis_db, expected.gate_hysteresis_db);

@@ -12,6 +12,8 @@ impl App {
                 let bypass = self.engine.controls.bypass();
                 self.engine.controls.set_bypass(!bypass);
             }
+            (Page::Amp, 4) => self.toggle_calibrate_input(),
+            (Page::Amp, 5) => self.toggle_normalise_output(),
             (Page::Dsp, 0) => {
                 let enabled = self.engine.controls.gate_enabled();
                 self.engine.controls.set_gate_enabled(!enabled);
@@ -92,6 +94,10 @@ impl App {
                 self.details_open = true;
                 self.details_scroll = 0;
             }
+            // With `is_empty()` replaced by false, an empty list falls through
+            // to the final arm, which opens the same save popup; the two are
+            // equivalent. The true mutant is caught by loading a non-empty
+            // row 0, and the final arm by an out-of-range selection.
             (Page::Presets, 0) if self.presets.is_empty() => self.open_preset_save(),
             (Page::Presets, _) if self.selected_control < self.presets.len() => {
                 self.load_preset(self.selected_control);
@@ -123,6 +129,8 @@ impl App {
                 let bypass = self.engine.controls.bypass();
                 self.engine.controls.set_bypass(!bypass);
             }
+            (Page::Amp, 4) => self.toggle_calibrate_input(),
+            (Page::Amp, 5) => self.toggle_normalise_output(),
             (Page::Dsp, 0) => {
                 let enabled = self.engine.controls.gate_enabled();
                 self.engine.controls.set_gate_enabled(!enabled);
@@ -201,5 +209,17 @@ impl App {
             (Page::Audio, 7) => self.activate_page(),
             _ => {}
         }
+    }
+
+    fn toggle_calibrate_input(&mut self) {
+        let enabled = self.engine.controls.calibrate_input();
+        self.engine.controls.set_calibrate_input(!enabled);
+        self.status = format!("Calibrate input: {}", if enabled { "off" } else { "on" });
+    }
+
+    fn toggle_normalise_output(&mut self) {
+        let enabled = self.engine.controls.normalise_output();
+        self.engine.controls.set_normalise_output(!enabled);
+        self.status = format!("Normalise output: {}", if enabled { "off" } else { "on" });
     }
 }

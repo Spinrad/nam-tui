@@ -359,6 +359,8 @@ pub struct Telemetry {
     pub model_quality_count: AtomicU8,
     pub model_input_mult_adj: AtomicU32,
     pub model_output_mult_adj: AtomicU32,
+    pub model_calibrate_input: AtomicBool,
+    pub model_normalise_output: AtomicBool,
     pub oversample_factor: AtomicU8,
     pub oversample_latency_frames: AtomicU32,
     pub resampler_latency_frames: AtomicU32,
@@ -462,6 +464,8 @@ impl Telemetry {
             model_quality_count: AtomicU8::new(0),
             model_input_mult_adj: AtomicU32::new(f32::to_bits(1.0)),
             model_output_mult_adj: AtomicU32::new(f32::to_bits(1.0)),
+            model_calibrate_input: AtomicBool::new(false),
+            model_normalise_output: AtomicBool::new(false),
             oversample_factor: AtomicU8::new(0),
             oversample_latency_frames: AtomicU32::new(0),
             resampler_latency_frames: AtomicU32::new(0),
@@ -613,6 +617,8 @@ impl Telemetry {
             .store(f32::to_bits(1.0), Ordering::Relaxed);
         self.model_output_mult_adj
             .store(f32::to_bits(1.0), Ordering::Relaxed);
+        self.model_calibrate_input.store(false, Ordering::Relaxed);
+        self.model_normalise_output.store(false, Ordering::Relaxed);
     }
 
     /// Restarts the block-time statistics for a new audio session.  Event

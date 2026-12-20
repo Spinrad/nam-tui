@@ -34,10 +34,10 @@ What is checked, and how to check it again: [How we know it works](docs/engineer
 
 | Version | Channel | What's in it | Files |
 |---|---|---|---|
-| [**0.3.0-dev.4**](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0-dev.4) "Finländaren" | Pre-release (beta) | A latency tracer (`--trace`, opened in Perfetto), the delays of the IR and the resampler measured at load, the model's training delay on the Model page, command-line options that no longer stick, and a page on how we know it works. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev.4/nam-tui-0.3.0-dev.4-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev.4/nam-tui-0.3.0-dev.4-linux-x86_64.tar.gz.sha256) |
+| [**0.3.0-dev.5**](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0-dev.5) "Finländaren" | Pre-release (beta) | `--render-wav`, which runs a WAV file through the chain with no sound card; switches for the model's calibration and normalisation on the Amp page; fixes to the quality governor and to model crossfades. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev.5/nam-tui-0.3.0-dev.5-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev.5/nam-tui-0.3.0-dev.5-linux-x86_64.tar.gz.sha256) |
 | [**0.2.1**](https://github.com/Spinrad/nam-tui/releases/tag/v0.2.1) "El Finlandés" | Stable | Settled, but it still clicks when you change the cabinet IR. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.2.1/nam-tui-0.2.1-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.2.1/nam-tui-0.2.1-linux-x86_64.tar.gz.sha256) |
 
-**0.3.0-dev.4** is the version this README describes, and the quickest way to
+**0.3.0-dev.5** is the version this README describes, and the quickest way to
 find out what your kernel really thinks of you. **0.2.1** is the one to take if
 you want something settled; its own README is
 [here](https://github.com/Spinrad/nam-tui/blob/v0.2.1/README.md). Older
@@ -87,6 +87,9 @@ Every page, the Model page included, is also available as plain text in
   lock.
 - Presets (model, IR, gains, gate, real-time and latency settings), and
   settings that persist between sessions.
+- `--render-wav` runs a WAV file through the same chain as a session, with no
+  sound card: to try a model or a setting on a recording, or to reamp a DI
+  track.
 
 **Knowing your model** (new in 0.3.0-dev.3)
 
@@ -154,17 +157,19 @@ Every page, the Model page included, is also available as plain text in
 - Two identical interfaces get names such as `U192k` and `U192k_1` in the
   order they are detected, so a saved name may point to the other unit after
   replugging.
-- The model's calibration is not adjustable yet. nam-tui applies two gains
-  read from each model's metadata, and nothing turns them off: an input gain
-  that assumes a 12 dBu interface, and an output normalisation to a loudness
-  of −18 dB. The Model page shows both; the Input and Output settings of the
-  Amp page come on top of them. On 136 recent `.nam` files, the input gain
+- The model's calibration is only on or off. nam-tui applies two gains read
+  from each model's metadata: an input gain that assumes a 12 dBu interface,
+  and an output normalisation to a loudness of −18 dB. Both are on by
+  default; Calibrate input and Normalise output, on the Amp page, turn them
+  off. The level your interface really reaches at 0 dBFS cannot be entered
+  yet. The Model page shows what is applied; the Input and Output settings
+  of the Amp page come on top. On one collection of 136 recent `.nam` files,
+  measured in December 2026 (the files are not ours to share), the input gain
   was not zero for 83 of them and ranged from −7.0 to +4.5 dB; the output gain
   ranged from −9.8 to +18.3 dB. The input gain sits before the model, so it
   changes how hard the model is driven: the sound, not only the volume. Other
   NAM hosts may apply different gains, or none, so the same model can sound
-  different there. Switches for both come before 0.3.0 (see the
-  [roadmap](docs/ROADMAP.md)).
+  different there.
 - No silence detection, and the noise gate is a plain gate, not the musical
   gate of NeuralAmpModeler-rs.
 - Without a model loaded, the sound passes through, but the input meter and
@@ -224,18 +229,18 @@ so in its log (`l`).
 
 ## Install from a release
 
-For 0.3.0-dev.4. Replace `<CARD>` with your card's name, the one in brackets
+For 0.3.0-dev.5. Replace `<CARD>` with your card's name, the one in brackets
 in the output of `--list-devices`, for example `U192k` for a Behringer
-UMC202HD. For 0.2.1, replace every `0.3.0-dev.4` below with `0.2.1`, and give
+UMC202HD. For 0.2.1, replace every `0.3.0-dev.5` below with `0.2.1`, and give
 `--device` the full name, such as `hw:CARD=U192k,DEV=0`: 0.2.1 does not take
 short names.
 
 ```sh
-curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev.4/nam-tui-0.3.0-dev.4-linux-x86_64.tar.gz
-curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev.4/nam-tui-0.3.0-dev.4-linux-x86_64.tar.gz.sha256
-sha256sum -c nam-tui-0.3.0-dev.4-linux-x86_64.tar.gz.sha256
-tar -xzf nam-tui-0.3.0-dev.4-linux-x86_64.tar.gz
-cd nam-tui-0.3.0-dev.4-linux-x86_64
+curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev.5/nam-tui-0.3.0-dev.5-linux-x86_64.tar.gz
+curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev.5/nam-tui-0.3.0-dev.5-linux-x86_64.tar.gz.sha256
+sha256sum -c nam-tui-0.3.0-dev.5-linux-x86_64.tar.gz.sha256
+tar -xzf nam-tui-0.3.0-dev.5-linux-x86_64.tar.gz
+cd nam-tui-0.3.0-dev.5-linux-x86_64
 ./nam-tui --list-devices
 ./nam-tui --check --device <CARD>
 ./run.sh --device <CARD>
@@ -284,7 +289,7 @@ requires.
 carries its own README and toolchain file.
 
 ```sh
-git checkout v0.2.1      # or v0.3.0-dev.4
+git checkout v0.2.1      # or v0.3.0-dev.5
 cargo build --release
 ```
 
@@ -339,8 +344,8 @@ card's name.
    number (`4`), either one followed by a device number (`U192k,1`), or a full
    ALSA name (`hw:CARD=U192k,DEV=0`). Prefer the name: numbers move when
    another audio device appears. The default, `hw:0,0`, is often the built-in
-   sound card. Once a card has run, nam-tui remembers it, in the form you gave,
-   so give the name and you only need `--device` the first time.
+   sound card. Once a card has run, nam-tui remembers it as a full `hw:`
+   string, so give the name and you only need `--device` the first time.
 
 2. Check your system. The report tells you what stands between you and low
    latency, and what to do about it. Spoiler: usually the kernel.
@@ -355,7 +360,8 @@ card's name.
    and can be repeated. Create them first:
 
    ```sh
-   mkdir -p ~/.local/share/nam/models ~/.local/share/nam/irs
+   mkdir -p ~/.local/share/nam/models \
+     "${XDG_DATA_HOME:-$HOME/.local/share}/nam/irs"
    ```
 
    nam-tui ships no models. Captures are shared on
@@ -429,23 +435,25 @@ The main options:
 --list-devices       List ALSA cards and hardware PCMs
 --metrics-json PATH  Write per-stage timings as JSON
 --trace PATH         Record when each stage of each block ends, as TSV
---trace-seconds N    How long --trace records (1-300, default: 10)
+--trace-seconds N    How long --trace records (1-300, default: 10); at most
+                     64 MiB of trace: longer is refused at small periods
 --trace-report PATH  Print the summary of a --trace file
 --trace-export PATH  Write a --trace file as Perfetto JSON to stdout
 --bench              Offline benchmark, no audio device needed
+--render-wav IN OUT  Run a WAV file through the chain, no audio device needed
 ```
 
-`--check`, `--list-devices`, `--bench`, `--trace-report` and `--trace-export`
-exclude each other.
+`--check`, `--list-devices`, `--bench`, `--trace-report`, `--trace-export`
+and `--render-wav` exclude each other.
 `--trace` cannot be combined with `--metrics`, `--metrics-json` or any of
-these five options. `--rt-cpu` needs
+these six options. `--rt-cpu` needs
 `--rt-hardening` and is refused with `--no-rt`. Options apply to the session
 only; only the device is saved. nam-tui exits with 0 on success and 1 on an
 error or a failed check. `nam-tui --help` lists every option.
 
 ## Benchmark and metrics
 
-The benchmark runs without ALSA, so it works on any machine:
+The benchmark runs without ALSA, so it needs no sound card:
 
 ```sh
 nam-tui --bench --model model.nam
@@ -505,6 +513,57 @@ While a session records a trace, the title of the screen shows `TRACE`, then
 `TRACE full` when the buffer is full, or `TRACE stopped` after an audio
 restart. The Log view (`l`) says where the file will be written; nam-tui
 writes it when it quits.
+
+## Rendering a WAV file
+
+`--render-wav` runs a WAV file through the chain of a session, block by
+block, and writes what comes out. It opens no sound card, so it works without
+one, on any machine that meets the requirements above:
+
+```sh
+nam-tui --render-wav di.wav out.wav
+nam-tui --render-wav di.wav out.wav --model amp.nam --ir cab.wav
+nam-tui --render-wav di.wav out.wav --preset clean --period 64
+```
+
+The input is a 48 kHz WAV file, in 16, 24 or 32-bit integer PCM or in 32-bit
+float. nam-tui reads one channel: channels count from 0, up to 31, and the
+one used is `--input-channel`, else the one of the preset or of the
+settings, 0 by default. For a mono DI, give `--input-channel 0` if another
+channel is saved. Other sample rates are refused rather than resampled:
+convert the file first, with sox or ffmpeg for example. The output is a mono
+32-bit float WAV with as many frames as the input.
+
+The settings come from `settings.json`, or from the preset given with
+`--preset`, which replaces them; then `--model`, `--models-dir`, `--ir`,
+`--period` and `--input-channel` override them. The model is the one given
+with `--model`, else the preset's, else the saved one, else the first one
+found in the model folders, in name order. Without `--ir`, the IR is the
+preset's, or none if the preset has none; without a preset, the saved one.
+It is used if the cabinet is on. Gains, gate, oversampling, quality and its
+lock, activations, IR normalization and bypass are those of the settings or
+of the preset. `--rate 48000` is accepted, as it changes nothing; any other
+option is refused, since it would have no effect, and `settings.json` is
+never written.
+
+The output is what a session with these settings would play, with two
+differences: adaptive compute is off, because it depends on timing, and the
+model and the cabinet are in place before the first block, so nothing fades
+in. With the same input, settings and binary, on the same machine, two runs
+write the same file, bit for bit. Only the noise gate depends on `--period`:
+it measures the input once per block, so the period changes when it opens
+and closes.
+
+The model's input calibration and output normalisation are on or off as in
+the settings or the preset; `--raw-model-gains` leaves both out. Samples
+beyond ±1.0 are clipped,
+as the sound card would clip them, and counted in a warning. The output is
+not shifted back: the latency of the chain (resampler or oversampling, and
+cabinet) delays it by the number of frames the summary shows, and as many
+are lost at the end; add some silence at the end of the input to keep them.
+The model's own delay is not counted. The summary also gives the model, the
+cabinet, the model gains, the peak of the output after clipping, and the
+number of clipped samples.
 
 ## Troubleshooting
 

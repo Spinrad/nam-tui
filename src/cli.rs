@@ -65,6 +65,14 @@ pub struct Config {
     pub bench: bool,
     pub bench_json: Option<PathBuf>,
     pub bench_cpu: Option<usize>,
+    pub render_wav: Option<(PathBuf, PathBuf)>,
+    pub preset: Option<String>,
+    pub render_ir: Option<PathBuf>,
+    pub raw_model_gains: bool,
+    /// Option names seen by the last parse, in command-line order.  Only the
+    /// render mode needs them: every option it does not accept is refused by
+    /// name rather than ignored.
+    pub given_options: Vec<String>,
     pub cli_overrides: CliOverrides,
 }
 
@@ -98,6 +106,11 @@ impl Default for Config {
             bench: false,
             bench_json: None,
             bench_cpu: None,
+            render_wav: None,
+            preset: None,
+            render_ir: None,
+            raw_model_gains: false,
+            given_options: Vec::new(),
             cli_overrides: CliOverrides::default(),
         }
     }
@@ -134,21 +147,33 @@ impl Config {
             self.bench,
             self.trace_report.is_some(),
             self.trace_export.is_some(),
+            self.render_wav.is_some(),
         ) {
-            (false, false, false, false, false) => Ok(Mode::Run),
-            (true, false, false, false, false) => Ok(Mode::Check),
-            (false, true, false, false, false) => Ok(Mode::ListDevices),
-            (false, false, true, false, false) => Ok(Mode::Bench),
-            (false, false, false, true, false) => Ok(Mode::TraceReport),
-            (false, false, false, false, true) => Ok(Mode::TraceExport),
+            (false, false, false, false, false, false) => Ok(Mode::Run),
+            (true, false, false, false, false, false) => Ok(Mode::Check),
+            (false, true, false, false, false, false) => Ok(Mode::ListDevices),
+            (false, false, true, false, false, false) => Ok(Mode::Bench),
+            (false, false, false, true, false, false) => Ok(Mode::TraceReport),
+            (false, false, false, false, true, false) => Ok(Mode::TraceExport),
+            (false, false, false, false, false, true) => Ok(Mode::RenderWav),
             _ => Err(AppError::usage(
-                "choose one of --check, --list-devices, --bench, --trace-report and --trace-export",
+                "choose one of --check, --list-devices, --bench, --trace-report, --trace-export and --render-wav",
             )),
         }
     }
 
     pub fn validate(&mut self) -> Result<()> {
-        self.mode()?;
+        if self.render_wav.is_some() {
+            self.validate_render()?;
+            self.mode()?;
+        } else {
+            self.mode()?;
+            if self.preset.is_some() || self.render_ir.is_some() || self.raw_model_gains {
+                return Err(AppError::cli(
+                    "--preset, --ir and --raw-model-gains only work with --render-wav",
+                ));
+            }
+        }
         if self.json && !self.check {
             return Err(AppError::cli("--json is only valid with --check"));
         }
@@ -214,6 +239,9 @@ impl Config {
                 ));
             }
             let capacity = trace_capacity(self.trace_seconds, self.rate, self.period);
+            // `capacity.bytes` is always a multiple of 16 * 11 = 176, while
+            // 67,108,864 is not a multiple of 176, so equality never happens
+            // and `>` is equivalent to `>=`.
             if capacity.bytes > TRACE_LIMIT_BYTES {
                 let mib = capacity.bytes.div_ceil(1024 * 1024);
                 let max_seconds = (1..=self.trace_seconds)
@@ -233,6 +261,28 @@ impl Config {
         }
         Ok(())
     }
+
+    fn validate_render(&self) -> Result<()> {
+        const ACKNOWLEDGED: [&str; 9] = [
+            "--render-wav",
+            "--preset",
+            "--ir",
+            "--raw-model-gains",
+            "--model",
+            "--models-dir",
+            "--period",
+            "--input-channel",
+            "--rate",
+        ];
+        for option in &self.given_options {
+            if !ACKNOWLEDGED.contains(&option.as_str()) {
+                return Err(AppError::cli(format!(
+                    "{option} has no effect with --render-wav"
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,6 +291,7 @@ pub enum Mode {
     Check,
     ListDevices,
     Bench,
+    RenderWav,
     TraceReport,
     TraceExport,
 }
@@ -271,6 +322,7 @@ where
 {
     let args: Vec<OsString> = args.into_iter().collect();
     let base_periods = (config.buffer / config.period.max(1)).clamp(2, 8);
+    config.given_options.clear();
     let mut buffer_override: Option<u32> = None;
     let mut periods_override: Option<u32> = None;
     let mut period_override = false;
@@ -289,13 +341,13 @@ where
             return Ok(ParseOutcome::Version);
         }
 
-        let (name, inline_value) = match text.split_once('=') {
+        let (name, mut inline_value) = match text.split_once('=') {
             Some((name, value)) => (name, Some(OsString::from(value))),
             None => (text, None),
         };
 
         let mut take_value = |what: &str| -> Result<OsString> {
-            if let Some(value) = inline_value.clone() {
+            if let Some(value) = inline_value.take() {
                 if value.is_empty() {
                     return Err(AppError::usage(format!("empty value for {what}")));
                 }
@@ -306,6 +358,7 @@ where
                 .cloned()
                 .ok_or_else(|| AppError::usage(format!("missing value for {what}")))
         };
+        config.given_options.push(name.to_string());
 
         match name {
             "--device" => {
@@ -415,6 +468,22 @@ where
                 let value = take_value("--bench-cpu")?;
                 config.bench_cpu = Some(parse_u32(&value, "--bench-cpu")? as usize);
             }
+            "--render-wav" => {
+                let input = take_value("--render-wav")?;
+                let output = take_value("--render-wav")?;
+                config.render_wav = Some((PathBuf::from(input), PathBuf::from(output)));
+            }
+            "--preset" => {
+                let value = take_value("--preset")?;
+                config.preset = Some(value.to_string_lossy().into_owned());
+            }
+            "--ir" => {
+                let value = take_value("--ir")?;
+                config.render_ir = Some(PathBuf::from(value));
+            }
+            "--raw-model-gains" => {
+                config.raw_model_gains = true;
+            }
             other => {
                 return Err(AppError::usage(format!(
                     "unknown option \"{other}\" (see --help)"
@@ -480,13 +549,20 @@ where
     I: IntoIterator<Item = OsString>,
 {
     match parse_args(args, Config::default())? {
-        ParseOutcome::Run(mut config) => match config.mode()? {
-            Mode::TraceReport | Mode::TraceExport => {
-                config.validate()?;
-                Ok(Some(config))
+        ParseOutcome::Run(mut config) => {
+            if config.render_wav.is_some() {
+                // The render mode reads the saved settings and reports its own
+                // option conflicts there, so it is not a standalone mode.
+                return Ok(None);
             }
-            _ => Ok(None),
-        },
+            match config.mode()? {
+                Mode::TraceReport | Mode::TraceExport => {
+                    config.validate()?;
+                    Ok(Some(config))
+                }
+                _ => Ok(None),
+            }
+        }
         ParseOutcome::Help | ParseOutcome::Version => Ok(None),
     }
 }
@@ -550,12 +626,20 @@ OPTIONS:
   --metrics-json PATH Enable timers and write a JSON snapshot
                       (implies --metrics)
   --trace PATH         Record when each stage of each block ends, as TSV
-  --trace-seconds N    How long --trace records (1-300, default: 10)
+  --trace-seconds N    How long --trace records (1-300, default: 10); at most
+                       64 MiB of trace: longer is refused at small periods
   --trace-report PATH  Print the summary of a --trace file
   --trace-export PATH  Write a --trace file as Perfetto JSON to stdout
   --bench             Offline benchmark, no audio device needed
   --bench-json PATH   Write the benchmark result as JSON (implies --bench)
   --bench-cpu N       Pin the benchmark thread to CPU N
+  --render-wav IN OUT Process the WAV file IN through the same chain as a
+                      session and write OUT (32-bit float, mono); no audio
+                      device needed
+  --preset NAME       With --render-wav, start from a saved preset
+  --ir PATH           With --render-wav, the cabinet IR
+  --raw-model-gains   With --render-wav, leave out the model's input
+                      calibration and output normalisation
   -h, --help          Show this help
   -V, --version       Show the version
 
@@ -563,7 +647,7 @@ Saved settings (settings.json) replace these defaults; options given on the
 command line replace both for this session and are not saved, except --device.
 
 Default models: ~/.local/share/nam/models
-Default IRs: ~/.local/share/nam/irs
+Default IRs: $XDG_DATA_HOME/nam/irs (by default ~/.local/share/nam/irs)
 Settings: $XDG_CONFIG_HOME/nam-tui/settings.json
           (or ~/.config/nam-tui/settings.json)
 Presets: $XDG_CONFIG_HOME/nam-tui/presets
@@ -776,7 +860,7 @@ mod tests {
             let error = parse(arguments).expect_err("combined modes");
             assert_eq!(
                 error.to_string(),
-                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report and --trace-export"
+                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export and --render-wav"
             );
         }
     }
@@ -899,9 +983,9 @@ mod tests {
         let help = help_text();
         assert!(help
             .contains("  --trace PATH         Record when each stage of each block ends, as TSV"));
-        assert!(
-            help.contains("  --trace-seconds N    How long --trace records (1-300, default: 10)")
-        );
+        assert!(help.contains(
+            "  --trace-seconds N    How long --trace records (1-300, default: 10); at most\n                       64 MiB of trace: longer is refused at small periods"
+        ));
         assert!(help.contains("  --trace-report PATH  Print the summary of a --trace file"));
         assert!(
             help.contains("  --trace-export PATH  Write a --trace file as Perfetto JSON to stdout")
@@ -982,6 +1066,63 @@ mod tests {
     }
 
     #[test]
+    fn validate_accepts_1024_frames_and_rejects_1025() {
+        let mut config = Config {
+            period: 1024,
+            buffer: 2048,
+            ..Config::default()
+        };
+        config.validate().expect("period 1024 is accepted");
+        config.period = 1025;
+        let error = config.validate().expect_err("period 1025 is rejected");
+        assert!(error.to_string().contains("maximum block size"), "{error}");
+    }
+
+    #[test]
+    fn validate_accepts_eight_periods_and_rejects_the_next_frame() {
+        let mut config = Config {
+            period: 128,
+            buffer: 1024,
+            ..Config::default()
+        };
+        config.validate().expect("buffer 1024 is accepted");
+        config.buffer = 1025;
+        let error = config.validate().expect_err("buffer 1025 is rejected");
+        assert!(
+            error.to_string().contains("must not exceed eight periods"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn validate_accepts_channel_31_and_rejects_32() {
+        let mut config = Config {
+            input_channel: 31,
+            ..Config::default()
+        };
+        config.validate().expect("channel 31 is accepted");
+        config.input_channel = 32;
+        let error = config.validate().expect_err("channel 32 is rejected");
+        assert!(error.to_string().contains("between 0 and 31"), "{error}");
+    }
+
+    #[test]
+    fn validate_accepts_63_trace_seconds_at_period_8_and_rejects_64() {
+        let mut config = Config {
+            period: 8,
+            buffer: 16,
+            trace: Some(PathBuf::from("trace.tsv")),
+            trace_seconds: 63,
+            trace_seconds_given: true,
+            ..Config::default()
+        };
+        config.validate().expect("63 seconds fit the limit");
+        config.trace_seconds = 64;
+        let error = config.validate().expect_err("64 seconds exceed the limit");
+        assert!(error.to_string().contains("at most 63 seconds"), "{error}");
+    }
+
+    #[test]
     fn validate_canonicalizes_every_device_form() {
         for (input, expected) in [
             ("4", "hw:4,0"),
@@ -1013,5 +1154,122 @@ mod tests {
             parse_from([OsString::from("-V")]).expect("version"),
             ParseOutcome::Version
         ));
+    }
+
+    #[test]
+    fn render_wav_is_a_mode_of_its_own() {
+        let config = parse(&["--render-wav", "in.wav", "out.wav"]).expect("render mode");
+        assert_eq!(config.mode().expect("mode"), Mode::RenderWav);
+        assert_eq!(
+            config.render_wav,
+            Some((PathBuf::from("in.wav"), PathBuf::from("out.wav")))
+        );
+        let config = parse(&["--render-wav=in.wav", "out.wav"]).expect("inline input");
+        assert_eq!(
+            config.render_wav,
+            Some((PathBuf::from("in.wav"), PathBuf::from("out.wav")))
+        );
+    }
+
+    #[test]
+    fn render_wav_refuses_every_option_that_does_not_apply() {
+        for arguments in [
+            &["--device", "hw:0,0"][..],
+            &["--buffer", "512"][..],
+            &["--periods", "3"][..],
+            &["--no-rt"][..],
+            &["--rt-hardening"][..],
+            &["--rt-cpu", "3"][..],
+            &["--rt-priority", "55"][..],
+            &["--metrics"][..],
+            &["--metrics-json", "/tmp/metrics.json"][..],
+            &["--trace", "/tmp/trace.tsv"][..],
+            &["--trace-seconds", "5"][..],
+            &["--bench"][..],
+            &["--bench-json", "/tmp/bench.json"][..],
+            &["--bench-cpu", "2"][..],
+            &["--check"][..],
+            &["--list-devices"][..],
+            &["--trace-report", "t.tsv"][..],
+            &["--trace-export", "t.tsv"][..],
+            &["--json"][..],
+            &["--ir-dir", "/tmp/irs"][..],
+        ] {
+            let option = arguments[0];
+            let mut args = vec!["--render-wav", "in.wav", "out.wav"];
+            args.extend_from_slice(arguments);
+            let error = parse(&args).expect_err(option);
+            assert_eq!(
+                error.to_string(),
+                format!("{option} has no effect with --render-wav")
+            );
+        }
+    }
+
+    #[test]
+    fn preset_ir_and_raw_gains_need_render_wav() {
+        for args in [
+            &["--preset", "clean"][..],
+            &["--ir", "/tmp/ir.wav"][..],
+            &["--raw-model-gains"][..],
+        ] {
+            let error = parse(args).expect_err(args[0]);
+            assert_eq!(
+                error.to_string(),
+                "--preset, --ir and --raw-model-gains only work with --render-wav"
+            );
+        }
+    }
+
+    #[test]
+    fn render_wav_accepts_its_own_options_and_the_host_rate() {
+        let config = parse(&[
+            "--render-wav",
+            "in.wav",
+            "out.wav",
+            "--rate",
+            "48000",
+            "--preset",
+            "clean",
+            "--ir",
+            "/tmp/ir.wav",
+            "--raw-model-gains",
+            "--models-dir",
+            "/tmp/models",
+            "--period",
+            "64",
+            "--input-channel",
+            "2",
+        ])
+        .expect("render options");
+        assert_eq!(config.mode().expect("mode"), Mode::RenderWav);
+        assert_eq!(config.preset.as_deref(), Some("clean"));
+        assert_eq!(config.render_ir, Some(PathBuf::from("/tmp/ir.wav")));
+        assert!(config.raw_model_gains);
+        assert_eq!(config.models_dirs, vec![PathBuf::from("/tmp/models")]);
+        assert_eq!(config.period, 64);
+        assert_eq!(config.input_channel, 2);
+        assert_eq!(config.rate, 48_000);
+    }
+
+    #[test]
+    fn render_wav_help_lines_are_exact_and_fit() {
+        let help = help_text();
+        let expected = concat!(
+            "  --render-wav IN OUT Process the WAV file IN through the same chain as a\n",
+            "                      session and write OUT (32-bit float, mono); no audio\n",
+            "                      device needed\n",
+            "  --preset NAME       With --render-wav, start from a saved preset\n",
+            "  --ir PATH           With --render-wav, the cabinet IR\n",
+            "  --raw-model-gains   With --render-wav, leave out the model's input\n",
+            "                      calibration and output normalisation\n",
+        );
+        assert!(help.contains(expected), "{help}");
+        let bench = "  --bench-cpu N       Pin the benchmark thread to CPU N\n";
+        let position = help.find(bench).expect("bench lines");
+        assert_eq!(
+            &help[position + bench.len()..position + bench.len() + expected.len()],
+            expected
+        );
     }
 }

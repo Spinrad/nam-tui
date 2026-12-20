@@ -57,6 +57,8 @@ pub enum LoadKind {
     User,
     /// Reload of the same model to apply a quality-scale change.
     Quality,
+    /// Reload of the same model to apply changed gain switches.
+    GainSwitches,
 }
 
 #[derive(Clone, Copy)]
@@ -64,6 +66,8 @@ pub struct LoadRequest {
     pub path: ModelPath,
     pub quality: f32,
     pub kind: LoadKind,
+    pub calibrate_input: bool,
+    pub normalise_output: bool,
 }
 
 impl LoadedNam {
@@ -117,6 +121,8 @@ impl LoadedNam {
             quality: 1.0,
             input_mult_adj: 1.0,
             output_mult_adj: 1.0,
+            calibrate_input: true,
+            normalise_output: true,
             architecture: "Linear".to_string(),
             topology: "test".to_string(),
             dispatch_profile: "specialized",
@@ -267,6 +273,10 @@ pub struct ModelFacts {
     pub quality_count: u8,
     pub input_mult_adj: f32,
     pub output_mult_adj: f32,
+    /// True when the input calibration gain was applied at load.
+    pub calibrate_input: bool,
+    /// True when the output normalisation gain was applied at load.
+    pub normalise_output: bool,
 }
 
 impl ModelFacts {
@@ -291,6 +301,8 @@ impl ModelFacts {
             quality_count: 0,
             input_mult_adj: 1.0,
             output_mult_adj: 1.0,
+            calibrate_input: false,
+            normalise_output: false,
         }
     }
 }
@@ -318,6 +330,10 @@ pub struct LoadedNam {
     pub quality: f32,
     pub input_mult_adj: f32,
     pub output_mult_adj: f32,
+    /// True when the input calibration gain was applied at load.
+    pub calibrate_input: bool,
+    /// True when the output normalisation gain was applied at load.
+    pub normalise_output: bool,
     pub architecture: String,
     pub topology: String,
     pub dispatch_profile: &'static str,

@@ -227,6 +227,8 @@ impl ModelPath {
 #[allow(clippy::large_enum_variant)]
 pub enum AudioCommand {
     LoadModel(ModelPath),
+    /// Reload the playing model at its applied quality.
+    ReloadModel,
     /// Apply `EngineShared::pending_config` and reopen the ALSA streams.
     Reconfigure,
     Quit,

@@ -1,7 +1,7 @@
 Every screen below is drawn by the test suite from made-up data: test models, a test sound card and a made-up System report. It shows the layout, not a real machine.
 
 == Amp ==
-┌─────────────────── nam-tui 0.3.0-dev.4 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.5 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -13,8 +13,8 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 │ Output   -8.6 dB  ██████████████░░ ││   Output           +3.0 dB                                 │
 │ Clip 0/0  •  OS 4x  •  CAB on      ││   Quality          fixed                                   │
 │ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Bypass           OFF                                     │
-│ ┌ DSP load — 9.1% avg ───────────┐ ││                                                            │
-│ │                                │ ││                                                            │
+│ ┌ DSP load — 9.1% avg ───────────┐ ││   Calibrate input  ON                                      │
+│ │                                │ ││   Normalise output ON                                      │
 │ │                                │ ││                                                            │
 │ │                                │ ││                                                            │
 │ │                                │ ││                                                            │
@@ -33,7 +33,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == DSP ==
-┌─────────────────── nam-tui 0.3.0-dev.4 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.5 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -65,7 +65,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Cabinet ==
-┌─────────────────── nam-tui 0.3.0-dev.4 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.5 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -97,7 +97,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Audio ==
-┌─────────────────── nam-tui 0.3.0-dev.4 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.5 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -129,7 +129,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Model ==
-┌─────────────────── nam-tui 0.3.0-dev.4 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.5 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -161,7 +161,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Presets ==
-┌─────────────────── nam-tui 0.3.0-dev.4 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.5 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -193,7 +193,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == System ==
-┌─────────────────── nam-tui 0.3.0-dev.4 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.5 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │

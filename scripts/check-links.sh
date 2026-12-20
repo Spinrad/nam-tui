@@ -7,7 +7,9 @@ usage() {
 Usage: scripts/check-links.sh <directory>
 
 Checks that every relative link in the Markdown files under <directory>
-(.git and target excluded) leads to an existing file or directory.
+leads to an existing file or directory. In a git work tree, only the files
+git tracks, or would track, are read: ignored ones such as scratch/ or dist/
+are skipped. Elsewhere, every Markdown file except under .git and target.
 Prints file:line: target for each broken link and exits 1 if there is any.
   --help    show this help
 USAGE
@@ -34,6 +36,23 @@ if [ ! -d "$directory" ]; then
 fi
 
 missing=0
+list_files() {
+    if git -C "$directory" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        git -C "$directory" ls-files --cached --others --exclude-standard -- '*.md' |
+            while IFS= read -r path; do
+                file="$directory/$path"
+                if [ -e "$file" ]; then
+                    printf '%s\n' "$file"
+                fi
+            done
+    else
+        find "$directory" -type f -name '*.md' \
+            -not -path '*/.git/*' -not -path '*/.git' \
+            -not -path '*/target/*' -not -path '*/target' \
+            -not -path '.git/*' -not -path 'target/*'
+    fi
+}
+
 while IFS= read -r file; do
     case "$file" in
         */*) file_dir=${file%/*} ;;
@@ -65,11 +84,7 @@ while IFS= read -r file; do
             fi
         done < <(printf '%s\n' "$line" | grep -o '](\([^)]*\))' || true)
     done < "$file"
-done < <(find "$directory" -type f -name '*.md' \
-    -not -path '*/.git/*' -not -path '*/.git' \
-    -not -path '*/target/*' -not -path '*/target' \
-    -not -path '.git/*' -not -path 'target/*' \
-    | LC_ALL=C sort)
+done < <(list_files | LC_ALL=C sort)
 
 if [ "$missing" -ne 0 ]; then
     exit 1

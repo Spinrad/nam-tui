@@ -448,6 +448,7 @@ fn run_loop<T: Tracer>(
                 AudioCommand::Quit => break 'engine SessionEnd::Stop,
                 AudioCommand::Reconfigure => break 'engine SessionEnd::Restart,
                 AudioCommand::LoadModel(path) => models.request_user_load(engine, path),
+                AudioCommand::ReloadModel => models.reload_playing_model(engine),
             }
         }
 
@@ -672,7 +673,7 @@ enum OversamplePhase {
 /// The processor starts once `buffers.input` has been filled with the current
 /// block, and writes the converted playback bytes.  Keeping it independent of
 /// ALSA lets the full chain be tested offline.
-struct BlockProcessor {
+pub(crate) struct BlockProcessor {
     gate: Gate,
     oversample_factor: u8,
     oversample_phase: OversamplePhase,
@@ -709,7 +710,7 @@ fn ensure_ftz_daz(_engine: &EngineShared) {}
 
 impl BlockProcessor {
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    fn new(engine: &EngineShared, rate: u32) -> Self {
+    pub(crate) fn new(engine: &EngineShared, rate: u32) -> Self {
         Self {
             gate: Gate::new(),
             oversample_factor: engine.controls.oversample(),
@@ -812,7 +813,10 @@ impl BlockProcessor {
         reason = "hot path: the buffers are borrowed separately; grouping them needs a refactor of engine.rs, tracked in the roadmap"
     )]
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    fn process<T: Tracer>(
+    // The release zero-cost check inspects this symbol for clock reads; keep
+    // it out of its callers even when the optimizer could inline it.
+    #[inline(never)]
+    pub(crate) fn process<T: Tracer>(
         &mut self,
         engine: &EngineShared,
         block: u32,
@@ -863,32 +867,6 @@ impl BlockProcessor {
             },
         );
 
-        let mut input_peak = 0.0f32;
-        let mut input_clips = 0u32;
-        if has_model {
-            let input_gain = db_to_linear(input_target) * input_adjust;
-            for (target, source) in buffers.model_input[..block as usize]
-                .iter_mut()
-                .zip(&buffers.input[..block as usize])
-            {
-                let value = if input_settled {
-                    *source * input_gain
-                } else {
-                    *source * db_to_linear(self.input_smoother.next(input_target)) * input_adjust
-                };
-                *target = value;
-                let magnitude = value.abs();
-                if magnitude.is_finite() {
-                    input_peak = input_peak.max(magnitude);
-                    if magnitude > 1.0 {
-                        input_clips += 1;
-                    }
-                }
-            }
-        }
-
-        trace.mark(Stage::Input);
-
         let oversample_latency = models.oversample_latency(self.oversample_factor);
         let uses_resampler = models.uses_resampler();
         let (published_factor, published_latency) =
@@ -919,6 +897,52 @@ impl BlockProcessor {
         );
         let dry: &[f32] = &buffers.bypass_dry[..block as usize];
 
+        let mut input_peak = 0.0f32;
+        let mut input_clips = 0u32;
+        if has_model {
+            let input_gain = db_to_linear(input_target) * input_adjust;
+            let fading_adjust = models.fading_input_mult_adj();
+            let fades_from_dry = models.fades_from_dry();
+            let len = block as usize;
+            let source_samples = &buffers.input[..len];
+            let model_input = &mut buffers.model_input[..len];
+            let fade_input = &mut buffers.fade_input[..len];
+            let dry_source = &mut buffers.fade_output[..len];
+            for index in 0..len {
+                let source = source_samples[index];
+                let (value, fading_value, dry_value) = if input_settled {
+                    (
+                        source * input_gain,
+                        fading_adjust.map(|adjust| source * input_user_gain * adjust),
+                        fades_from_dry.then_some(source * input_user_gain),
+                    )
+                } else {
+                    let gain = db_to_linear(self.input_smoother.next(input_target));
+                    (
+                        source * gain * input_adjust,
+                        fading_adjust.map(|adjust| source * gain * adjust),
+                        fades_from_dry.then_some(source * gain),
+                    )
+                };
+                model_input[index] = value;
+                if let Some(fading_value) = fading_value {
+                    fade_input[index] = fading_value;
+                }
+                if let Some(dry_value) = dry_value {
+                    dry_source[index] = dry_value;
+                }
+                let magnitude = value.abs();
+                if magnitude.is_finite() {
+                    input_peak = input_peak.max(magnitude);
+                    if magnitude > 1.0 {
+                        input_clips += 1;
+                    }
+                }
+            }
+        }
+
+        trace.mark(Stage::Input);
+
         let len = block as usize;
         let (current, fading) = models.current_and_fade_mut();
         let has_fading = fading.is_some();
@@ -946,12 +970,6 @@ impl BlockProcessor {
             }
 
             if let Some(old) = fading {
-                for (target, source) in buffers.fade_input[..len]
-                    .iter_mut()
-                    .zip(&buffers.input[..len])
-                {
-                    *target = *source * input_user_gain * old.input_mult_adj;
-                }
                 render_model(
                     old,
                     &buffers.fade_input[..len],
@@ -973,12 +991,10 @@ impl BlockProcessor {
         trace.mark(Stage::Model);
 
         let processed: &mut [f32] = if has_model_chain {
-            if has_fading {
-                if let Some((start, step, _)) = fade_state {
-                    for (index, sample) in buffers.model_output[..len].iter_mut().enumerate() {
-                        let mix = (start + step * index as f32).clamp(0.0, 1.0);
-                        *sample = *sample * mix + buffers.fade_output[index] * (1.0 - mix);
-                    }
+            if let Some((start, step, _)) = fade_state {
+                for (index, sample) in buffers.model_output[..len].iter_mut().enumerate() {
+                    let mix = (start + step * index as f32).clamp(0.0, 1.0);
+                    *sample = *sample * mix + buffers.fade_output[index] * (1.0 - mix);
                 }
             }
 
@@ -992,12 +1008,17 @@ impl BlockProcessor {
             }
             &mut buffers.model_output[..len]
         } else {
+            // `has_model` is false on this branch, so there is no current model
+            // and `input_adjust` is exactly 1.0: multiplying and dividing the
+            // gain by 1.0 give the same bits, so the `/` mutant is equivalent.
             let input_gain = db_to_linear(input_target) * input_adjust;
             let output_gain = db_to_linear(output_target);
             for (target, source) in buffers.output[..len].iter_mut().zip(&buffers.input[..len]) {
                 let in_gain = if input_settled {
                     input_gain
                 } else {
+                    // Same 1.0 factor as above: `*` and `/` agree for every
+                    // finite gain, so this mutant is equivalent.
                     db_to_linear(self.input_smoother.next(input_target)) * input_adjust
                 };
                 let out_gain = if output_settled {
@@ -1010,6 +1031,9 @@ impl BlockProcessor {
             &mut buffers.output[..len]
         };
         models.advance_fade(len);
+        if !has_model_chain {
+            models.note_rendered_without_model();
+        }
 
         // The envelope must reach the cabinet input: the new oversampling
         // filters start from silence, and the cabinet's impulse response would

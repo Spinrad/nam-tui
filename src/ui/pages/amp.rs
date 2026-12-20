@@ -58,6 +58,36 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
             },
             None,
         ),
+        control_item(
+            "Calibrate input",
+            if controls.calibrate_input() {
+                "ON"
+            } else {
+                "OFF"
+            }
+            .to_string(),
+            if controls.calibrate_input() {
+                theme::ON
+            } else {
+                theme::OFF
+            },
+            None,
+        ),
+        control_item(
+            "Normalise output",
+            if controls.normalise_output() {
+                "ON"
+            } else {
+                "OFF"
+            }
+            .to_string(),
+            if controls.normalise_output() {
+                theme::ON
+            } else {
+                theme::OFF
+            },
+            None,
+        ),
     ]
 }
 

@@ -10,8 +10,8 @@
 │ Output   -8.6 dB  ██████████████░░ ││   Output           +3.0 dB                                 │|
 │ Clip 0/0  •  OS 4x  •  CAB on      ││   Quality          1.00  ########                          │|
 │ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Bypass           OFF                                     │|
-│ ┌ DSP load — 10.0% avg ──────────┐ ││                                                            │|
-│ │                                │ ││                                                            │|
+│ ┌ DSP load — 10.0% avg ──────────┐ ││   Calibrate input  ON                                      │|
+│ │                                │ ││   Normalise output ON                                      │|
 │ │                                │ ││                                                            │|
 │ │         #         #         #  │ ││                                                            │|
 │ │         #         #         #  │ ││                                                            │|

@@ -68,6 +68,14 @@ The audio thread owns a `ModelManager` (`src/nam/manager.rs`) and its
 - `current`: the active model;
 - `fading`: the previous model during the 10 ms model crossfade (480 frames at
   48 kHz);
+- `rendered_without_model` and `fade_from_dry`: when blocks have already been
+  rendered without a model, the first model to arrive fades in from the dry
+  signal over the same 10 ms, as there is no previous model to fade from. The
+  dry signal is the undelayed input that was playing, so the sound does not
+  jump back; during the fade, the model is late on it by the latency of its
+  chain (resampler, oversampling). The dry signal then goes through the same
+  output gain, cabinet and bypass as without a model. A model installed
+  before the first block starts at once;
 - `parking`: two fixed slots for retired models when the retirement queue is
   full;
 - `retired`: the producer end of the retirement queue.
@@ -255,6 +263,30 @@ FTZ/DAZ disabled as a positive control. The dispatch profile (`specialized` or
 
 With `--rt-hardening`, the UI and loader threads are pinned to the
 `housekeeping_cpus` returned by nam-rs when that list is not empty.
+
+## Offline render
+
+`--render-wav` (`src/render.rs`, `src/render_cli.rs`) drives the same
+`BlockProcessor` as the audio thread, on the calling thread, one block of
+`--period` frames after another; the last block may be shorter. It opens no
+PCM, starts no thread and writes no settings. The model is loaded by
+`load_model_blocking`, the code the loader thread runs, called directly; the
+IR is built by `build_cab_adapter`, the function the interface uses. Both go
+through the usual queues and are installed before the first block, so the
+model manager starts without the first-model fade, and the cabinet plays from
+the first sample, without the warm-up a session needs. Everything that
+depends on time is frozen: adaptive compute is off. The quality lock of the
+settings or the preset applies, as in a session.
+DAZ/FTZ and the activation precision are set on the calling thread through
+the engine's own entry points. The tracer is `NoTrace`. Samples are read from
+the playback buffer as 32-bit floats; `src/wav.rs` reads the input, and
+writes the output through a temporary file in the target folder, renamed
+into place.
+
+A test renders a WAV file and compares it, bit for bit, with the chain the
+engine tests drive, for three models, with and without an IR and with and
+without 2× oversampling (`offline_wav_path_matches_run_chain`). The render
+says nothing about ALSA, timing or xruns.
 
 ## Shared messages
 
@@ -452,12 +484,11 @@ The quality target is an atomic value between 0 and 1 set by the UI.
 - The effective target is `min(user setting, slimmable_size())`: adaptation can
   only go below the user's ceiling.
 - Going down is immediate; going up waits 10 s after the last quality change.
-- After a drop from level L, rises back to L are meant to wait 30 s, then
-  60 s, 120 s and so on, up to 10 minutes. This back-off does not hold yet:
-  the quality reload that follows the drop clears it, so only the 10 s wait
-  applies. A successful hold resets the back-off; a model, slider or mode
-  change clears the history. The remaining delay is published in the
-  telemetry.
+- After a drop from level L, rises back to L wait 30 s, then 60 s, 120 s and
+  so on, up to 10 minutes. A successful hold resets the back-off; a model,
+  slider or mode change made by the user clears the history, the quality
+  reload that follows a drop does not. The remaining delay is published in
+  the telemetry.
 - The state machine is reset to `Full` after a quality reload is installed.
 - **Quality lock** (`SlimOverride`): `Auto`, `ForceFull` (1.0), `ForceLite`
   (0.25). It applies even when adaptation is `Off`.
@@ -518,7 +549,12 @@ telemetry shows it.
 ## Gains and bypass
 
 - Input and output gains: atomic targets, 10 ms smoothing (see Gain smoothing).
-- Model calibration: fixed multipliers applied around the model.
+- Model calibration: fixed multipliers applied around the model, read from
+  its metadata when it loads. `Calibrate input` and `Normalise output` are
+  part of the load request: when one is off, the loader uses 1.0 instead.
+  When a switch changes, the interface reloads the playing model, so the
+  change arrives through the usual model crossfade; the audio loop itself
+  does not change.
 - Bypass: the model keeps running; linear dry/processed crossfade over 480
   samples at 48 kHz (10 ms). The dry signal is the input after the noise gate,
   at unity gain, delayed to line up with the processed signal.
@@ -565,11 +601,13 @@ telemetry shows it.
 - `src/audio/engine.rs`: session loop and `BlockProcessor`.
 - `src/audio/duplex.rs`: PCM startup, waits and recovery.
 - `src/audio/{gate,dsp,cab,convert,buffers}.rs`: gate, gain smoothing and
-  bypass, cabinet slot, sample conversion, preallocated buffers.
+  bypass, cabinet slot and IR builder, sample conversion, preallocated
+  buffers.
 - `src/alsa/`: libasound bindings, device listing, PCM negotiation.
 - `src/alsa_error_shim.c`: the C shim for ALSA's error callback, compiled by
   `build.rs`.
-- `src/nam/loader.rs`: loading outside real time.
+- `src/nam/loader.rs`: loading outside real time, on the loader thread or,
+  for `--render-wav`, directly.
 - `src/nam/manager.rs`: model ownership, retirement queues, quality.
 - `src/ipc.rs`: SPSC queues split into single `Producer`/`Consumer` ends;
   UI/audio commands.
@@ -588,6 +626,8 @@ telemetry shows it.
 - `src/ui/pages/`: the content of each page.
 - `src/ui/tests.rs`: UI tests, including the full-screen snapshots.
 - `src/bench.rs`, `src/metrics.rs`: `--bench` and `--metrics-json`.
+- `src/wav.rs`, `src/render.rs`, `src/render_cli.rs`: WAV files, the offline
+  render and `--render-wav`.
 - `src/alloc_audit.rs`: allocation detector for the audio thread.
 
 ## Deliberate non-goals (for now)

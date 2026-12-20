@@ -1,8 +1,8 @@
 //! Lightweight allocation detector for the audio thread.
 //!
-//! A Rust global allocator can only observe Rust allocations.  Native
-//! allocations made by the linked NAM engine, which is also Rust.  Native
-//! allocator calls from other libraries remain outside its coverage.  The
+//! A Rust global allocator can only observe Rust allocations. Those of the
+//! linked NAM engine, which is also Rust, are counted; native allocator calls
+//! from other libraries, such as ALSA and the C library, are not. The
 //! detector is therefore a diagnostic, not a proof of real-time safety.
 
 use std::alloc::{GlobalAlloc, Layout, System};
