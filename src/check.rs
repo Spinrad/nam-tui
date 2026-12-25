@@ -1160,6 +1160,15 @@ mod tests {
                 None,
             ),
             system_check(
+                "kernel.clocksource",
+                "kernel",
+                Status::Ok,
+                "tsc",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
                 "cmdline.threadirqs",
                 "kernel",
                 Status::Hint,
@@ -1285,6 +1294,7 @@ mod tests {
 Kernel
 [ ?? ] Preemption model: unknown
        Not readable without root.
+[ OK ] Clock source: tsc
 [TIP ] threadirqs: absent
        Optional: threadirqs runs interrupt handlers as kernel threads, so the sound card's interrupts can be given a higher priority. Add threadirqs to the kernel command line.
 
@@ -1469,6 +1479,15 @@ Sound
                 None,
             ),
             system_check(
+                "kernel.clocksource",
+                "kernel",
+                Status::Ok,
+                "tsc",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            system_check(
                 "cmdline.threadirqs",
                 "kernel",
                 Status::Hint,
@@ -1586,6 +1605,17 @@ Sound
       "label": "Preemption model",
       "status": "ok",
       "value": "full",
+      "source": "test",
+      "permission": "user",
+      "recommendation_id": null,
+      "recommendation": null
+    },
+    {
+      "id": "kernel.clocksource",
+      "section": "kernel",
+      "label": "Clock source",
+      "status": "ok",
+      "value": "tsc",
       "source": "test",
       "permission": "user",
       "recommendation_id": null,

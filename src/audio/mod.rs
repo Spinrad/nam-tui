@@ -5,6 +5,7 @@ use crate::error::AppError;
 pub mod align;
 pub mod buffers;
 pub mod cab;
+pub(crate) mod card;
 pub mod convert;
 #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 pub mod dsp;
@@ -12,6 +13,7 @@ pub mod duplex;
 pub mod engine;
 #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 pub mod gate;
+pub mod rate_check;
 pub mod trace;
 
 pub const MAX_BLOCK: u32 = 1024;

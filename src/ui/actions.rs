@@ -3,6 +3,7 @@
 use crossterm::event::KeyModifiers;
 use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
 
+use crate::nam::{MAX_INTERFACE_DBU, MIN_INTERFACE_DBU};
 use crate::ui::{adaptive_label, os_label, slim_label, App, Page};
 
 impl App {
@@ -110,6 +111,17 @@ impl App {
     pub(super) fn adjust_page(&mut self, direction: f32, modifiers: KeyModifiers) {
         let fine = modifiers.contains(KeyModifiers::SHIFT);
         match (self.page, self.selected_control) {
+            (Page::Amp, 6) => {
+                let step = if fine { 0.1 } else { 1.0 } * direction;
+                let value = (self.engine.controls.interface_dbu() + step)
+                    .clamp(MIN_INTERFACE_DBU, MAX_INTERFACE_DBU);
+                let value = (value * 10.0).round() / 10.0;
+                self.engine.controls.set_interface_dbu(value);
+                self.status = format!(
+                    "Interface level: {:.1} dBu",
+                    self.engine.controls.interface_dbu()
+                );
+            }
             (Page::Amp, 0) => {
                 let step = if fine { 0.1 } else { 1.0 } * direction;
                 let value = (self.engine.controls.input_db() + step).clamp(-20.0, 20.0);

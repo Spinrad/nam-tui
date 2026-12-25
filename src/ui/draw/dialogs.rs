@@ -14,7 +14,7 @@ fn help_lines() -> Vec<Line<'static>> {
         Line::from("Tab/Shift-Tab: pages; ↑↓ control; ←→ adjust (Shift: finer)"),
         Line::from("b or Space: toggle bypass"),
         Line::from("Period/Periods/Buffer/Channel: arrows, then press a to apply"),
-        Line::from("m: select a .nam / .namb model"),
+        Line::from("m: select a model; Ctrl-O in the model or IR list: browse files"),
         Line::from("Pages: Amp, DSP, Cabinet, Audio, Model, Presets, System"),
         Line::from("Presets: Enter loads, s saves the current state"),
         Line::from("r/F5: rescan models; on the System page, r refreshes the report"),
@@ -189,6 +189,14 @@ mod tests {
             lines.contains(&"Esc, ?, q or Enter: close  •  ↑↓ PageUp PageDown: scroll".to_string())
         );
         assert!(lines.contains(&"q or Ctrl-C: quit; l: read the log".to_string()));
+    }
+
+    #[test]
+    fn the_help_names_ctrl_o_for_the_lists() {
+        let lines: Vec<String> = help_lines().iter().map(line_text).collect();
+        assert!(lines.contains(
+            &"m: select a model; Ctrl-O in the model or IR list: browse files".to_string()
+        ));
     }
 
     #[test]

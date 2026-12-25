@@ -132,6 +132,7 @@ fn prepare_render(
         activation_fast: effective.activation_fast,
         calibrate_input: effective.calibrate_input && !config.raw_model_gains,
         normalise_output: effective.normalise_output && !config.raw_model_gains,
+        interface_dbu: config.interface_dbu,
         raw_model_gains: config.raw_model_gains,
     };
     Ok(PreparedRender {
@@ -281,6 +282,23 @@ mod tests {
         settings.apply_to_config(&mut base);
         if let Some(preset) = preset {
             preset.apply_to_config(&mut base);
+        }
+        match parse_from_with_base(args.into_iter().map(OsString::from), base).expect("parse") {
+            ParseOutcome::Run(config) => config,
+            other => panic!("unexpected parse outcome: {other:?}"),
+        }
+    }
+
+    fn parsed_in_home(
+        settings: &Settings,
+        preset: Option<&Settings>,
+        args: Vec<String>,
+        home: &Path,
+    ) -> Config {
+        let mut base = Config::default();
+        settings.apply_to_config_in_home(&mut base, home);
+        if let Some(preset) = preset {
+            preset.apply_to_config_in_home(&mut base, home);
         }
         match parse_from_with_base(args.into_iter().map(OsString::from), base).expect("parse") {
             ParseOutcome::Run(config) => config,
@@ -656,10 +674,11 @@ mod tests {
             ..Settings::default()
         };
         let fallback_text = fallback.to_string_lossy().into_owned();
-        let config = parsed(
+        let config = parsed_in_home(
             &settings,
             None,
             render_args(&["--models-dir", &fallback_text]),
+            &root,
         );
         let prepared = prepare_render(&settings, None, &config).expect("saved basename");
         assert_eq!(prepared.options.model, saved);
@@ -684,7 +703,7 @@ mod tests {
             model_search_paths: vec![first_dir, second_dir],
             ..Settings::default()
         };
-        let config = parsed(&settings, None, render_args(&[]));
+        let config = parsed_in_home(&settings, None, render_args(&[]), &root);
         let prepared = prepare_render(&settings, None, &config).expect("hashed model");
         assert_eq!(prepared.options.model, expected);
         std::fs::remove_dir_all(root).expect("cleanup");
@@ -912,6 +931,44 @@ mod tests {
         );
         let prepared = prepare_render(&settings, Some(&preset), &config).expect("raw switches");
         assert!(prepared.options.raw_model_gains);
+        assert!(!prepared.options.calibrate_input);
+        assert!(!prepared.options.normalise_output);
+    }
+
+    #[test]
+    fn interface_level_comes_from_settings_preset_and_command_line() {
+        let settings = Settings {
+            model: Some(fixture("metadata_control.nam")),
+            interface_dbu: 15.0,
+            ..Settings::default()
+        };
+        let config = parsed(&settings, None, render_args(&[]));
+        let prepared = prepare_render(&settings, None, &config).expect("settings level");
+        assert_eq!(prepared.options.interface_dbu, 15.0);
+
+        let preset = Settings {
+            model: Some(fixture("metadata_control.nam")),
+            interface_dbu: 18.5,
+            ..Settings::default()
+        };
+        let config = parsed(&settings, Some(&preset), render_args(&[]));
+        let prepared = prepare_render(&settings, Some(&preset), &config).expect("preset level");
+        assert_eq!(prepared.options.interface_dbu, 18.5);
+
+        let config = parsed(
+            &settings,
+            Some(&preset),
+            render_args(&["--interface-dbu", "20"]),
+        );
+        let prepared = prepare_render(&settings, Some(&preset), &config).expect("CLI level");
+        assert_eq!(prepared.options.interface_dbu, 20.0);
+
+        let config = parsed(
+            &settings,
+            Some(&preset),
+            render_args(&["--interface-dbu", "20", "--raw-model-gains"]),
+        );
+        let prepared = prepare_render(&settings, Some(&preset), &config).expect("raw gains");
         assert!(!prepared.options.calibrate_input);
         assert!(!prepared.options.normalise_output);
     }

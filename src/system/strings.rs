@@ -123,4 +123,15 @@ mod tests {
         let checks: Vec<SystemCheck> = rules::sample_checks();
         assert!(checks.iter().any(|check| check.recommendation_id.is_some()));
     }
+
+    #[test]
+    fn clock_source_strings_are_present() {
+        assert_eq!(text("label", "kernel.clocksource"), Some("Clock source"));
+        assert_eq!(
+            text("recommendation", "clocksource.slow"),
+            Some(
+                "Reading the clock is slow on this source (hundreds of nanoseconds or more, against tens on tsc), so the timings of --metrics, --trace and --bench come out longer than the processing really takes. The kernel may have set the TSC aside at boot: dmesg | grep -i clocksource says why."
+            )
+        );
+    }
 }

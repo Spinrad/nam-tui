@@ -12,6 +12,7 @@ repository that has no line here is a description, not a guarantee.
 | Changes to the sound do not go unnoticed. | Frozen audio references, compared sample by sample at 1e-6. | `cargo test --locked` |
 | The processed and the dry signal line up. | Models with a known delay (`Linear` fixtures) and Dirac impulse responses at 48 and 44.1 kHz: the announced latency equals the measured delay, for every oversampling mode and through the resampler. | `cargo test --locked` |
 | `--render-wav` runs the chain of a session. | It drives the same block processing as the audio thread. A test compares its output, bit for bit, with the chain the engine tests drive, for three models, with and without an IR and 2× oversampling; another renders the same file twice and compares the two. | `cargo test --locked` |
+| Through ALSA, a session's output matches `--render-wav` bit for bit. | A test run by hand starts a headless session on the `snd-aloop` virtual card, plays a sweep and impulses at the other end, records what comes back and compares it with the render of the same file: the test requires the same samples and the same delay at the start and at the end, from the end of the first second (the first model fades in), for a linear model and a WaveNet. It needs `snd-aloop` and real-time limits; a session with xruns (the virtual card's timer is not representative) is run again, up to three times. Checked on 22 December 2026: identical in every clean session. | `sudo modprobe snd-aloop`, then `cargo test --locked --test duplex_loopback -- --ignored --exact loopback_matches_render_sample_by_sample` |
 | The lock-free queues, the telemetry seqlock and the trace buffer have no data race that Miri can find. | Miri, 8 seeds, in CI. | `MIRIFLAGS=-Zmiri-many-seeds=0..8 cargo +nightly miri test --lib ipc::`, then `telemetry::` and `audio::trace` |
 | Every `unsafe` block says why it is sound. | `#![deny(clippy::undocumented_unsafe_blocks)]` and `#![deny(unsafe_op_in_unsafe_fn)]`: clippy refuses an `unsafe` block without a `SAFETY:` comment, and the compiler refuses an unsafe call outside an `unsafe` block, even inside an `unsafe fn`. | `cargo clippy --locked --all-targets -- -D warnings` |
 | Tracing costs nothing when it is off. | The audio loop is generic over its tracer, and the default one is empty. A script reads the release binary: the block processing without tracing calls no clock, and the two traced versions do. The loop around it reads the clock for its own deadlines and the DSP load, traced or not. | `scripts/check-zero-cost.sh`, in CI |
@@ -67,8 +68,8 @@ and it takes about 29 hours of computing with two jobs.
   sound did not change, not that it is right. What is right is checked on
   signals with a known answer, as in the alignment line above.
 - CI has no sound card. The ALSA paths are only exercised by hand, on one
-  interface, and no results have been recorded in the
-  [hardware test protocol](hardware-testing.md) yet.
+  interface; its results are in the
+  [hardware test protocol](hardware-testing.md).
 - No test can promise a session without xruns: that depends on the machine.
   `--check` and the System page show what is in the way.
 - The real round-trip latency (converters, USB) is not measured yet.

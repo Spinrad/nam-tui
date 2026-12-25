@@ -102,6 +102,9 @@ pub(crate) fn publish_facts(
     telemetry
         .model_normalise_output
         .store(facts.normalise_output, Ordering::Relaxed);
+    telemetry
+        .model_interface_dbu
+        .store(facts.interface_dbu.to_bits(), Ordering::Relaxed);
 }
 
 const BACKOFF_INITIAL: Duration = Duration::from_secs(30);
@@ -540,6 +543,15 @@ impl<'a> ModelManager<'a> {
         self.poll_quality(engine, block_frames);
     }
 
+    /// Processes loader outcomes while no audio session is running.
+    ///
+    /// The loaded model is installed and waits for the next session; the
+    /// quality governor is not advanced without audio blocks.
+    pub fn poll_while_waiting(&mut self, engine: &EngineShared) {
+        self.check_loader(engine);
+        self.accept_loaded(engine);
+    }
+
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     fn check_loader(&mut self, engine: &EngineShared) {
         let alive = engine.loader_alive.load(Ordering::Acquire);
@@ -656,7 +668,7 @@ impl<'a> ModelManager<'a> {
 
         // The FSM only runs on models that actually expose quality control.
         if supports && mode != AdaptiveComputeMode::Off {
-            let budget_us = (block_frames as u64).saturating_mul(1_000_000) / 48_000;
+            let budget_us = (block_frames as u64).saturating_mul(1_000_000) / 48_000; // The >= mutation is equivalent: AdaptiveCompute::update returns immediately when budget_us is zero, so passing zero changes nothing.
             if budget_us > 0 {
                 let latency_us = engine.telemetry.last_process_ns.load(Ordering::Relaxed) / 1_000;
                 self.adaptive
@@ -796,12 +808,14 @@ impl<'a> ModelManager<'a> {
         }
         let calibrate_input = engine.controls.calibrate_input();
         let normalise_output = engine.controls.normalise_output();
+        let interface_dbu = engine.controls.interface_dbu();
         let request = LoadRequest {
             path,
             quality,
             kind,
             calibrate_input,
             normalise_output,
+            interface_dbu,
         };
         if self.model_requests.push(request).is_err() {
             engine
@@ -1001,7 +1015,7 @@ impl ModelManager<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ipc::SpscQueue;
+    use crate::ipc::{Consumer, Producer, SpscQueue};
     use crate::shared::{lock, EngineShared};
     use neural_amp_modeler_rs::prelude::*;
 
@@ -1014,6 +1028,45 @@ mod tests {
                 .expect("synthetic model");
         let model = pair.model_l.take().expect("model");
         Box::new(LoadedNam::for_test(model, 48_000, None, Path::new(path)))
+    }
+
+    struct TestQueues {
+        requests_tx: Producer<LoadRequest, 8>,
+        requests_rx: Consumer<LoadRequest, 8>,
+        outcomes_tx: Producer<LoadOutcome, 4>,
+        outcomes_rx: Consumer<LoadOutcome, 4>,
+        retired_tx: Producer<Box<LoadedNam>, 8>,
+    }
+
+    impl TestQueues {
+        fn new() -> Self {
+            let (requests_tx, requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+            let (outcomes_tx, outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+            let (retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+            Self {
+                requests_tx,
+                requests_rx,
+                outcomes_tx,
+                outcomes_rx,
+                retired_tx,
+            }
+        }
+    }
+
+    fn manager_with<'a>(
+        engine: &'a EngineShared,
+        requests: &'a mut Producer<LoadRequest, 8>,
+        outcomes: &'a mut Consumer<LoadOutcome, 4>,
+        retired: &'a mut Producer<Box<LoadedNam>, 8>,
+        rt_status: &'a RtStatusFlags,
+        model: Option<Box<LoadedNam>>,
+    ) -> ModelManager<'a> {
+        let mut manager =
+            ModelManager::new(engine, requests, outcomes, retired, None, 1.0, rt_status);
+        if let Some(model) = model {
+            manager.slot.install(model);
+        }
+        manager
     }
 
     #[test]
@@ -1413,6 +1466,35 @@ mod tests {
     }
 
     #[test]
+    fn reload_playing_model_carries_the_current_interface_level() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let (mut requests_tx, mut requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (mut outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+        assert!(outcomes_tx
+            .push(LoadOutcome::Loaded(synthetic_model("/tmp/interface.nam")))
+            .is_ok());
+        manager.poll(&engine, 128);
+
+        engine.controls.set_interface_dbu(18.5);
+        manager.reload_playing_model(&engine);
+        let request = requests_rx.pop().expect("a reload request");
+        assert_eq!(request.kind, LoadKind::GainSwitches);
+        assert_eq!(request.interface_dbu.to_bits(), 18.5f32.to_bits());
+    }
+
+    #[test]
     fn publish_facts_publishes_both_gain_switch_flags() {
         let engine = EngineShared::new();
         for (calibrate_input, normalise_output) in
@@ -1437,6 +1519,23 @@ mod tests {
                 normalise_output
             );
         }
+    }
+
+    #[test]
+    fn publish_facts_publishes_the_interface_level() {
+        let engine = EngineShared::new();
+        let mut facts = facts_named("Interface");
+        facts.interface_dbu = 18.5;
+        publish_facts(&engine.telemetry, &facts);
+        assert_eq!(
+            f32::from_bits(engine.telemetry.model_interface_dbu.load(Ordering::Relaxed)).to_bits(),
+            18.5f32.to_bits()
+        );
+        engine.telemetry.clear_model_facts();
+        assert_eq!(
+            f32::from_bits(engine.telemetry.model_interface_dbu.load(Ordering::Relaxed)).to_bits(),
+            12.0f32.to_bits()
+        );
     }
 
     #[test]
@@ -1674,6 +1773,75 @@ mod tests {
         assert!(delays.iter().all(|delay| *delay <= 600));
         assert_eq!(*delays.last().expect("delay"), 600);
         assert_eq!(backoff.remaining_secs(start), 601);
+    }
+
+    #[test]
+    fn backoff_keeps_separate_slots_for_several_levels() {
+        let start = Instant::now();
+        let mut backoff = QualityBackoff::default();
+        backoff.record_failure(0.5, start);
+        backoff.record_failure(0.25, start);
+        backoff.record_failure(0.5, start);
+        let half = backoff.find(0.5).expect("the 0.5 slot");
+        let quarter = backoff.find(0.25).expect("the 0.25 slot");
+        assert_ne!(half, quarter);
+        assert_eq!(backoff.entries[half].failures, 2);
+        assert_eq!(backoff.entries[half].delay, Duration::from_secs(60));
+        assert_eq!(backoff.entries[quarter].failures, 1);
+        assert_eq!(backoff.entries[quarter].delay, Duration::from_secs(30));
+        assert!(backoff.is_blocked(0.5, start + Duration::from_secs(1)));
+        assert!(backoff.is_blocked(0.25, start + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_fifth_backoff_level_reuses_the_last_slot() {
+        let start = Instant::now();
+        let mut backoff = QualityBackoff::default();
+        for level in [0.1, 0.2, 0.3, 0.4] {
+            backoff.record_failure(level, start);
+        }
+        assert!(backoff.find(0.1).is_some());
+        assert!(backoff.find(0.4).is_some());
+        backoff.record_failure(0.5, start);
+        assert!(backoff.find(0.5).is_some(), "the new level must be tracked");
+        assert!(backoff.find(0.4).is_none(), "the last slot was overwritten");
+        assert!(backoff.find(0.3).is_some());
+        assert_eq!(
+            backoff
+                .entries
+                .iter()
+                .filter(|entry| entry.level.is_finite())
+                .count(),
+            4
+        );
+    }
+
+    #[test]
+    fn backoff_treats_a_level_within_epsilon_as_the_same_slot() {
+        let start = Instant::now();
+        let mut backoff = QualityBackoff::default();
+        backoff.record_failure(0.0, start);
+        backoff.record_failure(0.0, start);
+        let index = backoff.find(0.0).expect("the slot");
+        assert_eq!(backoff.entries[index].failures, 2);
+        assert_eq!(backoff.entries[index].delay, Duration::from_secs(60));
+        backoff.record_failure(QUALITY_EPSILON, start);
+        let index = backoff.find(0.0).expect("the same slot");
+        assert_eq!(backoff.entries[index].failures, 3);
+        assert_eq!(backoff.entries[index].delay, Duration::from_secs(120));
+    }
+
+    #[test]
+    fn backoff_clears_a_settled_level_only_after_its_delay() {
+        let start = Instant::now();
+        let mut backoff = QualityBackoff::default();
+        backoff.record_failure(0.5, start);
+        backoff.mark_rise(0.5, start);
+        assert!(backoff.find(0.5).is_some());
+        backoff.clear_successful(0.5, start + Duration::from_secs(29));
+        assert!(backoff.find(0.5).is_some(), "before the delay");
+        backoff.clear_successful(0.5, start + Duration::from_secs(30));
+        assert!(backoff.find(0.5).is_none(), "after the delay");
     }
 
     #[test]
@@ -2428,5 +2596,909 @@ mod tests {
         // Only the oversampled chain remains.
         assert_eq!(manager.dry_delay_latency(1), 12);
         assert_eq!(manager.dry_delay_latency(2), 18);
+    }
+
+    #[test]
+    fn observing_an_unchanged_user_quality_keeps_the_backoff_and_the_hold() {
+        let start = Instant::now();
+        let mut governor = QualityGovernor::new(1.0);
+        assert_eq!(
+            governor.select(
+                1.0,
+                0.25,
+                AdaptiveComputeMode::Aggressive,
+                true,
+                false,
+                start
+            ),
+            0.25
+        );
+        assert!(governor.backoff_remaining(start) > 0);
+        let changed_at = governor.last_change;
+        governor.observe_user(1.0, start + Duration::from_secs(1));
+        assert!(governor
+            .backoff
+            .is_blocked(1.0, start + Duration::from_secs(1)));
+        assert_eq!(governor.last_change, changed_at);
+        assert!(!governor.suppress_failure);
+
+        let mut governor = QualityGovernor::new(0.0);
+        governor.observe_user(QUALITY_EPSILON, start);
+        assert_eq!(governor.last_user.to_bits(), 0.0f32.to_bits());
+        assert!(!governor.suppress_failure);
+    }
+
+    #[test]
+    fn adaptive_mode_changes_clear_the_backoff_and_repeated_modes_keep_it() {
+        let start = Instant::now();
+        let mut governor = QualityGovernor::new(1.0);
+        assert_eq!(
+            governor.select(
+                1.0,
+                0.25,
+                AdaptiveComputeMode::Aggressive,
+                true,
+                false,
+                start
+            ),
+            0.25
+        );
+        assert!(governor.backoff_remaining(start) > 0);
+        governor.select(
+            1.0,
+            0.25,
+            AdaptiveComputeMode::Aggressive,
+            true,
+            false,
+            start + Duration::from_secs(1),
+        );
+        assert!(governor.backoff_remaining(start + Duration::from_secs(1)) > 0);
+        governor.select(
+            1.0,
+            0.25,
+            AdaptiveComputeMode::Conservative,
+            true,
+            false,
+            start + Duration::from_secs(2),
+        );
+        assert_eq!(
+            governor.backoff_remaining(start + Duration::from_secs(2)),
+            0
+        );
+    }
+
+    #[test]
+    fn an_unsupported_model_keeps_its_change_time_when_the_user_quality_is_unchanged() {
+        let start = Instant::now();
+        let mut governor = QualityGovernor::new(0.8);
+        assert_eq!(
+            governor.select(0.8, 0.25, AdaptiveComputeMode::Off, false, false, start),
+            0.8
+        );
+        assert_eq!(governor.last_change, None);
+
+        let mut governor = QualityGovernor::new(0.0);
+        assert_eq!(
+            governor.select(
+                QUALITY_EPSILON,
+                0.25,
+                AdaptiveComputeMode::Off,
+                false,
+                false,
+                start
+            ),
+            0.0
+        );
+        assert_eq!(governor.last_change, None);
+    }
+
+    #[test]
+    fn turning_adaptive_off_keeps_the_change_time_when_the_user_quality_is_unchanged() {
+        let start = Instant::now();
+        let mut governor = QualityGovernor::new(0.8);
+        assert_eq!(
+            governor.select(0.8, 0.25, AdaptiveComputeMode::Off, true, false, start),
+            0.8
+        );
+        assert_eq!(governor.last_change, None);
+
+        let mut governor = QualityGovernor::new(0.0);
+        assert_eq!(
+            governor.select(
+                QUALITY_EPSILON,
+                0.25,
+                AdaptiveComputeMode::Off,
+                true,
+                false,
+                start
+            ),
+            0.0
+        );
+        assert_eq!(governor.last_change, None);
+    }
+
+    #[test]
+    fn selecting_the_current_or_within_epsilon_quality_does_not_start_a_hold() {
+        let start = Instant::now();
+        let mut governor = QualityGovernor::new(0.5);
+        assert_eq!(
+            governor.select(
+                1.0,
+                0.5,
+                AdaptiveComputeMode::Aggressive,
+                true,
+                false,
+                start
+            ),
+            0.5
+        );
+        assert_eq!(governor.last_change, None);
+
+        let mut governor = QualityGovernor::new(0.5);
+        let rise = 0.5f32 + QUALITY_EPSILON;
+        assert_eq!(
+            governor.select(
+                1.0,
+                rise,
+                AdaptiveComputeMode::Aggressive,
+                true,
+                false,
+                start
+            ),
+            0.5
+        );
+        assert_eq!(governor.last_change, None);
+    }
+
+    #[test]
+    fn a_quality_drop_of_exactly_epsilon_is_not_a_descent() {
+        let start = Instant::now();
+        let mut governor = QualityGovernor::new(1.0);
+        let desired = 1.0f32 - QUALITY_EPSILON;
+        assert_eq!(
+            governor.select(
+                1.0,
+                desired,
+                AdaptiveComputeMode::Aggressive,
+                true,
+                false,
+                start
+            ),
+            1.0
+        );
+        assert_eq!(governor.last_change, None);
+        assert_eq!(governor.backoff_remaining(start), 0);
+    }
+
+    #[test]
+    fn a_manual_lock_descent_does_not_record_a_backoff() {
+        let start = Instant::now();
+        let mut governor = QualityGovernor::new(1.0);
+        assert_eq!(
+            governor.select(1.0, 0.25, AdaptiveComputeMode::Off, true, true, start),
+            0.25
+        );
+        assert_eq!(governor.backoff_remaining(start), 0);
+    }
+
+    #[test]
+    fn a_user_quality_change_suppresses_the_descent_backoff() {
+        let start = Instant::now();
+        let mut governor = QualityGovernor::new(1.0);
+        governor.observe_user(0.5, start);
+        assert_eq!(
+            governor.select(
+                0.5,
+                0.25,
+                AdaptiveComputeMode::Aggressive,
+                true,
+                false,
+                start
+            ),
+            0.25
+        );
+        assert_eq!(governor.backoff_remaining(start), 0);
+    }
+
+    #[test]
+    fn poll_quality_publishes_each_adaptive_state_and_off_for_unsupported_models() {
+        for (updates, expected_state, expected_code) in [
+            (0usize, AdaptiveState::Full, 0u8),
+            (3, AdaptiveState::Reduced, 1),
+            (6, AdaptiveState::Minimal, 2),
+        ] {
+            let engine = EngineShared::new();
+            engine.loader_alive.store(true, Ordering::Release);
+            let mut queues = TestQueues::new();
+            let rt_status = RtStatusFlags::new();
+            let mut model = synthetic_model("/tmp/state.nam");
+            model.supports_quality = true;
+            let mut manager = manager_with(
+                &engine,
+                &mut queues.requests_tx,
+                &mut queues.outcomes_rx,
+                &mut queues.retired_tx,
+                &rt_status,
+                Some(model),
+            );
+            manager
+                .adaptive
+                .set_mode(AdaptiveComputeMode::Aggressive, &rt_status);
+            for _ in 0..updates {
+                manager
+                    .adaptive
+                    .update(120_000, 100_000, 48_000, &rt_status);
+            }
+            engine
+                .controls
+                .set_adaptive_mode(AdaptiveComputeMode::Aggressive);
+            engine.controls.set_quality(1.0);
+            engine.telemetry.last_process_ns.store(0, Ordering::Relaxed);
+            manager.poll_quality(&engine, 128);
+            assert_eq!(manager.adaptive.state(), expected_state);
+            assert_eq!(
+                engine.telemetry.adaptive_state.load(Ordering::Relaxed),
+                expected_code
+            );
+        }
+
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let model = synthetic_model("/tmp/fixed-state.nam");
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            Some(model),
+        );
+        engine
+            .controls
+            .set_adaptive_mode(AdaptiveComputeMode::Aggressive);
+        engine.controls.set_quality(1.0);
+        engine.telemetry.last_process_ns.store(0, Ordering::Relaxed);
+        manager.poll_quality(&engine, 128);
+        assert_eq!(
+            engine.telemetry.adaptive_state.load(Ordering::Relaxed),
+            ADAPTIVE_STATE_OFF
+        );
+    }
+
+    #[test]
+    fn poll_quality_does_not_run_the_adaptive_fsm_for_unsupported_models() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let model = synthetic_model("/tmp/fixed-fsm.nam");
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            Some(model),
+        );
+        engine
+            .controls
+            .set_adaptive_mode(AdaptiveComputeMode::Aggressive);
+        engine.controls.set_quality(1.0);
+        engine
+            .telemetry
+            .last_process_ns
+            .store(2_000_000, Ordering::Relaxed);
+        for _ in 0..3 {
+            manager.poll_quality(&engine, 128);
+        }
+        assert_eq!(manager.adaptive.state(), AdaptiveState::Full);
+        assert_eq!(
+            engine.telemetry.adaptive_state.load(Ordering::Relaxed),
+            ADAPTIVE_STATE_OFF
+        );
+    }
+
+    #[test]
+    fn poll_quality_degrades_the_model_after_three_overload_polls() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let mut model = synthetic_model("/tmp/overload.nam");
+        model.supports_quality = true;
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            Some(model),
+        );
+        engine
+            .controls
+            .set_adaptive_mode(AdaptiveComputeMode::Aggressive);
+        engine.controls.set_quality(1.0);
+        engine
+            .telemetry
+            .last_process_ns
+            .store(2_000_000, Ordering::Relaxed);
+        for _ in 0..2 {
+            manager.poll_quality(&engine, 128);
+            assert_eq!(manager.adaptive.state(), AdaptiveState::Full);
+        }
+        manager.poll_quality(&engine, 128);
+        assert_eq!(manager.adaptive.state(), AdaptiveState::Reduced);
+    }
+
+    #[test]
+    fn poll_quality_stays_full_below_the_overload_threshold() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let mut model = synthetic_model("/tmp/underload.nam");
+        model.supports_quality = true;
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            Some(model),
+        );
+        engine
+            .controls
+            .set_adaptive_mode(AdaptiveComputeMode::Aggressive);
+        engine.controls.set_quality(1.0);
+        engine
+            .telemetry
+            .last_process_ns
+            .store(1_000_000, Ordering::Relaxed);
+        for _ in 0..3 {
+            manager.poll_quality(&engine, 128);
+        }
+        assert_eq!(manager.adaptive.state(), AdaptiveState::Full);
+    }
+
+    #[test]
+    fn poll_quality_reports_an_unadjustable_quality_once_only_when_it_differs() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let model = synthetic_model("/tmp/fixed-quality.nam");
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            Some(model),
+        );
+        engine.controls.set_adaptive_mode(AdaptiveComputeMode::Off);
+        engine.controls.set_quality(1.0);
+        engine.telemetry.model_message.clear();
+        manager.poll_quality(&engine, 128);
+        assert_eq!(engine.telemetry.model_message.read(), "");
+        assert!(!manager.quality_notice_shown);
+
+        engine.controls.set_quality(0.5);
+        manager.poll_quality(&engine, 128);
+        assert_eq!(
+            engine.telemetry.model_message.read(),
+            "quality is not adjustable for this model"
+        );
+        assert!(manager.quality_notice_shown);
+
+        engine.controls.set_quality(0.25);
+        engine.telemetry.model_message.clear();
+        manager.poll_quality(&engine, 128);
+        assert_eq!(
+            engine.telemetry.model_message.read(),
+            "",
+            "the notice is shown once"
+        );
+    }
+
+    #[test]
+    fn poll_quality_hides_the_unadjustable_notice_at_the_epsilon_boundary() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let mut model = synthetic_model("/tmp/fixed-boundary.nam");
+        model.quality = 0.0;
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            Some(model),
+        );
+        engine.controls.set_adaptive_mode(AdaptiveComputeMode::Off);
+        engine.controls.set_quality(QUALITY_EPSILON);
+        engine.telemetry.model_message.clear();
+        manager.poll_quality(&engine, 128);
+        assert_eq!(
+            engine.telemetry.model_message.read(),
+            "",
+            "a difference of exactly epsilon is not a difference"
+        );
+        assert!(!manager.quality_notice_shown);
+    }
+
+    #[test]
+    fn poll_quality_waits_while_quality_is_disabled_or_a_load_is_in_progress() {
+        for (load_in_progress, quality_disabled) in [(false, true), (true, false)] {
+            let engine = EngineShared::new();
+            engine.loader_alive.store(true, Ordering::Release);
+            let mut queues = TestQueues::new();
+            let rt_status = RtStatusFlags::new();
+            let mut model = synthetic_model("/tmp/blocked-quality.nam");
+            model.supports_quality = true;
+            let mut manager = manager_with(
+                &engine,
+                &mut queues.requests_tx,
+                &mut queues.outcomes_rx,
+                &mut queues.retired_tx,
+                &rt_status,
+                Some(model),
+            );
+            engine.controls.set_adaptive_mode(AdaptiveComputeMode::Off);
+            engine.controls.set_quality(0.5);
+            manager.load_in_progress = load_in_progress;
+            manager.quality_disabled = quality_disabled;
+            manager.observed_quality = 0.5;
+            manager.quality_change_at =
+                Some(Instant::now() - QUALITY_DEBOUNCE - Duration::from_millis(1));
+            manager.poll_quality(&engine, 128);
+            assert!(queues.requests_rx.pop().is_none());
+            assert_eq!(manager.quality_change_at, None);
+        }
+    }
+
+    #[test]
+    fn poll_quality_does_nothing_when_the_applied_quality_matches() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let mut model = synthetic_model("/tmp/matching-quality.nam");
+        model.quality = 0.5;
+        model.supports_quality = true;
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            Some(model),
+        );
+        engine.controls.set_adaptive_mode(AdaptiveComputeMode::Off);
+        engine.controls.set_quality(0.5);
+        manager.observed_quality = 0.5;
+        manager.quality_change_at = None;
+        manager.poll_quality(&engine, 128);
+        assert!(queues.requests_rx.pop().is_none());
+        assert_eq!(manager.quality_change_at, None);
+    }
+
+    #[test]
+    fn quality_reload_after_the_debounce_is_not_reset_by_an_unchanged_effective_quality() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let mut model = synthetic_model("/tmp/debounced-quality.nam");
+        model.supports_quality = true;
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            Some(model),
+        );
+        engine.controls.set_adaptive_mode(AdaptiveComputeMode::Off);
+        engine.controls.set_quality(0.5);
+        manager.observed_quality = 0.5;
+        manager.quality_change_at =
+            Some(Instant::now() - QUALITY_DEBOUNCE - Duration::from_millis(1));
+        manager.poll_quality(&engine, 128);
+        let request = queues
+            .requests_rx
+            .pop()
+            .expect("the reload after the debounce");
+        assert_eq!(request.kind, LoadKind::Quality);
+        assert_eq!(request.quality.to_bits(), 0.5f32.to_bits());
+        assert_eq!(request.path.display(), "/tmp/debounced-quality.nam");
+        assert_eq!(manager.quality_change_at, None);
+    }
+
+    #[test]
+    fn quality_reload_at_the_observed_quality_epsilon_is_not_reset() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let mut model = synthetic_model("/tmp/epsilon-quality.nam");
+        model.supports_quality = true;
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            Some(model),
+        );
+        engine.controls.set_adaptive_mode(AdaptiveComputeMode::Off);
+        engine.controls.set_quality(0.0);
+        manager.observed_quality = QUALITY_EPSILON;
+        manager.quality_change_at =
+            Some(Instant::now() - QUALITY_DEBOUNCE - Duration::from_millis(1));
+        manager.poll_quality(&engine, 128);
+        let request = queues
+            .requests_rx
+            .pop()
+            .expect("a difference of exactly epsilon is not a new observation");
+        assert_eq!(request.kind, LoadKind::Quality);
+        assert_eq!(request.quality.to_bits(), 0.0f32.to_bits());
+    }
+
+    #[test]
+    fn poll_quality_reports_a_stopped_loader_and_disables_quality() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let mut model = synthetic_model("/tmp/stopped-quality.nam");
+        model.supports_quality = true;
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            Some(model),
+        );
+        engine.controls.set_adaptive_mode(AdaptiveComputeMode::Off);
+        engine.controls.set_quality(0.5);
+        manager.observed_quality = 0.5;
+        manager.quality_change_at =
+            Some(Instant::now() - QUALITY_DEBOUNCE - Duration::from_millis(1));
+        engine.loader_alive.store(false, Ordering::Release);
+        manager.poll_quality(&engine, 128);
+        assert_eq!(
+            engine.telemetry.model_message.read(),
+            "quality change failed: loader thread stopped"
+        );
+        assert!(manager.quality_disabled);
+        assert_eq!(manager.quality_change_at, None);
+        assert!(queues.requests_rx.pop().is_none());
+    }
+
+    #[test]
+    fn a_live_loader_is_not_reported_as_stopped() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            None,
+        );
+        engine.telemetry.notice.clear();
+        manager.poll(&engine, 128);
+        assert!(engine.telemetry.loader_alive.load(Ordering::Relaxed));
+        assert_eq!(engine.telemetry.notice.read(), "");
+        assert!(!manager.loader_warning);
+    }
+
+    #[test]
+    fn a_stopped_loader_is_reported_and_fails_a_load_in_progress() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            None,
+        );
+        let path = ModelPath::from_path(Path::new("/tmp/stopped.nam")).expect("path");
+        assert!(manager.request(&engine, path, 1.0, LoadKind::User));
+        assert!(queues.requests_rx.pop().is_some());
+        engine.loader_alive.store(false, Ordering::Release);
+        engine.telemetry.notice.clear();
+        engine.telemetry.model_failures.store(0, Ordering::Relaxed);
+        manager.poll(&engine, 128);
+        assert!(!engine.telemetry.loader_alive.load(Ordering::Relaxed));
+        assert_eq!(
+            engine.telemetry.notice.read(),
+            "loader thread stopped: models unavailable"
+        );
+        assert_eq!(
+            engine.telemetry.model_message.read(),
+            "failed: loader thread stopped"
+        );
+        assert_eq!(engine.telemetry.model_state(), ModelState::Failed);
+        assert_eq!(engine.telemetry.model_failures.load(Ordering::Relaxed), 1);
+        assert!(!manager.load_in_progress);
+        assert!(manager.loader_warning);
+        manager.poll(&engine, 128);
+        assert_eq!(
+            engine.telemetry.model_failures.load(Ordering::Relaxed),
+            1,
+            "the stopped loader is reported once"
+        );
+    }
+
+    #[test]
+    fn a_stopped_loader_keeps_the_playing_model_active_in_the_header() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let model = synthetic_model("/tmp/playing-stopped.nam");
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            Some(model),
+        );
+        manager.load_in_progress = true;
+        engine.loader_alive.store(false, Ordering::Release);
+        manager.check_loader(&engine);
+        assert_eq!(engine.telemetry.model_state(), ModelState::Active);
+        assert_eq!(
+            engine.telemetry.model_message.read(),
+            "failed: loader thread stopped"
+        );
+    }
+
+    #[test]
+    fn a_failed_quality_reload_disables_quality_but_other_failures_do_not() {
+        for (kind, expected_disabled) in [
+            (LoadKind::Quality, true),
+            (LoadKind::User, false),
+            (LoadKind::GainSwitches, false),
+        ] {
+            let engine = EngineShared::new();
+            engine.loader_alive.store(true, Ordering::Release);
+            let mut queues = TestQueues::new();
+            let rt_status = RtStatusFlags::new();
+            let model = synthetic_model("/tmp/failed-kind.nam");
+            let mut manager = manager_with(
+                &engine,
+                &mut queues.requests_tx,
+                &mut queues.outcomes_rx,
+                &mut queues.retired_tx,
+                &rt_status,
+                Some(model),
+            );
+            manager.quality_disabled = false;
+            manager.quality_change_at = Some(Instant::now());
+            assert!(queues
+                .outcomes_tx
+                .push(LoadOutcome::Failed {
+                    kind,
+                    message: crate::nam::model::FixedText::from_text("failed"),
+                })
+                .is_ok());
+            manager.poll(&engine, 128);
+            assert_eq!(manager.quality_disabled, expected_disabled, "{kind:?}");
+            assert_eq!(manager.quality_change_at, None, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn request_user_load_clears_quality_notices_when_the_request_is_accepted() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            None,
+        );
+        manager.quality_disabled = true;
+        manager.quality_notice_shown = true;
+        let path = ModelPath::from_path(Path::new("/tmp/user-load.nam")).expect("path");
+        manager.request_user_load(&engine, path);
+        let request = queues.requests_rx.pop().expect("the user request");
+        assert_eq!(request.kind, LoadKind::User);
+        assert!(!manager.quality_disabled);
+        assert!(!manager.quality_notice_shown);
+    }
+
+    #[test]
+    fn a_request_without_a_live_loader_reports_the_stopped_loader() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            None,
+        );
+        engine.loader_alive.store(false, Ordering::Release);
+        engine.telemetry.model_failures.store(0, Ordering::Relaxed);
+        let path = ModelPath::from_path(Path::new("/tmp/dead-loader.nam")).expect("path");
+        assert!(!manager.request(&engine, path, 1.0, LoadKind::User));
+        assert_eq!(
+            engine.telemetry.model_message.read(),
+            "failed: loader thread stopped"
+        );
+        assert_eq!(engine.telemetry.model_state(), ModelState::Failed);
+        assert_eq!(engine.telemetry.model_failures.load(Ordering::Relaxed), 1);
+        assert!(queues.requests_rx.pop().is_none());
+        assert!(!manager.load_in_progress);
+
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let model = synthetic_model("/tmp/dead-loader-current.nam");
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            Some(model),
+        );
+        engine.loader_alive.store(false, Ordering::Release);
+        let path = ModelPath::from_path(Path::new("/tmp/dead-loader-next.nam")).expect("path");
+        assert!(!manager.request(&engine, path, 1.0, LoadKind::User));
+        assert_eq!(engine.telemetry.model_state(), ModelState::Active);
+    }
+
+    #[test]
+    fn a_full_request_queue_reports_the_full_queue() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let path = ModelPath::from_path(Path::new("/tmp/queue-full.nam")).expect("path");
+        let request = LoadRequest {
+            path,
+            quality: 1.0,
+            kind: LoadKind::User,
+            calibrate_input: true,
+            normalise_output: true,
+            interface_dbu: 12.0,
+        };
+        for _ in 0..7 {
+            assert!(queues.requests_tx.push(request).is_ok());
+        }
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            None,
+        );
+        engine.telemetry.model_failures.store(0, Ordering::Relaxed);
+        assert!(!manager.request(&engine, path, 1.0, LoadKind::User));
+        assert_eq!(
+            engine.telemetry.model_message.read(),
+            "failed: load queue full"
+        );
+        assert_eq!(engine.telemetry.model_state(), ModelState::Failed);
+        assert!(!manager.load_in_progress);
+        assert_eq!(manager.pending_load_kind, None);
+        assert_eq!(engine.telemetry.model_failures.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn resampler_queries_follow_the_current_and_fading_models() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            None,
+        );
+        assert!(!manager.uses_resampler());
+        assert!(!manager.all_resampled());
+        manager.slot.install(synthetic_model("/tmp/host-rate.nam"));
+        assert!(!manager.uses_resampler());
+        assert!(!manager.all_resampled());
+        manager
+            .slot
+            .install(resampled_model("/tmp/resampled-active.nam"));
+        assert!(manager.uses_resampler());
+        assert!(
+            !manager.all_resampled(),
+            "the fading host-rate model still renders"
+        );
+        manager.advance_fade(MODEL_FADE_FRAMES);
+        assert!(manager.uses_resampler());
+        assert!(manager.all_resampled());
+    }
+
+    #[test]
+    fn parked_models_move_to_the_retired_queue_when_it_has_room() {
+        let (mut retired_tx, mut retired_rx) = SpscQueue::<Box<LoadedNam>, 2>::new().split();
+        assert!(retired_tx.push(synthetic_model("/tmp/fill.nam")).is_ok());
+        let mut slot = ModelSlot::new(&mut retired_tx);
+        for index in 0..3 {
+            slot.install(synthetic_model(&format!("/tmp/m{index}.nam")));
+        }
+        slot.advance_fade(MODEL_FADE_FRAMES);
+        assert!(
+            slot.parking.iter().all(Option::is_some),
+            "the full queue parked both retirements"
+        );
+        assert!(retired_rx.pop().is_some(), "free one queue slot");
+        slot.drain_parking();
+        let moved = retired_rx
+            .pop()
+            .expect("the first parked model moved to the queue");
+        assert_eq!(moved.path.display(), "/tmp/m0.nam");
+        assert!(slot.parking[0].is_none());
+        assert!(slot.parking[1].is_some());
+        assert!(retired_rx.pop().is_none(), "the slot is free");
+        slot.drain_parking();
+        let moved = retired_rx
+            .pop()
+            .expect("the second parked model moved to the queue");
+        assert_eq!(moved.path.display(), "/tmp/m1.nam");
+        assert!(slot.parking.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn manager_reports_parked_model_leaks() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        for index in 0..7 {
+            assert!(queues
+                .retired_tx
+                .push(synthetic_model(&format!("/tmp/p{index}.nam")))
+                .is_ok());
+        }
+        let rt_status = RtStatusFlags::new();
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            None,
+        );
+        for index in 0..5 {
+            manager
+                .slot
+                .install(synthetic_model(&format!("/tmp/q{index}.nam")));
+            manager.advance_fade(MODEL_FADE_FRAMES);
+        }
+        assert_eq!(manager.parking_leaks(), 2);
     }
 }

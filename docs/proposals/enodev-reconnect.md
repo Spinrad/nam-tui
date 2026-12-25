@@ -46,5 +46,6 @@ restarted.
 
 ## Status
 
-**Proposal, pending approval.** It does not change the behaviour of the current
-release.
+Implemented: the engine waits for the card and resumes the same session.
+Checked on a Behringer UMC202HD on 22 December 2026: unplugged and plugged
+back during a session, the sound came back with the same model.

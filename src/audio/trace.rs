@@ -562,6 +562,8 @@ pub struct TraceHeader {
     pub tid: i64,
     /// The kernel release, as the System page reports it.
     pub kernel: Option<String>,
+    /// The kernel's current clock source, when it could be read.
+    pub clock_source: Option<String>,
     /// Complete blocks, as the writer counted them.
     pub blocks: Option<u32>,
     /// Why recording stopped.
@@ -735,6 +737,12 @@ pub fn trace_tsv(header: &TraceHeader, rows: &[TraceRow]) -> String {
         out.push_str(&format!("# version={}\n", clean_text(version, usize::MAX)));
     }
     out.push_str("# clock=CLOCK_MONOTONIC\n");
+    if let Some(clock_source) = &header.clock_source {
+        out.push_str(&format!(
+            "# clock_source={}\n",
+            clean_text(clock_source, usize::MAX)
+        ));
+    }
     if let Some(device) = &header.device {
         out.push_str(&format!("# device={}\n", clean_text(device, usize::MAX)));
     }
@@ -1035,6 +1043,7 @@ pub fn parse_trace(
         None => None,
     };
     let kernel = header_field(&fields, "kernel").map(|(_, value)| value.to_string());
+    let clock_source = header_field(&fields, "clock_source").map(|(_, value)| value.to_string());
     let blocks = match header_field(&fields, "blocks") {
         Some((line, value)) => Some(parse_header_number(line, "blocks", value)?),
         None => None,
@@ -1099,6 +1108,7 @@ pub fn parse_trace(
             pid,
             tid,
             kernel,
+            clock_source,
             blocks,
             stop,
         },
@@ -1668,6 +1678,7 @@ mod tests {
             pid: 4_242,
             tid: 12_345,
             kernel: Some("6.8.0-test".to_string()),
+            clock_source: None,
             blocks: Some(2),
             stop: StopReason::End,
         }
@@ -2102,6 +2113,48 @@ mod tests {
     #[test]
     fn parse_trace_reads_the_reference_tsv() {
         let (header, rows) = parse_trace(reference_tsv()).expect("parse the reference");
+        assert_eq!(header, literal_header());
+        assert_eq!(rows, reference_rows());
+    }
+
+    #[test]
+    fn clock_source_header_follows_the_clock_line_and_is_optional() {
+        let mut header = literal_header();
+        header.clock_source = Some("hpet".to_string());
+        let text = trace_tsv(&header, &reference_rows());
+        assert!(
+            text.contains("# clock=CLOCK_MONOTONIC\n# clock_source=hpet\n# device="),
+            "{text}"
+        );
+        let without = trace_tsv(&literal_header(), &reference_rows());
+        assert!(!without.contains("clock_source"), "{without}");
+    }
+
+    #[test]
+    fn parse_trace_reads_a_dev5_trace_and_a_trace_with_clock_source() {
+        let (old_header, old_rows) = parse_trace(reference_tsv()).expect("dev.5 trace");
+        assert_eq!(old_header.clock_source, None);
+        let with_line = reference_tsv().replace(
+            "# clock=CLOCK_MONOTONIC\n",
+            "# clock=CLOCK_MONOTONIC\n# clock_source=tsc\n",
+        );
+        let (new_header, new_rows) = parse_trace(&with_line).expect("new trace");
+        assert_eq!(new_header.clock_source, Some("tsc".to_string()));
+        assert_eq!(new_rows, old_rows);
+        let regenerated = trace_tsv(&new_header, &new_rows);
+        assert_eq!(regenerated, with_line);
+        let (again_header, again_rows) = parse_trace(&regenerated).expect("round trip");
+        assert_eq!(again_header, new_header);
+        assert_eq!(again_rows, new_rows);
+    }
+
+    #[test]
+    fn parse_trace_ignores_an_unknown_header_key() {
+        let with_unknown = reference_tsv().replace(
+            "# clock=CLOCK_MONOTONIC\n",
+            "# clock=CLOCK_MONOTONIC\n# future_field=1\n",
+        );
+        let (header, rows) = parse_trace(&with_unknown).expect("unknown key ignored");
         assert_eq!(header, literal_header());
         assert_eq!(rows, reference_rows());
     }

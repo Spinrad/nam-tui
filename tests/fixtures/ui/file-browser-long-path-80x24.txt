@@ -1,0 +1,24 @@
+┌─────────── nam-tui 0.0.0-test "Snapshot"  •  NAM guitar processor ───────────┐|
+│ Amp  wavenet_small  [active]                                                 │|
+│ NAM    WaveNet / A1 small   Quality 1.00                                     │|
+│ A┌────────────────────── Open a model (.nam, .namb) ──────────────────────┐  │|
+│ I│ …tudio/session-2026/very-long-folder-name/another-long-folder/captures │  │|
+│ L│   ../                                                                  │  │|
+│ L│ > Plexi crunch.nam                                                     │  │|
+└──│                                                                        │──┘|
+ Am│                                                                        │   |
+┌──│                                                                        │──┐|
+│ >│                                                                        │  │|
+│  │                                                                        │  │|
+│  │                                                                        │  │|
+│  │                                                                        │  │|
+│  │                                                                        │  │|
+│  │                                                                        │  │|
+│  │                                                                        │  │|
+│  │                                                                        │  │|
+└──│ ↑↓ select  Enter open  Backspace up  . hidden  Esc back                │──┘|
+┌ S│                                                                        │──┐|
+│ >└────────────────────────────────────────────────────────────────────────┘  │|
+│ Model: wavenet_small loaded                                                  │|
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  l log  ? help  q quit          │|
+└──────────────────────────────────────────────────────────────────────────────┘|

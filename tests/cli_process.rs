@@ -3,7 +3,8 @@
 //! settings file.
 
 use std::fs;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use nam_tui::wav;
 
@@ -104,6 +105,31 @@ fn help_and_version_do_not_read_settings() {
 }
 
 #[test]
+fn options_that_take_no_value_refuse_an_inline_value() {
+    let root = temporary_directory("no-value");
+    for (argument, option) in [
+        ("--raw-model-gains=no", "--raw-model-gains"),
+        ("--no-rt=yes", "--no-rt"),
+        ("--check=1", "--check"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_nam-tui"))
+            .arg(argument)
+            .env("XDG_CONFIG_HOME", &root)
+            .env("HOME", &root)
+            .output()
+            .expect("run nam-tui");
+        assert_eq!(output.status.code(), Some(1), "{argument}");
+        assert!(output.stdout.is_empty(), "{argument}: unexpected stdout");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("Invalid option: {option} takes no value\n"),
+            "{argument}"
+        );
+    }
+    fs::remove_dir_all(root).expect("remove temporary directory");
+}
+
+#[test]
 fn trace_report_prints_the_summary_on_stdout() {
     let root = temporary_directory("trace-report");
     let trace = root.join("trace.tsv");
@@ -145,6 +171,131 @@ fn trace_report_prints_the_summary_on_stdout() {
     assert!(
         !root.join("nam-tui/settings.json").exists(),
         "--trace-report created a settings file"
+    );
+    fs::remove_dir_all(root).expect("remove temporary directory");
+}
+
+#[test]
+fn headless_on_a_missing_device_reports_the_engine_error_without_saving_settings() {
+    let root = temporary_directory("headless-missing-device");
+    let run = Command::new(env!("CARGO_BIN_EXE_nam-tui"))
+        .arg("--headless")
+        .arg("--duration")
+        .arg("5")
+        .arg("--device")
+        .arg("hw:CARD=__nam_tui_missing__,DEV=0")
+        .env("HOME", &root)
+        .env("XDG_CONFIG_HOME", &root)
+        .env("XDG_DATA_HOME", &root)
+        .output()
+        .expect("run nam-tui");
+    assert_eq!(run.status.code(), Some(1), "{:?}", run.status);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("headless: "),
+        "no headless summary: {stderr}"
+    );
+    assert!(
+        stderr.contains("Audio engine error:"),
+        "no engine error: {stderr}"
+    );
+    assert!(
+        !stderr.contains("Ctrl-C to stop"),
+        "the session announced a start it never reached: {stderr}"
+    );
+    assert!(
+        !root.join("nam-tui/settings.json").exists(),
+        "--headless created a settings file"
+    );
+    fs::remove_dir_all(root).expect("remove temporary directory");
+}
+
+#[test]
+fn find_settings_on_a_missing_device_prints_its_head_and_saves_nothing() {
+    let root = temporary_directory("find-settings-missing-device");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nam-tui"))
+        .arg("--find-settings")
+        .arg("--device")
+        .arg("hw:CARD=__nam_tui_missing__,DEV=0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("HOME", &root)
+        .env("XDG_CONFIG_HOME", &root)
+        .env("XDG_DATA_HOME", &root)
+        .spawn()
+        .expect("run nam-tui");
+    let started = Instant::now();
+    loop {
+        if child.try_wait().expect("wait for nam-tui").is_some() {
+            break;
+        }
+        if started.elapsed() >= Duration::from_secs(10) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("nam-tui did not exit");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let run = child.wait_with_output().expect("collect nam-tui output");
+    assert_eq!(run.status.code(), Some(1), "{:?}", run.status);
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout
+            .starts_with("find-settings: hw:CARD=__nam_tui_missing__,DEV=0, model none, IR none\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "This takes 5 to 15 minutes, twice as long with an IR. The card plays silence. Keep the machine idle: other programs cause xruns. Ctrl-C stops without saving.\n"
+        ),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("Save period"), "{stdout}");
+    assert!(
+        !root.join("nam-tui/settings.json").exists(),
+        "--find-settings created a settings file"
+    );
+    fs::remove_dir_all(root).expect("remove temporary directory");
+}
+
+#[test]
+fn find_settings_reports_a_session_that_did_not_start() {
+    let root = temporary_directory("find-settings-no-session");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nam-tui"))
+        .arg("--find-settings")
+        .arg("--device")
+        .arg("hw:CARD=__nam_tui_missing__,DEV=0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .env("HOME", &root)
+        .env("XDG_CONFIG_HOME", &root)
+        .env("XDG_DATA_HOME", &root)
+        .spawn()
+        .expect("run nam-tui");
+    let started = Instant::now();
+    loop {
+        if child.try_wait().expect("wait for nam-tui").is_some() {
+            break;
+        }
+        if started.elapsed() >= Duration::from_secs(10) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("nam-tui did not exit");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let run = child.wait_with_output().expect("collect nam-tui output");
+    assert_eq!(run.status.code(), Some(1), "{:?}", run.status);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("find-settings: the session did not start: "),
+        "{stderr}"
+    );
+    assert!(
+        !root.join("nam-tui/settings.json").exists(),
+        "--find-settings created a settings file"
     );
     fs::remove_dir_all(root).expect("remove temporary directory");
 }
@@ -478,6 +629,67 @@ fn render_wav_one_gain_switch_off_prints_the_other_gain() {
         );
         fs::remove_dir_all(&root).expect("remove temporary directory");
     }
+}
+
+#[test]
+fn render_wav_interface_level_changes_the_input_gain_and_raw_ignores_it() {
+    let root = temporary_directory("render-wav-interface");
+    let config_dir = root.join("nam-tui");
+    fs::create_dir_all(&config_dir).expect("config directory");
+    let input = root.join("input.wav");
+    wav::write_float32_mono(&input, &[0.1f32; 128], 48_000).expect("write input");
+    let model = fixture_model("wavenet_small.nam");
+    let model_text = model.to_string_lossy().into_owned();
+    let at_12 = root.join("at12.wav");
+    let at_18 = root.join("at18.wav");
+    let raw_12 = root.join("raw12.wav");
+    let raw_18 = root.join("raw18.wav");
+
+    let run = |output: &std::path::Path, extra: &[&str]| {
+        let mut args = vec!["--model", model_text.as_str()];
+        args.extend_from_slice(extra);
+        let result = render_command(&root, &input, output, &args);
+        assert!(
+            result.status.success(),
+            "{:?}, stderr {}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8_lossy(&result.stdout).into_owned()
+    };
+
+    let stdout_12 = run(&at_12, &[]);
+    assert!(
+        stdout_12.contains("model gains: input -6.3 dB"),
+        "{stdout_12}"
+    );
+    let stdout_18 = run(&at_18, &["--interface-dbu", "18"]);
+    assert!(
+        stdout_18.contains("model gains: input -0.3 dB"),
+        "{stdout_18}"
+    );
+    assert_ne!(
+        fs::read(&at_12).expect("12 dBu render"),
+        fs::read(&at_18).expect("18 dBu render"),
+        "--interface-dbu 18 must change the model input gain"
+    );
+
+    let raw_stdout_12 = run(&raw_12, &["--raw-model-gains"]);
+    let raw_stdout_18 = run(&raw_18, &["--interface-dbu", "18", "--raw-model-gains"]);
+    assert!(
+        raw_stdout_12.contains("model gains: left out (--raw-model-gains)"),
+        "{raw_stdout_12}"
+    );
+    assert!(
+        raw_stdout_18.contains("model gains: left out (--raw-model-gains)"),
+        "{raw_stdout_18}"
+    );
+    assert_eq!(
+        fs::read(&raw_12).expect("raw 12 dBu render"),
+        fs::read(&raw_18).expect("raw 18 dBu render"),
+        "--raw-model-gains must leave the interface level with no effect"
+    );
+    fs::remove_dir_all(&root).expect("remove temporary directory");
 }
 
 #[test]
@@ -912,7 +1124,7 @@ fn render_wav_stops_when_the_preset_ir_is_missing() {
     assert!(run.stdout.is_empty(), "unexpected stdout");
     assert_eq!(
         String::from_utf8_lossy(&run.stderr),
-        "IR loading: No such file or directory (os error 2)\n"
+        "IR loading: missing.wav: No such file or directory (os error 2)\n"
     );
     assert!(!output.exists(), "a partial output WAV was left behind");
     fs::remove_dir_all(root).expect("remove temporary directory");

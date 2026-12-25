@@ -515,6 +515,30 @@ mod block_processor_tests {
     }
 
     #[test]
+    fn muted_output_is_exact_silence_while_the_model_keeps_processing() {
+        fn controls(_: usize, engine: &EngineShared) {
+            engine.controls.set_input_db(0.0);
+            engine.controls.set_output_muted();
+            engine.controls.set_gate_enabled(false);
+            engine.controls.set_bypass(false);
+            engine.controls.set_oversample(0);
+        }
+        let output = run_chain(
+            fixture_model("wavenet_small.nam"),
+            None,
+            4,
+            128,
+            false,
+            controls,
+            fill_noise,
+        );
+        assert!(
+            output.iter().all(|sample| *sample == 0.0),
+            "muted output is not silence: {output:?}"
+        );
+    }
+
+    #[test]
     #[ignore = "rewrites the committed golden fixture"]
     fn regenerate_block_chain_golden() {
         let output = golden_output();
@@ -1146,10 +1170,10 @@ mod block_processor_tests {
     }
 
     fn assert_first_model_fade_continues_the_ramp(model: Box<LoadedNam>, oversample: u8) {
-        // The model doubles the ramp at unity gain, so its output advances by
-        // two source indices per frame.  A mix of the dry ramp and the model
-        // can only fall back by at most that slope; a latency jump is a
-        // multiple of the chain latency, far above it.
+        // The model scales the ramp by input_mult_adj * output_mult_adj, so
+        // its output advances by at most that slope per frame.  A mix of the
+        // dry ramp and the model cannot fall back by more than that slope; a
+        // latency jump is a multiple of the chain latency, far above it.
         let model_slope = model.input_mult_adj * model.output_mult_adj;
         let controls = move |_: usize, engine: &EngineShared| {
             engine.controls.set_input_db(0.0);
@@ -1564,6 +1588,7 @@ mod block_processor_tests {
                 activation_fast: false,
                 calibrate_input: true,
                 normalise_output: true,
+                interface_dbu: 12.0,
                 raw_model_gains: false,
             };
             let report = render_wav(&options).expect("offline render");

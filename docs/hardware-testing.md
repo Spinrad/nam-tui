@@ -125,8 +125,11 @@ Do not derive this value from `snd_pcm_delay()` alone.
 - Overload the CPU on purpose (a build, a load generator) and check the xrun
   counters and the recovery.
 - Suspend and resume the machine or the interface if the hardware allows it.
-- Unplug and replug the USB interface: the `ENODEV` error must be visible and
-  nam-tui must not panic; a clean restart is expected.
+- Unplug and replug the USB interface: the engine must show `waiting`, keep the
+  model and the IR, and resume the same session when the card returns; a card
+  held by another program must show the busy message and keep waiting.
+  nam-tui must not panic. `--headless` prints the waiting and back lines on
+  stderr.
 - Test periods of 32 and 64 frames with buffers of 2 and 3 periods.
 - Load an A2 model during playback: the current sound must continue, then the
   new model must take over; a failure must be shown.
@@ -139,7 +142,24 @@ Do not derive this value from `snd_pcm_delay()` alone.
 
 | Interface | Kernel | ALSA | Model | Period | Buffer | Avg DSP | p99 | Xruns | Analog latency |
 |---|---|---|---|---|---|---|---|---|---|
-| | | | | | | | | | |
+| Behringer UMC202HD (USB 2.0) | 6.8.0 (Ubuntu), `preempt=full`, `threadirqs`, audio core isolated | snd-usb-audio | WaveNet (a Fender Deluxe Reverb capture) | 32 | 64 | 4.7 % | not measured (p99.9: 60 µs) | 0 in 20 min | not run |
+| Behringer UMC202HD (USB 2.0) | same | snd-usb-audio | same | 64 | 128 | 4.5 % | not measured (p99.9: 110 µs) | 0 in 3 min | not run |
+| Behringer UMC202HD (USB 2.0) | same | snd-usb-audio | same | 16 | 32 | not usable | not usable | 0, but the card runs at 36 kHz | not run |
 
 No cell is filled in without a real measurement. A test that has not been run
 is marked "not run".
+
+These rows come from one laptop (AMD Ryzen 5 3500U, TSC clock, `performance`
+governor on the audio core, nam-tui with `--rt-hardening --rt-cpu`) on 23
+December 2026, at rest. At 16 frames, ALSA accepts the period but the card
+moves 36,000 frames a second instead of 48,000, with no xrun; nam-tui now
+measures this and warns. At 64 × 2, the worst block was 131 µs with the
+audio thread in real time on the isolated core, 456 µs without
+`--rt-hardening`, and 817 µs without real time. `cyclictest` on the audio
+core woke up at worst after 1,681 µs with the CPU idle states free, and after
+16 µs with them held off (`/dev/cpu_dma_latency` at 0). With other programs
+running, xruns appeared at 32 frames; `--find-settings`, on another day,
+settled on 64 × 2. The build was a development tree between 0.3.0-dev.5 and
+0.3.0-dev.6. The card ran at S32_LE, two channels, 48 kHz; the audio thread
+ran SCHED_FIFO 70 with memory locked. The interface's firmware and the ALSA
+library version were not recorded.

@@ -1,6 +1,6 @@
 [package]
 name = "nam-tui"
-version = "0.3.0-dev.5"
+version = "0.3.0-dev.6"
 edition = "2021"
 rust-version = "1.99"
 description = "Minimal TUI for nam-rs, straight to ALSA. Chasing latency."
@@ -36,6 +36,11 @@ cc = "1.0"
 too_many_lines = "warn"
 disallowed_methods = "allow"
 disallowed_macros = "allow"
+
+[[test]]
+name = "headless_signals"
+path = "tests/headless_signals.rs"
+harness = false
 
 [profile.release]
 # The DSP kernels now live in the Rust dependency, so cross-crate inlining is

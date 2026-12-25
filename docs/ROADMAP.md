@@ -74,10 +74,14 @@ late, by an amount that moves with the input level, and a capture blended
 from two microphones can have two. So nam-tui does not shift the dry signal
 by a model's delay; it may show the peak later, as a property of the capture.
 
-## 0.3 "Finländaren" — see, measure, complete, harden
+## 0.3 "Finländaren" — see, measure, harden
 
 The big one. It ships as a single 0.3.0, with `0.3.0-dev.N` pre-releases at
-each step. It is taking longer than planned, on purpose.
+each step, then release candidates (`0.3.0-rc.N`) that take fixes only. It is
+taking longer than planned, on purpose.
+
+Completing the engine's options and the tuning helpers move to 0.4, so that
+0.3 ships measured, tested through ALSA and robust.
 
 ### See — done
 
@@ -100,6 +104,15 @@ each step. It is taking longer than planned, on purpose.
 - **The bypass lines up with the processed signal**: the delays of a resampled
   or late-starting impulse response and of the engine's resampler are measured
   when they load, instead of trusted.
+- **A hardware bench**: done in a first form. `--find-settings` finds the
+  smallest period your card keeps with your model and IR; a setting fails on
+  any xrun, late cycle, playback timeout or dropped frame, on a block that
+  takes 70% of its budget or more, or when the card strays more than 1% from
+  48 kHz, or when the session stops or the card refuses it. Sweeping the model
+  quality, the activations and the oversampling waits for 0.4.
+- **The rate the card really runs at**: done, measured during every
+  session. Some USB interfaces accept a small period they cannot keep,
+  with no xrun reported.
 - Still to come:
   - **`--measure-latency`**: real round-trip latency with two loopback cables,
     through the whole chain (model, IR, oversampling). nam-tui will show the
@@ -108,20 +121,51 @@ each step. It is taking longer than planned, on purpose.
   - **Kernel events next to ours**: bpftrace scripts that record interrupts,
     wake-ups and USB completions on the same clock as `--trace`, merged after
     the session. nam-tui itself gets no probe and no privilege.
-  - **A hardware bench**: period × periods × model × activations ×
-    oversampling × IR, a few minutes per configuration, worst block time,
-    p99.9, xruns. The answer is the lowest configuration that does not xrun
-    *on your machine*. Bisection keeps the combinatorics polite.
   - How much the interface itself costs (a terminal redrawing is noise for
     the scheduler too).
-  - Method and figures in `docs/performance.md`.
+  - Method and figures in [hardware-testing.md](hardware-testing.md), which
+    has its first results.
+
+### Harden
+
+A guitar processor should survive a yanked cable and an xrun in the middle of a
+song.
+
+- USB hot reconnect after `ENODEV` ([proposal](proposals/enodev-reconnect.md)):
+  done, the engine waits for the card and resumes the same session; checked
+  on a Behringer UMC202HD.
+- A WAV-to-WAV mode: done, `--render-wav` runs a WAV file through the whole
+  chain, for tests and reamping. Still to come: a short DI recording of a real
+  guitar in the repository, so that the tests run on one.
+- Loopback (`snd-aloop`) tests that carry a signal through the whole chain,
+  with forced xruns and session restarts, in CI if the runners allow it.
+  Today three tests run by hand: one opens the streams, recovers them and
+  opens them again; one checks that a tone comes back at the right pitch and
+  level; one checks that the output matches `--render-wav` bit for bit.
+- Crash reports from the engine's diagnostic bundle (a panic already restores
+  the terminal).
+- Respecting the engine's threading contracts to the letter.
+- A headless mode: done, `--headless` runs a session without the interface,
+  for scripts and tests.
+
+### Before 0.3.0
+
+A full pass with fresh eyes: the whole code and documentation reviewed by
+someone who did not write them, a beginner's install on a fresh distribution,
+a complete mutation run, and cutting what has not proved useful.
+
+## 0.4 — the sound path, redone, and a new interface
+
+Studying how the reference NAM implementations handle impulse responses and
+levels showed that ours deserves a redesign, not patches. It moves to 0.4,
+together with the gain chain, which touches the same code.
 
 ### Complete the engine
 
 An inventory of the NeuralAmpModeler-rs 4.0 public API found that nam-tui
 exposes 12 settings out of 41 configuration entities. The goal was *every*
 option. Oops. Catching up, except the gain chain and the impulse responses,
-which move to 0.4 (below):
+which have their own part below:
 
 - The engine's musical noise gate as an alternative mode, before or after the
   model, and skipping inference when the gate is closed.
@@ -141,24 +185,6 @@ which move to 0.4 (below):
   today). NeuralAmpModeler-rs does not say yet whether the rate was declared
   or assumed; we will ask for it.
 
-### Harden
-
-A guitar processor should survive a yanked cable and an xrun in the middle of a
-song.
-
-- USB hot reconnect after `ENODEV` ([proposal](proposals/enodev-reconnect.md)).
-- A WAV-to-WAV mode: done, `--render-wav` runs a WAV file through the whole
-  chain, for tests and reamping. Still to come: a short DI recording of a real
-  guitar in the repository, so that the tests run on one.
-- Loopback (`snd-aloop`) tests that carry a signal through the whole chain,
-  with forced xruns and session restarts, in CI if the runners allow it. The
-  loopback test that exists today only opens the streams, recovers them and
-  opens them again, and runs by hand.
-- Crash reports from the engine's diagnostic bundle (a panic already restores
-  the terminal).
-- Respecting the engine's threading contracts to the letter.
-- A headless mode, needed by the benchmark anyway.
-
 ### Tune
 
 - An **(i)** button on every System page line: what the setting does, why it
@@ -171,17 +197,7 @@ song.
   written. nam-tui itself never runs as root. The bots asked again. Still
   *non*.
 
-### Before 0.3.0
-
-A full pass with fresh eyes: the whole code and documentation reviewed by
-someone who did not write them, a beginner's install on a fresh distribution,
-a complete mutation run, and cutting what has not proved useful.
-
-## 0.4 — the sound path, redone, and a new interface
-
-Studying how the reference NAM implementations handle impulse responses and
-levels showed that ours deserves a redesign, not patches. It moves to 0.4,
-together with the gain chain, which touches the same code.
+### The sound path
 
 - **Impulse responses, redone**: a zero-latency cabinet as an option (the
   engine already has the convolver), a level that does not depend on the IR's
@@ -195,9 +211,10 @@ together with the gain chain, which touches the same code.
   stereo effects. It touches the whole audio path (buffers, the dry signal,
   the cabinet, the meters), so a study of its real size comes first.
 - **The gain chain, adjustable**: today nam-tui applies the model's
-  calibration for a 12 dBu interface, with normalized output; the Model page
+  calibration for your interface's level (12 dBu unless you enter yours),
+  with normalized output; the Model page
   shows it, and the two 0.3 switches only turn each part on or off. Next:
-  your interface's level in dBu, the Raw / Normalized / Calibrated output modes,
+  the Raw / Normalized / Calibrated output modes,
   and a setup page that shows the chain layer by layer: interface (dBu at
   0 dBFS), model (the level it was trained at), guitar (an optional trim per
   guitar), preset. Interface calibration with a loopback cable, guided guitar

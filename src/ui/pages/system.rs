@@ -452,6 +452,15 @@ mod tests {
                 None,
             ),
             (
+                "kernel.clocksource",
+                "kernel",
+                Status::Ok,
+                "tsc",
+                Permission::User,
+                Scope::Both,
+                None,
+            ),
+            (
                 "cmdline.isolcpus",
                 "kernel",
                 Status::Info,
@@ -794,9 +803,9 @@ mod tests {
     #[test]
     fn last_check_shows_separator_detail_and_summary() {
         let report = report();
-        assert_eq!(selectable_count(Some(&report)), 22);
+        assert_eq!(selectable_count(Some(&report)), 23);
         let last = selected_index(&report, "sound.servers");
-        assert_eq!(last, 21);
+        assert_eq!(last, 22);
 
         let buffer = render(Some(&report), last);
         let lines = buffer_lines(&buffer);
@@ -846,7 +855,7 @@ mod tests {
     fn first_cpu_check_keeps_the_cpu_header_visible() {
         let report = report();
         let cpu_first = selected_index(&report, "cpu.smt");
-        assert_eq!(cpu_first, 8);
+        assert_eq!(cpu_first, 9);
 
         let buffer = render(Some(&report), cpu_first);
         let lines = buffer_lines(&buffer);

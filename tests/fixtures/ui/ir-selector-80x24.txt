@@ -16,7 +16,7 @@
 │  │                                                                        │  │|
 │  │                                                                        │  │|
 │  │                                                                        │  │|
-└──│ ↑↓ select  Enter load  r rescan  Esc close                             │──┘|
+└──│ ↑↓ select  Enter load  r rescan  Ctrl-O browse  Esc close              │──┘|
 ┌ S│                                                                        │──┐|
 │ >└────────────────────────────────────────────────────────────────────────┘  │|
 │ Model: wavenet_small loaded                                                  │|

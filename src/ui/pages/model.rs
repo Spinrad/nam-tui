@@ -120,20 +120,6 @@ pub(crate) fn info(app: &App, area: Rect, data: &PageData) -> Vec<Line<'static>>
     lines
 }
 
-#[cfg(test)]
-mod tests {
-    use super::budget_percent;
-
-    #[test]
-    fn budget_is_a_share_of_the_period() {
-        assert_eq!(budget_percent(2500.0, 480, 48_000), 25);
-        assert_eq!(budget_percent(0.0, 128, 48_000), 0);
-        assert_eq!(budget_percent(2666.7, 128, 48_000), 100);
-        assert_eq!(budget_percent(2500.0, 0, 48_000), 0);
-        assert_eq!(budget_percent(2500.0, 480, 0), 0);
-    }
-}
-
 fn label_span(label: &str) -> ratatui::text::Span<'static> {
     // Keep the historical 14-column value column, and widen it only when a
     // label would otherwise touch its value.
@@ -368,8 +354,18 @@ pub(crate) fn draw_details(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut
 }
 
 #[cfg(test)]
-mod quality_tests {
-    use super::quality_label;
+mod tests {
+    use super::{budget_percent, calibration_text, decibels, quality_label, training_delay_text};
+    use crate::nam::model::{TrainingDelay, TrainingDelayWarnings};
+
+    #[test]
+    fn budget_is_a_share_of_the_period() {
+        assert_eq!(budget_percent(2500.0, 480, 48_000), 25);
+        assert_eq!(budget_percent(0.0, 128, 48_000), 0);
+        assert_eq!(budget_percent(2666.7, 128, 48_000), 100);
+        assert_eq!(budget_percent(2500.0, 0, 48_000), 0);
+        assert_eq!(budget_percent(2500.0, 480, 0), 0);
+    }
 
     #[test]
     fn quality_count_is_shown_as_steps() {
@@ -377,12 +373,6 @@ mod quality_tests {
         assert_eq!(quality_label(1), "1 step");
         assert_eq!(quality_label(3), "3 steps");
     }
-}
-
-#[cfg(test)]
-mod training_delay_tests {
-    use super::training_delay_text;
-    use crate::nam::model::{TrainingDelay, TrainingDelayWarnings};
 
     fn warnings(disagreement_too_high: bool, matches_lookahead: bool) -> TrainingDelayWarnings {
         TrainingDelayWarnings {
@@ -464,11 +454,6 @@ mod training_delay_tests {
             "not declared"
         );
     }
-}
-
-#[cfg(test)]
-mod guard_tests {
-    use super::{budget_percent, decibels};
 
     #[test]
     fn budget_guard_covers_each_operand_alone() {
@@ -497,11 +482,6 @@ mod guard_tests {
         assert_eq!(decibels(1.0), Some(0.0));
         assert!(decibels(f32::MIN_POSITIVE).is_some());
     }
-}
-
-#[cfg(test)]
-mod calibration_tests {
-    use super::calibration_text;
 
     #[test]
     fn calibration_text_reports_each_gain_or_off() {

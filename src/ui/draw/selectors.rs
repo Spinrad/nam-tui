@@ -8,7 +8,9 @@ use ratatui::widgets::{
 };
 use ratatui::Frame;
 
+use crate::models::MAX_SCAN_ENTRIES;
 use crate::text::{clean_text, plural};
+use crate::ui::file_browser::{BrowserEntry, BrowserEntryKind, BrowserKind};
 use crate::ui::model_preview::{self, PreviewResult};
 use crate::ui::pages::model::declared_lines;
 use crate::ui::{centered_rect, theme, App};
@@ -172,9 +174,11 @@ impl App {
         }
 
         frame.render_widget(
-            Paragraph::new("↑↓ select  •  Enter load  •  Ctrl-U clear  •  F5 rescan")
-                .style(theme::MUTED)
-                .wrap(Wrap { trim: true }),
+            Paragraph::new(
+                "↑↓ select  •  Enter load  •  Ctrl-U clear  •  F5 rescan  •  Ctrl-O browse",
+            )
+            .style(theme::MUTED)
+            .wrap(Wrap { trim: true }),
             chunks[2],
         );
     }
@@ -231,7 +235,7 @@ impl App {
             frame.render_stateful_widget(list, chunks[0], &mut state);
         }
         frame.render_widget(
-            Paragraph::new("↑↓ select  Enter load  r rescan  Esc close")
+            Paragraph::new("↑↓ select  Enter load  r rescan  Ctrl-O browse  Esc close")
                 .style(theme::MUTED)
                 .wrap(Wrap { trim: true }),
             chunks[1],
@@ -284,6 +288,124 @@ impl App {
             chunks[1],
         );
     }
+
+    pub(in crate::ui) fn draw_file_browser(&self, frame: &mut Frame<'_>, area: Rect) {
+        let Some(browser) = &self.file_browser else {
+            return;
+        };
+        let width = if area.width < 100 { 92 } else { 78 };
+        let popup = centered_rect(area, width, 75);
+        frame.render_widget(Clear, popup);
+        let title = match browser.kind {
+            BrowserKind::Model => " Open a model (.nam, .namb) ",
+            BrowserKind::Ir => " Open an IR (.wav) ",
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme::LABEL)
+            .padding(Padding::horizontal(1))
+            .title_alignment(Alignment::Center)
+            .title(title);
+        let inner = block.inner(popup);
+        frame.render_widget(block, popup);
+        let chunks = if browser.truncated {
+            Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Min(3),
+                Constraint::Length(1),
+                Constraint::Length(2),
+            ])
+            .split(inner)
+        } else {
+            Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Min(3),
+                Constraint::Length(2),
+            ])
+            .split(inner)
+        };
+        let (notice_area, footer_area) = if browser.truncated {
+            (Some(chunks[2]), chunks[3])
+        } else {
+            (None, chunks[2])
+        };
+
+        let path_text = clean_text(&browser.dir.display().to_string(), usize::MAX);
+        frame.render_widget(
+            Paragraph::new(left_cut(&path_text, chunks[0].width as usize)),
+            chunks[0],
+        );
+
+        if browser
+            .entries
+            .iter()
+            .all(|entry| entry.kind == BrowserEntryKind::Parent)
+        {
+            let message = match browser.kind {
+                BrowserKind::Model => "No folder or .nam/.namb file here.",
+                BrowserKind::Ir => "No folder or .wav file here.",
+            };
+            frame.render_widget(Paragraph::new(message), chunks[1]);
+        } else {
+            let items = browser
+                .entries
+                .iter()
+                .map(|entry| ListItem::new(Span::raw(browser_entry_text(entry))))
+                .collect::<Vec<_>>();
+            let list = List::new(items)
+                .highlight_style(theme::selection(self.no_color))
+                .highlight_symbol("> ");
+            let mut state = ListState::default();
+            state.select(Some(browser.selected));
+            frame.render_stateful_widget(list, chunks[1], &mut state);
+        }
+
+        if let Some(notice_area) = notice_area {
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "Only the first {MAX_SCAN_ENTRIES} entries are listed."
+                ))
+                .style(theme::MUTED),
+                notice_area,
+            );
+        }
+        frame.render_widget(
+            Paragraph::new("↑↓ select  Enter open  Backspace up  . hidden  Esc back")
+                .style(theme::MUTED)
+                .wrap(Wrap { trim: true }),
+            footer_area,
+        );
+    }
+}
+
+fn browser_entry_text(entry: &BrowserEntry) -> String {
+    match entry.kind {
+        BrowserEntryKind::Parent => "../".to_string(),
+        BrowserEntryKind::Directory => format!("{}/", browser_entry_name(entry)),
+        BrowserEntryKind::File => browser_entry_name(entry),
+    }
+}
+
+fn browser_entry_name(entry: &BrowserEntry) -> String {
+    let raw = entry
+        .path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| entry.path.display().to_string());
+    clean_text(&raw, usize::MAX)
+}
+
+fn left_cut(text: &str, width: usize) -> String {
+    let count = text.chars().count();
+    if count <= width {
+        return text.to_string();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut shortened = String::from('…');
+    shortened.extend(text.chars().skip(count - (width - 1)));
+    shortened
 }
 
 #[cfg(test)]
@@ -294,5 +416,14 @@ mod tests {
     fn model_count_uses_a_plural() {
         assert_eq!(model_count_label(1), "(1 model)");
         assert_eq!(model_count_label(3), "(3 models)");
+    }
+
+    #[test]
+    fn a_long_path_is_cut_from_the_left_with_an_ellipsis() {
+        assert_eq!(left_cut("abcd", 4), "abcd");
+        assert_eq!(left_cut("abcdef", 4), "…def");
+        assert_eq!(left_cut("abcdef", 1), "…");
+        assert_eq!(left_cut("abcdef", 0), "");
+        assert_eq!(left_cut("ééé", 2), "…é");
     }
 }

@@ -40,6 +40,7 @@ struct Report {
     sample_rate: u32,
     bench_cpu: Option<usize>,
     cpu_governor: String,
+    clock_source: String,
     cpu_cur_freq_khz: u64,
     tsc_hz_est: f64,
     timer_overhead_ns: f64,
@@ -138,6 +139,7 @@ pub fn run(config: &Config) -> Result<()> {
         None
     };
     let (cpu_governor, cpu_cur_freq_khz) = cpu_state(config.bench_cpu.unwrap_or(0));
+    let clock_source = crate::system::collect::SysRoot::default().clocksource();
     let report = Report {
         schema_version: SCHEMA_VERSION,
         host_arch: std::env::consts::ARCH,
@@ -147,6 +149,7 @@ pub fn run(config: &Config) -> Result<()> {
         sample_rate: rate,
         bench_cpu: config.bench_cpu,
         cpu_governor,
+        clock_source,
         cpu_cur_freq_khz,
         tsc_hz_est,
         timer_overhead_ns,
@@ -743,5 +746,46 @@ mod tests {
         assert_eq!(json["ns_per_sample_worst_pass"], 3.0);
         assert!(json.get("ns_per_sample_p95").is_none());
         assert_eq!(SCHEMA_VERSION, 3);
+    }
+
+    #[test]
+    fn bench_report_json_carries_the_clock_source() {
+        let silence = || SilenceTiming {
+            block: 128,
+            passes: PASSES,
+            note_seconds: 0.0,
+            silence_seconds: 0.0,
+            note_median_ns: 0.0,
+            note_max_ns: 0.0,
+            silence_median_ns: 0.0,
+            silence_max_ns: 0.0,
+            tail_peak: 0.0,
+            finite: true,
+        };
+        let report = Report {
+            schema_version: SCHEMA_VERSION,
+            host_arch: "x86_64",
+            pointer_bits: 64,
+            model: "model.nam".to_string(),
+            variant: "Linear",
+            sample_rate: 48_000,
+            bench_cpu: Some(2),
+            cpu_governor: "performance".to_string(),
+            clock_source: "hpet".to_string(),
+            cpu_cur_freq_khz: 3_500_000,
+            tsc_hz_est: 1.0,
+            timer_overhead_ns: 1.0,
+            stage_timer_overhead_ns: 1.0,
+            cases: Vec::new(),
+            container: None,
+            silence: SilenceReport {
+                ftz_on: silence(),
+                ftz_off: silence(),
+            },
+        };
+        let json = serde_json::to_value(&report).expect("json");
+        assert_eq!(json["clock_source"], "hpet");
+        assert_eq!(json["cpu_governor"], "performance");
+        assert_eq!(json["schema_version"], 3);
     }
 }

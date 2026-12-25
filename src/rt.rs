@@ -15,6 +15,7 @@ use neural_amp_modeler_rs::rt_hardening::{
 };
 
 use crate::shared::{lock, EngineShared};
+use crate::system::collect::SysRoot;
 use crate::system::parse::format_cpu_list;
 use crate::system::rules::CoreReason;
 use crate::telemetry::Telemetry;
@@ -23,7 +24,7 @@ use crate::telemetry::Telemetry;
 pub const HARDENING_THP: u8 = 1;
 pub const HARDENING_PM_QOS: u8 = 1 << 1;
 pub const HARDENING_AFFINITY: u8 = 1 << 2;
-pub const HARDENING_ALL: u8 = HARDENING_THP | HARDENING_PM_QOS | HARDENING_AFFINITY;
+pub const HARDENING_ALL: u8 = HARDENING_THP | HARDENING_PM_QOS | HARDENING_AFFINITY; // The `^` mutation is equivalent: the three bits are disjoint, so XOR equals OR.
 
 /// Success and failure masks for the hardening steps of one session.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +98,128 @@ pub fn allowed_cpus() -> Vec<usize> {
         .collect()
 }
 
+/// Outcome of comparing a requested `--rt-cpu` with the process CPU sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RtCpuDecision {
+    InProcessAffinity,
+    AddToAffinity,
+    Refused,
+}
+
+/// Decides what `--rt-cpu` needs for a CPU, from the process affinity, the
+/// isolated CPUs and the online CPUs.
+fn decide_rt_cpu(
+    cpu: usize,
+    allowed: &[usize],
+    isolated: &[usize],
+    online: &[usize],
+) -> RtCpuDecision {
+    if allowed.is_empty() {
+        return RtCpuDecision::Refused;
+    }
+    if allowed.contains(&cpu) {
+        return RtCpuDecision::InProcessAffinity;
+    }
+    if isolated.contains(&cpu) && online.contains(&cpu) {
+        return RtCpuDecision::AddToAffinity;
+    }
+    RtCpuDecision::Refused
+}
+
+fn widened_affinity(cpu: usize, allowed: &[usize]) -> std::result::Result<Vec<usize>, String> {
+    if cpu >= libc::CPU_SETSIZE as usize {
+        return Err(format!("CPU {cpu} is outside CPU_SETSIZE"));
+    }
+    let mut cpus: Vec<usize> = allowed
+        .iter()
+        .copied()
+        .filter(|&allowed_cpu| allowed_cpu < libc::CPU_SETSIZE as usize)
+        .collect();
+    cpus.push(cpu);
+    cpus.sort_unstable();
+    cpus.dedup();
+    Ok(cpus)
+}
+
+fn add_cpu_to_affinity_with<F>(
+    cpu: usize,
+    allowed: &[usize],
+    set_affinity: F,
+) -> std::result::Result<(), String>
+where
+    F: FnOnce(&libc::cpu_set_t) -> std::result::Result<(), String>,
+{
+    let refuse = |error: String| {
+        format!(
+            "--rt-cpu {cpu}: CPU {cpu} is isolated, but this process cannot be moved to it ({error})."
+        )
+    };
+    let cpus = widened_affinity(cpu, allowed).map_err(refuse)?;
+    // SAFETY: cpu_set_t is a plain C bit set; zeroing gives a valid empty set.
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    for &allowed_cpu in &cpus {
+        // SAFETY: allowed_cpu is within CPU_SETSIZE and set is a valid local mask.
+        unsafe { libc::CPU_SET(allowed_cpu, &mut set) };
+    }
+    set_affinity(&set).map_err(refuse)
+}
+
+fn sched_affinity_result(result: i32) -> std::io::Result<()> {
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Adds `cpu` to the calling thread's affinity mask, keeping `allowed`.
+///
+/// Called before any other thread exists, so later threads inherit the widened
+/// mask. Returns the user-facing refusal when the CPU is out of range or the
+/// kernel rejects the move.
+fn add_cpu_to_affinity(cpu: usize, allowed: &[usize]) -> std::result::Result<(), String> {
+    add_cpu_to_affinity_with(cpu, allowed, |set| {
+        // SAFETY: pid 0 targets the calling thread, the buffer is sized for
+        // cpu_set_t, and the mask was built from CPUs validated against CPU_SETSIZE.
+        let result =
+            unsafe { libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), set) };
+        sched_affinity_result(result).map_err(|error| error.to_string())
+    })
+}
+
+fn apply_rt_cpu_with(
+    cpu: usize,
+    allowed: &[usize],
+    isolated: &[usize],
+    online: &[usize],
+) -> std::result::Result<(), String> {
+    // An empty affinity means sched_getaffinity failed: widening it would pin
+    // the process to the requested CPU alone.
+    if allowed.is_empty() {
+        return Err(format!(
+            "--rt-cpu {cpu}: the CPUs available to this process cannot be read."
+        ));
+    }
+    match decide_rt_cpu(cpu, allowed, isolated, online) {
+        RtCpuDecision::InProcessAffinity => Ok(()),
+        RtCpuDecision::AddToAffinity => add_cpu_to_affinity(cpu, allowed),
+        RtCpuDecision::Refused => validate_rt_cpu(cpu, allowed),
+    }
+}
+
+/// Accepts `--rt-cpu`: refuses a CPU outside the process affinity unless the
+/// kernel isolated it and it is online, then adds that one CPU to the process
+/// affinity before any thread starts.
+pub fn apply_rt_cpu(cpu: usize) -> std::result::Result<(), String> {
+    let root = SysRoot::default();
+    apply_rt_cpu_with(
+        cpu,
+        &allowed_cpus(),
+        &root.cpu_list("devices/system/cpu/isolated"),
+        &root.cpu_list("devices/system/cpu/online"),
+    )
+}
+
 /// Remembers the calling thread's CPU affinity so it can be restored later.
 ///
 /// Called once from `main` before any thread is created.  The first call wins.
@@ -115,7 +238,7 @@ pub fn restore_original_affinity() {
         return;
     };
     // SAFETY: cpu_set_t is a plain C bit set; zeroing gives a valid empty set.
-    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() }; // The `<=` mutation below is equivalent: ORIGINAL_AFFINITY only contains CPUs below CPU_SETSIZE.
     for &cpu in cpus {
         if cpu < libc::CPU_SETSIZE as usize {
             // SAFETY: cpu is within CPU_SETSIZE and set is a valid local mask.
@@ -901,6 +1024,148 @@ mod tests {
     }
 
     #[test]
+    fn rt_cpu_decision_accepts_a_cpu_already_in_the_affinity() {
+        assert_eq!(
+            decide_rt_cpu(3, &[0, 1, 2, 3, 8], &[6, 7], &[0, 1, 2, 3, 8]),
+            RtCpuDecision::InProcessAffinity
+        );
+    }
+
+    #[test]
+    fn rt_cpu_decision_adds_an_isolated_cpu_outside_the_affinity() {
+        assert_eq!(
+            decide_rt_cpu(6, &[0, 1, 2, 3, 4, 5], &[6, 7], &[0, 1, 2, 3, 4, 5, 6, 7]),
+            RtCpuDecision::AddToAffinity
+        );
+    }
+
+    #[test]
+    fn rt_cpu_decision_refuses_an_isolated_offline_cpu() {
+        assert_eq!(
+            decide_rt_cpu(7, &[0, 1, 2, 3, 4, 5], &[6, 7], &[0, 1, 2, 3, 4, 5, 6]),
+            RtCpuDecision::Refused
+        );
+    }
+
+    #[test]
+    fn rt_cpu_decision_refuses_a_cpu_neither_allowed_nor_isolated() {
+        assert_eq!(
+            decide_rt_cpu(4, &[0, 1, 2, 3], &[6, 7], &[0, 1, 2, 3, 4, 5, 6, 7]),
+            RtCpuDecision::Refused
+        );
+        assert_eq!(
+            validate_rt_cpu(4, &[0, 1, 2, 3]),
+            Err("--rt-cpu 4: CPU 4 is not available to this process (allowed: 0-3).".to_string())
+        );
+    }
+
+    #[test]
+    fn rt_cpu_decision_refuses_an_empty_isolated_list() {
+        assert_eq!(
+            decide_rt_cpu(6, &[0, 1, 2, 3, 4, 5], &[], &[0, 1, 2, 3, 4, 5, 6]),
+            RtCpuDecision::Refused
+        );
+    }
+
+    #[test]
+    fn rt_cpu_decision_refuses_an_unreadable_empty_affinity() {
+        assert_eq!(
+            decide_rt_cpu(6, &[], &[6, 7], &[0, 1, 2, 3, 4, 5, 6, 7]),
+            RtCpuDecision::Refused
+        );
+    }
+
+    #[test]
+    fn adding_an_out_of_range_cpu_reports_the_isolated_failure_text() {
+        let cpu = libc::CPU_SETSIZE as usize;
+        assert_eq!(
+            add_cpu_to_affinity(cpu, &[0]),
+            Err(format!(
+                "--rt-cpu {cpu}: CPU {cpu} is isolated, but this process cannot be moved to it (CPU {cpu} is outside CPU_SETSIZE)."
+            ))
+        );
+    }
+
+    #[test]
+    fn widened_affinity_keeps_the_allowed_cpus_and_adds_one() {
+        let size = libc::CPU_SETSIZE as usize;
+        assert_eq!(widened_affinity(3, &[2, 0, 1, size]), Ok(vec![0, 1, 2, 3]));
+        assert_eq!(widened_affinity(1, &[0, 1, 2]), Ok(vec![0, 1, 2]));
+        for cpu in [size, size + 1] {
+            assert_eq!(
+                widened_affinity(cpu, &[0]),
+                Err(format!("CPU {cpu} is outside CPU_SETSIZE"))
+            );
+        }
+    }
+
+    #[test]
+    fn adding_an_isolated_cpu_reports_the_kernel_refusal() {
+        assert_eq!(
+            add_cpu_to_affinity_with(1, &[0], |_| Err(
+                "Operation not permitted (os error 1)".to_string()
+            )),
+            Err(
+                "--rt-cpu 1: CPU 1 is isolated, but this process cannot be moved to it (Operation not permitted (os error 1))."
+                    .to_string()
+            )
+        );
+        assert_eq!(add_cpu_to_affinity_with(1, &[0], |_| Ok(())), Ok(()));
+    }
+
+    #[test]
+    fn sched_affinity_result_maps_success_and_failure() {
+        assert!(sched_affinity_result(0).is_ok());
+        assert!(sched_affinity_result(-1).is_err());
+    }
+
+    #[test]
+    fn apply_rt_cpu_with_uses_the_decision_and_the_existing_text() {
+        assert_eq!(
+            apply_rt_cpu_with(3, &[0, 1, 2, 3, 8], &[6, 7], &[0, 1, 2, 3, 8]),
+            Ok(())
+        );
+        assert_eq!(
+            apply_rt_cpu_with(4, &[0, 1, 2, 3], &[6, 7], &[0, 1, 2, 3, 4, 5, 6, 7]),
+            Err("--rt-cpu 4: CPU 4 is not available to this process (allowed: 0-3).".to_string())
+        );
+        assert_eq!(
+            apply_rt_cpu_with(7, &[0, 1, 2, 3, 4, 5], &[6, 7], &[0, 1, 2, 3, 4, 5, 6]),
+            Err("--rt-cpu 7: CPU 7 is not available to this process (allowed: 0-5).".to_string())
+        );
+        let size = libc::CPU_SETSIZE as usize;
+        assert_eq!(
+            apply_rt_cpu_with(size, &[0], &[size], &[size]),
+            Err(format!(
+                "--rt-cpu {size}: CPU {size} is isolated, but this process cannot be moved to it (CPU {size} is outside CPU_SETSIZE)."
+            ))
+        );
+    }
+
+    #[test]
+    fn apply_rt_cpu_with_refuses_an_unreadable_empty_affinity() {
+        let cpu = libc::CPU_SETSIZE as usize;
+        assert_eq!(
+            apply_rt_cpu_with(cpu, &[], &[cpu], &[cpu]),
+            Err(format!(
+                "--rt-cpu {cpu}: the CPUs available to this process cannot be read."
+            ))
+        );
+    }
+
+    #[test]
+    fn apply_rt_cpu_refuses_a_cpu_outside_the_process_sets() {
+        let cpu = libc::CPU_SETSIZE as usize;
+        let error = apply_rt_cpu(cpu).expect_err("out-of-range CPU must be refused");
+        assert!(
+            error.starts_with(&format!(
+                "--rt-cpu {cpu}: CPU {cpu} is not available to this process (allowed: "
+            )),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn housekeeping_message_uses_the_readable_cpu_list() {
         assert_eq!(
             housekeeping_message(&[0, 1, 4, 5, 6, 7]),
@@ -956,5 +1221,111 @@ mod tests {
         })
         .join()
         .expect("housekeeping affinity test thread");
+    }
+
+    #[test]
+    fn hardening_bit_flags_use_the_literal_values() {
+        assert_eq!(HARDENING_THP, 1);
+        assert_eq!(HARDENING_PM_QOS, 2);
+        assert_eq!(HARDENING_AFFINITY, 4);
+        assert_eq!(HARDENING_ALL, 7);
+    }
+
+    #[test]
+    fn policy_labels_cover_every_linux_policy() {
+        assert_eq!(policy_label(libc::SCHED_FIFO), "SCHED_FIFO");
+        assert_eq!(policy_label(libc::SCHED_RR), "SCHED_RR");
+        assert_eq!(policy_label(libc::SCHED_OTHER), "SCHED_OTHER");
+        assert_eq!(policy_label(libc::SCHED_BATCH), "SCHED_BATCH");
+        assert_eq!(policy_label(libc::SCHED_IDLE), "SCHED_IDLE");
+        assert_eq!(policy_label(-1), "unknown");
+    }
+
+    #[test]
+    fn promote_without_real_time_clears_the_previous_scheduling_error() {
+        set_normal_scheduling();
+        let rt_status = RtStatusFlags::new();
+        rt_status
+            .rt_sched_err
+            .store(libc::EPERM, std::sync::atomic::Ordering::Relaxed);
+        let mut report = prepare(true, false, None, &rt_status);
+        assert_eq!(promote(&mut report, true, 70, &rt_status), Ok(()));
+        assert_eq!(
+            rt_status
+                .rt_sched_err
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        assert!(!report.rt_enabled);
+        assert_eq!(report.policy, libc::SCHED_OTHER);
+    }
+
+    #[test]
+    fn prepare_without_real_time_reports_the_exact_report() {
+        set_normal_scheduling();
+        let rt_status = RtStatusFlags::new();
+        let report = prepare(true, false, None, &rt_status);
+        assert!(!report.rt_enabled);
+        assert!(!report.mlock);
+        assert!(!report.hardening);
+        assert_eq!(report.hardening_succeeded, 0);
+        assert_eq!(report.hardening_failed, 0);
+        assert!(report.housekeeping_cpus.is_empty());
+        assert!(!report.is_isolated);
+        assert!(!report.nohz_full);
+        assert!(report.core_reason.is_none());
+        assert_eq!(report.selection_reason, "");
+        assert_eq!(
+            report.messages,
+            vec!["Real-time disabled (--no-rt).".to_string()]
+        );
+        assert!(report.pm_qos.is_none());
+        let (policy, priority) = current_scheduling();
+        assert_eq!(report.policy, policy);
+        assert_eq!(report.priority, priority);
+    }
+
+    #[test]
+    fn set_normal_scheduling_leaves_batch_scheduling() {
+        let parameter = libc::sched_param { sched_priority: 0 };
+        // SAFETY: pid 0 targets the calling thread and parameter is a valid
+        // local sched_param; SCHED_BATCH is unprivileged.
+        let result = unsafe { libc::sched_setscheduler(0, libc::SCHED_BATCH, &parameter) };
+        if result != 0 {
+            eprintln!("SCHED_BATCH unavailable; skipping");
+            return;
+        }
+        assert_eq!(current_scheduling().0, libc::SCHED_BATCH);
+        set_normal_scheduling();
+        assert_eq!(current_scheduling().0, libc::SCHED_OTHER);
+    }
+
+    #[test]
+    fn normal_scheduling_guard_leaves_batch_scheduling() {
+        let parameter = libc::sched_param { sched_priority: 0 };
+        // SAFETY: pid 0 targets the calling thread and parameter is a valid
+        // local sched_param; SCHED_BATCH is unprivileged.
+        let result = unsafe { libc::sched_setscheduler(0, libc::SCHED_BATCH, &parameter) };
+        if result != 0 {
+            eprintln!("SCHED_BATCH unavailable; skipping");
+            return;
+        }
+        assert_eq!(current_scheduling().0, libc::SCHED_BATCH);
+        drop(NormalSchedulingGuard::new());
+        assert_eq!(current_scheduling().0, libc::SCHED_OTHER);
+    }
+
+    fn proc_cpus_allowed_list() -> String {
+        let status = std::fs::read_to_string("/proc/self/status").expect("/proc/self/status");
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
+            .map(|value| value.trim().to_string())
+            .expect("Cpus_allowed_list in /proc/self/status")
+    }
+
+    #[test]
+    fn allowed_cpus_matches_the_kernel_cpu_mask() {
+        assert_eq!(format_cpu_list(&allowed_cpus()), proc_cpus_allowed_list());
     }
 }

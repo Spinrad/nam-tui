@@ -6,7 +6,7 @@
 └─────────────────│Tab/Shift-Tab: pages; ↑↓ control; ←→ adjust (Shift: finer)                        │─────────────────┘|
  Amp | DSP | Cabin│b or Space: toggle bypass                                                         │                  |
 ┌─────────────────│Period/Periods/Buffer/Channel: arrows, then press a to apply                      │─────────────────┐|
-│ Input    -7.5 dB│m: select a .nam / .namb model                                                    │                 │|
+│ Input    -7.5 dB│m: select a model; Ctrl-O in the model or IR list: browse files                   │                 │|
 │ Output   -8.6 dB│Pages: Amp, DSP, Cabinet, Audio, Model, Presets, System                           │                 │|
 │ Clip 0/0  •  OS │Presets: Enter loads, s saves the current state                                   │                 │|
 │ Lat 12.0 ms  •  │r/F5: rescan models; on the System page, r refreshes the report                   │                 │|

@@ -1,11 +1,14 @@
 //! The status line at the bottom: an engine error first, then the current
 //! status or the last log message.
 
+use std::sync::atomic::Ordering;
+
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Padding, Paragraph, Wrap};
 use ratatui::Frame;
 
+use crate::audio::rate_check;
 use crate::text::clean_text;
 use crate::ui::{theme, widgets::wrapped_lines, App, Page};
 
@@ -17,6 +20,17 @@ impl App {
         let model_message = clean_text(&self.engine.telemetry.model_message.read(), usize::MAX);
         let loader_message = clean_text(&self.engine.telemetry.loader_message.read(), usize::MAX);
         let last_log = self.engine.last_log().unwrap_or_default();
+        let rate_warning_hz = self
+            .engine
+            .telemetry
+            .rate_warning_hz
+            .load(Ordering::Relaxed);
+        let rate_message = if rate_warning_hz > 0 {
+            let requested = self.engine.telemetry.sample_rate.load(Ordering::Relaxed);
+            rate_check::footer_message(rate_warning_hz, requested)
+        } else {
+            String::new()
+        };
 
         let status = if let Some(fatal) = &fatal {
             format!("ERROR: {fatal}")
@@ -49,6 +63,9 @@ impl App {
         if !notice.is_empty() {
             messages.push(format!("Engine: {notice}"));
         }
+        if !rate_message.is_empty() {
+            messages.push(format!("Engine: {rate_message}"));
+        }
         if !alsa_message.is_empty() {
             messages.push(format!("ALSA: {alsa_message}"));
         }
@@ -74,14 +91,21 @@ impl App {
                     theme::WARNING,
                 )));
             }
-            if !notice.is_empty() || !alsa_message.is_empty() {
-                let message = match (notice.is_empty(), alsa_message.is_empty()) {
-                    (false, false) => format!("Engine: {notice}  |  ALSA: {alsa_message}"),
-                    (false, true) => format!("Engine: {notice}"),
-                    (true, false) => format!("ALSA: {alsa_message}"),
-                    (true, true) => String::new(),
-                };
-                message_lines.push(Line::from(Span::styled(message, theme::WARNING)));
+            let mut engine_parts = Vec::new();
+            if !notice.is_empty() {
+                engine_parts.push(format!("Engine: {notice}"));
+            }
+            if !rate_message.is_empty() {
+                engine_parts.push(format!("Engine: {rate_message}"));
+            }
+            if !alsa_message.is_empty() {
+                engine_parts.push(format!("ALSA: {alsa_message}"));
+            }
+            if !engine_parts.is_empty() {
+                message_lines.push(Line::from(Span::styled(
+                    engine_parts.join("  |  "),
+                    theme::WARNING,
+                )));
             }
         }
         let hints = if self.page == Page::System {

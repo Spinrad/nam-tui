@@ -5,10 +5,11 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::audio::cab::{build_cab_adapter, CabCommand};
 use crate::irs;
+use crate::ui::file_browser::BrowserKind;
 use crate::ui::App;
 
 impl App {
@@ -41,6 +42,9 @@ impl App {
                 }
             }
             KeyCode::Char('r') => self.open_ir_selector(),
+            KeyCode::Char('o') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.open_file_browser(BrowserKind::Ir);
+            }
             KeyCode::Enter => {
                 if let Some(path) = self.ir_files.get(self.selected_ir).cloned() {
                     self.ir_open = false;
@@ -64,6 +68,9 @@ impl App {
                     return false;
                 }
             };
+        // Settings and presets save this path; an absolute one keeps loading
+        // from another working directory.
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
         let latency = adapter.latency_samples() as u32 + ir_align_samples;
         let Some(path_text) = path
             .file_name()

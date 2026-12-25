@@ -41,6 +41,7 @@ struct ConfigSnapshot {
 #[derive(Serialize)]
 struct AudioSnapshot {
     blocks: u64,
+    measured_rate_hz: u32,
     process_total_ns: u64,
     process_last_ns: u64,
     process_max_ns: u64,
@@ -48,6 +49,7 @@ struct AudioSnapshot {
     p95_us: f32,
     p999_us: f32,
     capture_xruns: u64,
+    reconnects: u64,
     playback_xruns: u64,
     playback_timeouts: u64,
     discarded_frames: u64,
@@ -108,6 +110,7 @@ struct KernelSnapshot {
     cpus_allowed: String,
     transparent_hugepage: String,
     cpu_governor: String,
+    clock_source: String,
     irq_lines: Vec<String>,
 }
 
@@ -116,6 +119,20 @@ impl Snapshot {
         engine: &EngineShared,
         config: &Config,
         stats: Option<&StageStats<C>>,
+    ) -> Self {
+        Self::capture_with_clock_source(
+            engine,
+            config,
+            stats,
+            crate::system::collect::SysRoot::default().clocksource(),
+        )
+    }
+
+    fn capture_with_clock_source<C: Clock>(
+        engine: &EngineShared,
+        config: &Config,
+        stats: Option<&StageStats<C>>,
+        clock_source: String,
     ) -> Self {
         let t = &engine.telemetry;
         let blocks = t.blocks.load(Ordering::Relaxed);
@@ -175,6 +192,7 @@ impl Snapshot {
             },
             audio: AudioSnapshot {
                 blocks,
+                measured_rate_hz: t.measured_rate_hz.load(Ordering::Relaxed),
                 process_total_ns: t.process_total_ns.load(Ordering::Relaxed),
                 process_last_ns: t.last_process_ns.load(Ordering::Relaxed),
                 process_max_ns: t.process_max_ns.load(Ordering::Relaxed),
@@ -182,6 +200,7 @@ impl Snapshot {
                 p95_us: percentiles.p95_us,
                 p999_us: percentiles.p999_us,
                 capture_xruns: t.capture_xruns.load(Ordering::Relaxed),
+                reconnects: t.reconnects.load(Ordering::Relaxed),
                 playback_xruns: t.playback_xruns.load(Ordering::Relaxed),
                 playback_timeouts: t.playback_timeouts.load(Ordering::Relaxed),
                 discarded_frames: t.discarded_frames.load(Ordering::Relaxed),
@@ -241,6 +260,7 @@ impl Snapshot {
                 } else {
                     String::new()
                 },
+                clock_source,
                 irq_lines: irq_lines(),
             },
         }
@@ -455,5 +475,51 @@ mod tests {
         assert_eq!(json["config"]["period"], 256);
         assert_eq!(json["config"]["buffer"], 512);
         assert_eq!(json["config"]["rate"], 48_000);
+    }
+
+    #[test]
+    fn kernel_clock_source_is_published_in_the_snapshot() {
+        let engine = EngineShared::new();
+        let config = Config::default();
+        for clock_source in ["tsc", "hpet", ""] {
+            let snapshot = Snapshot::capture_with_clock_source::<MonotonicClock>(
+                &engine,
+                &config,
+                None,
+                clock_source.to_string(),
+            );
+            let json = serde_json::to_value(snapshot).expect("json");
+            assert_eq!(json["kernel"]["clock_source"], clock_source);
+            assert_eq!(json["schema_version"], 1);
+        }
+    }
+
+    #[test]
+    fn reconnect_counter_is_published_in_the_snapshot() {
+        let engine = EngineShared::new();
+        engine.telemetry.reconnects.store(2, Ordering::Relaxed);
+        let json = serde_json::to_value(Snapshot::capture::<MonotonicClock>(
+            &engine,
+            &Config::default(),
+            None,
+        ))
+        .expect("json");
+        assert_eq!(json["audio"]["reconnects"], 2);
+    }
+
+    #[test]
+    fn measured_rate_is_published_in_the_snapshot() {
+        let engine = EngineShared::new();
+        engine
+            .telemetry
+            .measured_rate_hz
+            .store(36_352, Ordering::Relaxed);
+        let json = serde_json::to_value(Snapshot::capture::<MonotonicClock>(
+            &engine,
+            &Config::default(),
+            None,
+        ))
+        .expect("json");
+        assert_eq!(json["audio"]["measured_rate_hz"], 36_352);
     }
 }

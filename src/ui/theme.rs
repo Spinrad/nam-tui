@@ -97,7 +97,7 @@ pub(super) fn model_style(state: ModelState) -> Style {
 pub(super) fn engine_border_style(state: EngineState) -> Style {
     match state {
         EngineState::Error => ERROR_PLAIN,
-        EngineState::Starting | EngineState::Recovering => WARNING,
+        EngineState::Starting | EngineState::Recovering | EngineState::Waiting => WARNING,
         _ => LABEL,
     }
 }
@@ -140,5 +140,6 @@ mod tests {
         assert_eq!(engine_border_style(EngineState::Recovering), WARNING);
         assert_eq!(engine_border_style(EngineState::Running), LABEL);
         assert_eq!(engine_border_style(EngineState::Stopped), LABEL);
+        assert_eq!(engine_border_style(EngineState::Waiting), WARNING);
     }
 }

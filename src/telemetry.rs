@@ -7,6 +7,8 @@ use std::sync::atomic::{
     AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering,
 };
 
+use crate::nam::DEFAULT_INTERFACE_DBU;
+
 pub const HIST_BUCKETS: usize = 2048;
 /// Telemetry sentinel for an adaptive controller that is off.
 pub const ADAPTIVE_STATE_OFF: u8 = 255;
@@ -21,6 +23,7 @@ pub enum EngineState {
     Recovering = 2,
     Stopped = 3,
     Error = 4,
+    Waiting = 5,
 }
 
 impl EngineState {
@@ -30,6 +33,7 @@ impl EngineState {
             2 => Self::Recovering,
             3 => Self::Stopped,
             4 => Self::Error,
+            5 => Self::Waiting,
             _ => Self::Starting,
         }
     }
@@ -281,6 +285,7 @@ pub struct Telemetry {
     pub model_message: SharedText,
     pub loader_message: SharedText,
     pub notice: SharedText,
+    pub waiting_for: SharedText,
     pub alsa_message: SharedText,
     pub model_arch: SharedText,
     pub model_topology: SharedText,
@@ -325,12 +330,22 @@ pub struct Telemetry {
     pub mlock: AtomicBool,
 
     pub blocks: AtomicU64,
+    /// Monotonic instant, in nanoseconds, at which the current session entered
+    /// `Running`; written once per session by the audio thread.
+    pub running_since_ns: AtomicU64,
+    /// Average rate the card really delivers after the session warm-up, as
+    /// measured off the audio thread.
+    pub measured_rate_hz: AtomicU32,
+    /// Measured rate of the current session when the card was judged too
+    /// slow, or 0 when it was not.
+    pub rate_warning_hz: AtomicU32,
     pub process_total_ns: AtomicU64,
     pub last_process_ns: AtomicU64,
     pub process_max_ns: AtomicU64,
     pub histogram: [AtomicU32; HIST_BUCKETS],
 
     pub capture_xruns: AtomicU64,
+    pub reconnects: AtomicU64,
     pub playback_xruns: AtomicU64,
     pub playback_timeouts: AtomicU64,
     pub discarded_frames: AtomicU64,
@@ -361,6 +376,7 @@ pub struct Telemetry {
     pub model_output_mult_adj: AtomicU32,
     pub model_calibrate_input: AtomicBool,
     pub model_normalise_output: AtomicBool,
+    pub model_interface_dbu: AtomicU32,
     pub oversample_factor: AtomicU8,
     pub oversample_latency_frames: AtomicU32,
     pub resampler_latency_frames: AtomicU32,
@@ -389,6 +405,7 @@ impl Telemetry {
             model_message: SharedText::new(),
             loader_message: SharedText::new(),
             notice: SharedText::new(),
+            waiting_for: SharedText::new(),
             alsa_message: SharedText::new(),
             model_arch: SharedText::new(),
             model_topology: SharedText::new(),
@@ -431,11 +448,15 @@ impl Telemetry {
             rt_housekeeping: SharedText::new(),
             mlock: AtomicBool::new(false),
             blocks: AtomicU64::new(0),
+            running_since_ns: AtomicU64::new(0),
+            measured_rate_hz: AtomicU32::new(0),
+            rate_warning_hz: AtomicU32::new(0),
             process_total_ns: AtomicU64::new(0),
             last_process_ns: AtomicU64::new(0),
             process_max_ns: AtomicU64::new(0),
             histogram: std::array::from_fn(|_| AtomicU32::new(0)),
             capture_xruns: AtomicU64::new(0),
+            reconnects: AtomicU64::new(0),
             playback_xruns: AtomicU64::new(0),
             playback_timeouts: AtomicU64::new(0),
             discarded_frames: AtomicU64::new(0),
@@ -466,6 +487,7 @@ impl Telemetry {
             model_output_mult_adj: AtomicU32::new(f32::to_bits(1.0)),
             model_calibrate_input: AtomicBool::new(false),
             model_normalise_output: AtomicBool::new(false),
+            model_interface_dbu: AtomicU32::new(DEFAULT_INTERFACE_DBU.to_bits()),
             oversample_factor: AtomicU8::new(0),
             oversample_latency_frames: AtomicU32::new(0),
             resampler_latency_frames: AtomicU32::new(0),
@@ -585,6 +607,15 @@ impl Telemetry {
         self.histogram[bucket].fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Publishes the instant the audio session entered `Running`.
+    ///
+    /// This is the one write the rate check needs from the audio thread; it
+    /// happens once per session and never in the per-block loop.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn record_running_start(&self, now_ns: u64) {
+        self.running_since_ns.store(now_ns, Ordering::Release);
+    }
+
     /// Clears the model facts when the active model goes away.
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn clear_model_facts(&self) {
@@ -619,6 +650,8 @@ impl Telemetry {
             .store(f32::to_bits(1.0), Ordering::Relaxed);
         self.model_calibrate_input.store(false, Ordering::Relaxed);
         self.model_normalise_output.store(false, Ordering::Relaxed);
+        self.model_interface_dbu
+            .store(DEFAULT_INTERFACE_DBU.to_bits(), Ordering::Relaxed);
     }
 
     /// Restarts the block-time statistics for a new audio session.  Event
@@ -626,6 +659,7 @@ impl Telemetry {
     /// run and are left untouched.
     pub fn reset_session(&self) {
         self.blocks.store(0, Ordering::Relaxed);
+        self.running_since_ns.store(0, Ordering::Relaxed);
         self.process_total_ns.store(0, Ordering::Relaxed);
         self.last_process_ns.store(0, Ordering::Relaxed);
         self.process_max_ns.store(0, Ordering::Relaxed);
@@ -758,6 +792,7 @@ mod tests {
             EngineState::Recovering,
             EngineState::Stopped,
             EngineState::Error,
+            EngineState::Waiting,
         ] {
             assert_eq!(EngineState::from_u8(state as u8), state);
         }
@@ -1168,5 +1203,22 @@ mod tests {
         );
         assert_eq!(telemetry.capture_xruns.load(Ordering::Relaxed), 3);
         assert_eq!(telemetry.discarded_frames.load(Ordering::Relaxed), 80);
+    }
+
+    #[test]
+    fn reset_session_clears_the_running_start() {
+        let telemetry = Telemetry::new();
+        telemetry.running_since_ns.store(12_345, Ordering::Relaxed);
+        telemetry.blocks.store(99, Ordering::Relaxed);
+        telemetry.reset_session();
+        assert_eq!(telemetry.running_since_ns.load(Ordering::Relaxed), 0);
+        assert_eq!(telemetry.blocks.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn record_running_start_publishes_the_instant() {
+        let telemetry = Telemetry::new();
+        telemetry.record_running_start(12_345);
+        assert_eq!(telemetry.running_since_ns.load(Ordering::Relaxed), 12_345);
     }
 }

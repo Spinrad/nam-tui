@@ -1,11 +1,14 @@
 //! The model selector: scanning the model folders, filtering as you type, and
 //! asking the loader for the chosen model.
 
+use std::path::Path;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::ipc::{AudioCommand, ModelPath};
 use crate::models;
 use crate::text::clean_text;
+use crate::ui::file_browser::BrowserKind;
 use crate::ui::App;
 
 impl App {
@@ -61,6 +64,9 @@ impl App {
                 self.apply_filter();
             }
             KeyCode::F(5) => self.reload_models(true),
+            KeyCode::Char('o') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.open_file_browser(BrowserKind::Model);
+            }
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.filter.clear();
                 self.apply_filter();
@@ -102,22 +108,33 @@ impl App {
             return;
         };
         let entry = &self.models[*index];
-        let path = match models::absolute_model_path(&entry.path) {
+        let path = entry.path.clone();
+        let name = entry.name.clone();
+        if self.request_model_load(&path, &name) {
+            self.selector_open = false;
+        }
+    }
+
+    /// Asks the loader for `path` under `name`.  The status carries the reason
+    /// on failure and "Load requested" on success.
+    pub(super) fn request_model_load(&mut self, path: &Path, name: &str) -> bool {
+        let path = match models::absolute_model_path(path) {
             Ok(path) => path,
             Err(error) => {
                 self.status = error.to_string();
-                return;
+                return false;
             }
         };
         let Some(model) = ModelPath::from_path(&path) else {
             self.status = "Model path too long.".to_string();
-            return;
+            return false;
         };
         if self.commands.push(AudioCommand::LoadModel(model)).is_ok() {
-            self.status = format!("Load requested: {}", clean_text(&entry.name, usize::MAX));
-            self.selector_open = false;
+            self.status = format!("Load requested: {}", clean_text(name, usize::MAX));
+            true
         } else {
             self.status = "Command queue full: try again.".to_string();
+            false
         }
     }
 }

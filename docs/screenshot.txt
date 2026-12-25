@@ -1,7 +1,7 @@
 Every screen below is drawn by the test suite from made-up data: test models, a test sound card and a made-up System report. It shows the layout, not a real machine.
 
 == Amp ==
-┌─────────────────── nam-tui 0.3.0-dev.5 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.6 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -15,7 +15,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 │ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Bypass           OFF                                     │
 │ ┌ DSP load — 9.1% avg ───────────┐ ││   Calibrate input  ON                                      │
 │ │                                │ ││   Normalise output ON                                      │
-│ │                                │ ││                                                            │
+│ │                                │ ││   Interface level  12.0 dBu                                │
 │ │                                │ ││                                                            │
 │ │                                │ ││                                                            │
 │ │                                │ ││                                                            │
@@ -33,7 +33,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == DSP ==
-┌─────────────────── nam-tui 0.3.0-dev.5 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.6 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -65,7 +65,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Cabinet ==
-┌─────────────────── nam-tui 0.3.0-dev.5 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.6 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -97,7 +97,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Audio ==
-┌─────────────────── nam-tui 0.3.0-dev.5 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.6 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -129,7 +129,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Model ==
-┌─────────────────── nam-tui 0.3.0-dev.5 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.6 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -161,7 +161,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Presets ==
-┌─────────────────── nam-tui 0.3.0-dev.5 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.6 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -193,7 +193,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == System ==
-┌─────────────────── nam-tui 0.3.0-dev.5 "Finländaren"  •  NAM guitar processor ───────────────────┐
+┌─────────────────── nam-tui 0.3.0-dev.6 "Finländaren"  •  NAM guitar processor ───────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -204,14 +204,14 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 │ Input    -7.5 dB  ██████████████░░ ││   Kernel                                                   │
 │ Output   -8.6 dB  ██████████████░░ ││ > Info    Kernel: 6.8.0-31-generic                         │
 │ Clip 0/0  •  OS 4x  •  CAB on      ││   Warning Preemption model: PREEMPT voluntary              │
-│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Tip     threadirqs: not enabled                          │
-│ ┌ DSP load — 9.1% avg ───────────┐ ││   CPU                                                      │
+│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   OK      Clock source: tsc                                │
+│ ┌ DSP load — 9.1% avg ───────────┐ ││   Tip     threadirqs: not enabled                          │
+│ │                                │ ││   CPU                                                      │
 │ │                                │ ││   Warning Governor (audio core): powersave (epp performanc │
 │ │                                │ ││   Real-time                                                │
 │ │                                │ ││   OK      RTPRIO limit: 70 (SCHED_FIFO)                    │
 │ │                                │ ││   Sound                                                    │
 │ │                                │ ││   Unknown Card: hw:CARD=U192k,DEV=0                        │
-│ │                                │ ││                                                            │
 │ │                                │ ││                                                            │
 │ │                                │ ││ ────────────────────────────────────────────────────────── │
 │ │                                │ ││ Kernel: 6.8.0-31-generic                                   │

@@ -18,6 +18,8 @@ use ratatui::{Frame, Terminal};
 
 use crate::alsa::devices::DeviceInfo;
 use crate::audio::cab::CabCommand;
+use crate::audio::engine::note_card_back;
+use crate::audio::rate_check::{self, RateMonitor};
 use crate::audio::trace::TraceState;
 use crate::cli::{CliOverrides, Config};
 use crate::ipc::{AudioCommand, Producer};
@@ -41,6 +43,7 @@ mod audio_controls;
 mod cabinet;
 mod devices;
 mod draw;
+mod file_browser;
 mod model_preview;
 mod model_select;
 mod pages;
@@ -53,7 +56,7 @@ mod widgets;
 
 pub(crate) use pages::model::calibration_text;
 
-const REFRESH: Duration = Duration::from_millis(66);
+pub(crate) const REFRESH: Duration = Duration::from_millis(66);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
@@ -115,11 +118,25 @@ struct ReplacedFields {
     period: bool,
     buffer: bool,
     input_channel: bool,
+    interface_dbu: bool,
     rt_priority: bool,
     no_rt: bool,
     rt_hardening: bool,
     model: bool,
     model_search_paths: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CalibrationControls {
+    calibrate_input: bool,
+    normalise_output: bool,
+    interface_dbu_bits: u32,
+}
+
+#[derive(Clone, Copy)]
+struct GainReloadRequest {
+    target: CalibrationControls,
+    saw_loading: bool,
 }
 
 pub fn run(
@@ -131,16 +148,16 @@ pub fn run(
     stored_device: String,
     stored_settings: Settings,
 ) -> UiSession {
-    let mut app = App::new(
+    let mut app = new_app(
         engine,
         queues,
         config,
         models_dirs,
         Settings::presets_dir(Settings::config_root().as_deref()),
+        stored_device,
         stored_settings,
     );
-    app.stored_device = stored_device;
-    let mut last_draw = Instant::now() - REFRESH;
+    let mut last_draw = refresh_origin(Instant::now());
     let result = (|| -> io::Result<()> {
         loop {
             while event::poll(Duration::from_millis(16))? {
@@ -167,7 +184,36 @@ pub fn run(
     UiSession { result, settings }
 }
 
-struct App {
+/// Builds the application state the same way for the interface and for a
+/// headless session.
+pub(crate) fn new_app(
+    engine: Arc<EngineShared>,
+    queues: UiQueues,
+    config: Config,
+    models_dirs: Vec<PathBuf>,
+    preset_dir: Option<PathBuf>,
+    stored_device: String,
+    stored_settings: Settings,
+) -> App {
+    let mut app = App::new(
+        engine,
+        queues,
+        config,
+        models_dirs,
+        preset_dir,
+        stored_settings,
+    );
+    app.stored_device = stored_device;
+    app
+}
+
+/// Starts the refresh timer one interval in the past so the first frame is
+/// due right away.
+fn refresh_origin(now: Instant) -> Instant {
+    now - REFRESH
+}
+
+pub(crate) struct App {
     engine: Arc<EngineShared>,
     commands: Producer<AudioCommand, 32>,
     cab_requests: Producer<CabCommand, 2>,
@@ -190,6 +236,8 @@ struct App {
     system_collector: Option<Box<dyn FnMut() -> SystemReport>>,
     #[cfg(test)]
     model_selector_guard: Option<crate::ui::test_support::TempDir>,
+    file_browser: Option<file_browser::FileBrowser>,
+    last_browse_dirs: [Option<PathBuf>; 2],
     page: Page,
     device_open: bool,
     devices: Vec<DeviceInfo>,
@@ -238,10 +286,12 @@ struct App {
     audio_dirty: bool,
     dsp_load: f32,
     load_meter: LoadMeter,
+    rate_monitor: RateMonitor,
+    seen_reconnects: u64,
     housekeeping_pinned: bool,
     housekeeping_attempts: u8,
     dsp_history: VecDeque<u64>,
-    model_gain_reload_attempt: Option<(bool, bool)>,
+    model_gain_reload_request: Option<GainReloadRequest>,
 }
 
 impl App {
@@ -279,6 +329,7 @@ impl App {
             .as_deref()
             .map(Settings::preset_names)
             .unwrap_or_default();
+        let seen_reconnects = engine.telemetry.reconnects.load(Ordering::Relaxed);
         let mut app = Self {
             engine,
             commands: queues.commands,
@@ -302,6 +353,8 @@ impl App {
             system_collector: None,
             #[cfg(test)]
             model_selector_guard: None,
+            file_browser: None,
+            last_browse_dirs: [None, None],
             page: Page::Amp,
             device_open: false,
             devices: Vec::new(),
@@ -350,10 +403,12 @@ impl App {
             codename: crate::version::CODENAME.to_string(),
             dsp_load: 0.0,
             load_meter: LoadMeter::new(),
+            rate_monitor: RateMonitor::new(),
+            seen_reconnects,
             housekeeping_pinned: false,
             housekeeping_attempts: 0,
             dsp_history: VecDeque::with_capacity(120),
-            model_gain_reload_attempt: None,
+            model_gain_reload_request: None,
         };
         app.reload_models(false);
         app.status = if app.models.is_empty() {
@@ -372,6 +427,16 @@ impl App {
             app.engine.controls.set_cab_enabled(enabled);
         }
         app
+    }
+
+    /// Logs a card that came back, once, from the reconnect counter.
+    fn sync_reconnect_log(&mut self) {
+        let reconnects = self.engine.telemetry.reconnects.load(Ordering::Relaxed);
+        if reconnects > self.seen_reconnects {
+            self.seen_reconnects = reconnects;
+            let card = self.engine.telemetry.waiting_for.read();
+            note_card_back(&self.engine, &card);
+        }
     }
 
     /// Keeps the card of the last session the engine reported as running.
@@ -422,38 +487,78 @@ impl App {
         self.trace_state = current;
     }
 
-    /// Reloads the playing model when the applied gain switches no longer
-    /// match the controls.  One attempt per switch change: a failed reload
-    /// is not retried until a switch changes again.
+    /// Reloads the playing model when the applied calibration no longer
+    /// matches the controls.  One request stays pending at a time: changes
+    /// made while it waits are coalesced, since the manager reads the current
+    /// controls when it starts the load.  A failed reload is not retried
+    /// until a control changes again.
     fn sync_model_gain_switches(&mut self) {
-        let controls = (
-            self.engine.controls.calibrate_input(),
-            self.engine.controls.normalise_output(),
-        );
-        if self.model_gain_reload_attempt != Some(controls) {
-            self.model_gain_reload_attempt = None;
-        }
-        if self.model_gain_reload_attempt.is_some() {
+        let controls = CalibrationControls {
+            calibrate_input: self.engine.controls.calibrate_input(),
+            normalise_output: self.engine.controls.normalise_output(),
+            interface_dbu_bits: self.engine.controls.interface_dbu().to_bits(),
+        };
+        let state = self.engine.telemetry.model_state();
+        if state == ModelState::Loading {
+            if let Some(request) = self.model_gain_reload_request.as_mut() {
+                request.saw_loading = true;
+            }
             return;
         }
-        if self.engine.telemetry.model_state() != ModelState::Active {
+        if state != ModelState::Active {
             return;
         }
-        let applied = (
-            self.engine
+        let applied = CalibrationControls {
+            calibrate_input: self
+                .engine
                 .telemetry
                 .model_calibrate_input
                 .load(Ordering::Relaxed),
-            self.engine
+            normalise_output: self
+                .engine
                 .telemetry
                 .model_normalise_output
                 .load(Ordering::Relaxed),
-        );
-        if applied == controls {
+            interface_dbu_bits: self
+                .engine
+                .telemetry
+                .model_interface_dbu
+                .load(Ordering::Relaxed),
+        };
+        let declares_input = f32::from_bits(
+            self.engine
+                .telemetry
+                .model_input_dbu
+                .load(Ordering::Relaxed),
+        )
+        .is_finite();
+        let switches_changed = controls.calibrate_input != applied.calibrate_input
+            || controls.normalise_output != applied.normalise_output;
+        let level_changed = controls.calibrate_input
+            && declares_input
+            && controls.interface_dbu_bits != applied.interface_dbu_bits;
+        if !switches_changed && !level_changed {
+            self.model_gain_reload_request = None;
             return;
         }
+        if let Some(request) = self.model_gain_reload_request {
+            if request.saw_loading && request.target != controls {
+                self.model_gain_reload_request = None;
+            } else {
+                if !request.saw_loading {
+                    self.model_gain_reload_request = Some(GainReloadRequest {
+                        target: controls,
+                        saw_loading: false,
+                    });
+                }
+                return;
+            }
+        }
         if self.commands.push(AudioCommand::ReloadModel).is_ok() {
-            self.model_gain_reload_attempt = Some(controls);
+            self.model_gain_reload_request = Some(GainReloadRequest {
+                target: controls,
+                saw_loading: false,
+            });
         }
     }
 
@@ -461,6 +566,7 @@ impl App {
     /// them, unlike what `settings.json` keeps.
     fn playing_settings(&mut self) -> Settings {
         self.note_model_in_force();
+        self.note_interface_in_force();
         self.remember_running_device();
         let telemetry = &self.engine.telemetry;
         let actual_period = telemetry.period_frames.load(Ordering::Relaxed);
@@ -523,6 +629,7 @@ impl App {
             bypass: controls.bypass(),
             calibrate_input: controls.calibrate_input(),
             normalise_output: controls.normalise_output(),
+            interface_dbu: controls.interface_dbu(),
             gate_enabled: controls.gate_enabled(),
             gate_threshold_db: controls.gate_threshold_db(),
             gate_hysteresis_db: controls.gate_hysteresis_db(),
@@ -570,6 +677,12 @@ impl App {
             self.cli_overrides.input_channel,
             self.replaced.input_channel,
             stored.input_channel,
+        );
+        settings.interface_dbu = Self::saved_value(
+            settings.interface_dbu,
+            self.cli_overrides.interface_dbu,
+            self.replaced.interface_dbu,
+            stored.interface_dbu,
         );
         settings.rt_priority = Self::saved_value(
             settings.rt_priority,
@@ -672,6 +785,17 @@ impl App {
         }
     }
 
+    /// Marks the command-line interface level as replaced once another level
+    /// has been in force during the session.
+    fn note_interface_in_force(&mut self) {
+        if !self.cli_overrides.interface_dbu {
+            return;
+        }
+        if self.engine.controls.interface_dbu().to_bits() != self.config.interface_dbu.to_bits() {
+            self.replaced.interface_dbu = true;
+        }
+    }
+
     fn handle_key(&mut self, key: KeyEvent) {
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
             return;
@@ -710,6 +834,10 @@ impl App {
         }
         if self.preset_open {
             self.handle_preset_key(key);
+            return;
+        }
+        if self.file_browser.is_some() {
+            self.handle_file_browser_key(key);
             return;
         }
         if self.selector_open {
@@ -868,13 +996,28 @@ impl App {
         }
     }
 
-    fn request_quit(&mut self) {
+    pub(crate) fn request_quit(&mut self) {
         let _ = self.commands.push(AudioCommand::Quit);
         self.quit = true;
     }
 
-    fn draw(&mut self, frame: &mut Frame<'_>) {
-        let area = frame.area();
+    /// Everything a refresh does besides drawing: service-thread pinning,
+    /// load meter, rollback and device sync, cabinet clear, trace state and
+    /// model gain switches.
+    pub(crate) fn update(&mut self) {
+        self.update_at(Instant::now());
+    }
+
+    /// The same refresh at an injected instant, so tests can drive the rate
+    /// monitor without waiting on the wall clock.
+    fn update_at(&mut self, now: Instant) {
+        if let Some(alert) = self.rate_monitor.observe(&self.engine.telemetry, now) {
+            self.engine.log(rate_check::log_message(
+                alert.measured_hz,
+                alert.requested_hz,
+                alert.period_frames,
+            ));
+        }
         if !self.housekeeping_pinned && self.housekeeping_attempts < 200 {
             self.housekeeping_pinned = crate::rt::pin_housekeeping(&self.engine);
             self.housekeeping_attempts = self.housekeeping_attempts.saturating_add(1);
@@ -892,11 +1035,17 @@ impl App {
         }
         self.dsp_history.push_back(load);
         self.sync_after_rollback();
+        self.sync_reconnect_log();
         self.remember_running_device();
         self.note_model_in_force();
         self.settle_cab_clear();
         self.sync_trace_state();
         self.sync_model_gain_switches();
+    }
+
+    fn draw(&mut self, frame: &mut Frame<'_>) {
+        self.update();
+        let area = frame.area();
 
         if area.width < 60 || area.height < 18 {
             let message = format!(
@@ -943,6 +1092,9 @@ impl App {
         }
         if self.ir_open {
             self.draw_ir_selector(frame, area);
+        }
+        if self.file_browser.is_some() {
+            self.draw_file_browser(frame, area);
         }
         if self.preset_open {
             self.draw_preset_name(frame, area);

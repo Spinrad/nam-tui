@@ -129,6 +129,37 @@ pub fn kernel_preempt(input: &PreemptInput) -> SystemCheck {
     )
 }
 
+pub fn kernel_clocksource(current: Option<&str>) -> SystemCheck {
+    let source = "/sys/devices/system/clocksource/clocksource0/current_clocksource";
+    let Some(name) = current.map(str::trim).filter(|name| !name.is_empty()) else {
+        return check(
+            "kernel.clocksource",
+            "kernel",
+            Status::Unknown,
+            "unknown",
+            source,
+            None,
+            Scope::Both,
+        );
+    };
+    let (status, recommendation) = match name {
+        "tsc" | "arch_sys_counter" => (Status::Ok, None),
+        "hpet" | "acpi_pm" | "jiffies" | "refined-jiffies" => {
+            (Status::Warn, Some("clocksource.slow"))
+        }
+        _ => (Status::Info, None),
+    };
+    check(
+        "kernel.clocksource",
+        "kernel",
+        status,
+        name,
+        source,
+        recommendation,
+        Scope::Both,
+    )
+}
+
 pub fn cmdline_isolation(
     id: &'static str,
     raw: Option<&str>,
@@ -676,6 +707,7 @@ pub fn sound_servers(servers: &[&str]) -> SystemCheck {
 pub const RULE_IDS: &[&str] = &[
     "kernel.release",
     "kernel.preempt",
+    "kernel.clocksource",
     "cmdline.isolcpus",
     "cmdline.nohz_full",
     "cmdline.rcu_nocbs",
@@ -709,6 +741,7 @@ pub fn sample_checks() -> Vec<SystemCheck> {
             current: Some("voluntary".into()),
             ..Default::default()
         }),
+        kernel_clocksource(Some("hpet")),
         cmdline_isolation("cmdline.nohz_full", None, Some(2), None),
         cmdline_isolation("cmdline.nohz_full", Some("nohz_full=1"), Some(2), None),
         cmdline_isolation("cmdline.rcu_nocbs", None, Some(2), None),
@@ -1060,11 +1093,6 @@ mod tests {
             Some("card.busy")
         );
     }
-}
-
-#[cfg(test)]
-mod coverage_tests {
-    use super::*;
 
     #[test]
     fn heuristic_recommendation_is_grammatical() {

@@ -4,6 +4,7 @@
 
 use super::audio_controls::PERIOD_LADDER;
 use super::devices::active_device_index;
+use super::file_browser::{BrowserEntry, BrowserEntryKind, BrowserKind, FileBrowser};
 use super::test_support::TempDir;
 use super::*;
 use crate::alsa::devices::DeviceInfo;
@@ -25,6 +26,13 @@ use std::time::{Duration, SystemTime};
 
 fn test_app() -> App {
     test_app_with_queues().0
+}
+
+#[test]
+fn the_first_refresh_is_due_immediately() {
+    let now = Instant::now();
+    let origin = refresh_origin(now);
+    assert!(now.saturating_duration_since(origin) >= REFRESH);
 }
 
 /// A unique temporary path that exists only for this call: it stands in for
@@ -114,6 +122,20 @@ fn set_applied_gain_switches(app: &App, calibrate_input: bool, normalise_output:
         .telemetry
         .model_normalise_output
         .store(normalise_output, Ordering::Relaxed);
+}
+
+fn set_applied_interface_level(app: &App, interface_dbu: f32) {
+    app.engine
+        .telemetry
+        .model_interface_dbu
+        .store(interface_dbu.to_bits(), Ordering::Relaxed);
+}
+
+fn set_declared_input_level(app: &App, input_dbu: f32) {
+    app.engine
+        .telemetry
+        .model_input_dbu
+        .store(input_dbu.to_bits(), Ordering::Relaxed);
 }
 
 fn system_check(id: &'static str, section: &'static str, value: &str) -> SystemCheck {
@@ -618,6 +640,16 @@ fn cabinet_loads_a_wav_into_the_audio_queue() {
         Some(CabCommand::Set { .. })
     ));
     std::fs::remove_dir_all(&root).expect("cleanup");
+}
+
+#[test]
+fn a_relative_ir_path_is_stored_canonical() {
+    let relative = PathBuf::from("tests/fixtures/irs/dirac_48000.wav");
+    let expected = std::fs::canonicalize(&relative).expect("canonical fixture IR");
+    assert!(relative.is_relative());
+    let (mut app, _audio) = test_app_with_queues();
+    assert!(app.load_ir_path(relative, false));
+    assert_eq!(app.cab_path.as_deref(), Some(expected.as_path()));
 }
 
 fn write_test_wav(path: &std::path::Path) {
@@ -1567,7 +1599,7 @@ fn load_preset_with_a_missing_ir_says_so() {
 
     assert_eq!(
         app.status,
-        "Preset loaded: broken, without its IR: IR loading: No such file or directory (os error 2) (press a to apply the audio settings)"
+        "Preset loaded: broken, without its IR: IR loading: missing.wav: No such file or directory (os error 2) (press a to apply the audio settings)"
     );
     assert!(audio.cab_requests.pop().is_none());
 }
@@ -1637,6 +1669,12 @@ const SNAPSHOTS: &[(&str, &[(u16, u16)])] = &[
     ("system", &[(120, 40), (80, 24)]),
     ("model-selector", &[(120, 40), (80, 24)]),
     ("ir-selector", &[(120, 40), (80, 24)]),
+    ("file-browser-model", &[(120, 40), (80, 24)]),
+    ("file-browser-ir", &[(80, 24)]),
+    ("file-browser-width-threshold", &[(100, 40)]),
+    ("file-browser-long-path", &[(80, 24)]),
+    ("file-browser-empty", &[(80, 24)]),
+    ("file-browser-truncated", &[(80, 24)]),
     ("preset-name", &[(120, 40), (80, 24)]),
     ("help", &[(120, 40), (80, 24)]),
     ("log", &[(120, 40), (80, 24), (60, 18)]),
@@ -1711,6 +1749,7 @@ fn snapshot_system_report() -> SystemReport {
         current: Some("voluntary".to_string()),
         ..PreemptInput::default()
     });
+    let clocksource = rules::kernel_clocksource(Some("tsc"));
     let governor = rules::cpu_governor(&GovernorInput {
         driver: Some("acpi-cpufreq".to_string()),
         governor: Some("powersave".to_string()),
@@ -1736,6 +1775,7 @@ fn snapshot_system_report() -> SystemReport {
             preempt.status,
             "PREEMPT voluntary",
         ),
+        check("kernel.clocksource", "kernel", clocksource.status, "tsc"),
         check(
             "cpu.governor",
             "cpu",
@@ -1988,6 +2028,99 @@ fn fill_device_selector(app: &mut App) {
     app.device_open = true;
 }
 
+fn browser_entry(path: &str, kind: BrowserEntryKind) -> BrowserEntry {
+    BrowserEntry {
+        path: PathBuf::from(path),
+        kind,
+    }
+}
+
+fn fill_file_browser_model(app: &mut App) {
+    app.file_browser = Some(FileBrowser {
+        kind: BrowserKind::Model,
+        dir: PathBuf::from("/home/user/captures"),
+        entries: vec![
+            browser_entry("/home/user", BrowserEntryKind::Parent),
+            browser_entry("/home/user/captures/Fender", BrowserEntryKind::Directory),
+            browser_entry("/home/user/captures/Marshall", BrowserEntryKind::Directory),
+            browser_entry(
+                "/home/user/captures/Plexi crunch.nam",
+                BrowserEntryKind::File,
+            ),
+            browser_entry("/home/user/captures/Twin clean.nam", BrowserEntryKind::File),
+        ],
+        selected: 3,
+        show_hidden: false,
+        truncated: false,
+    });
+}
+
+fn fill_file_browser_ir(app: &mut App) {
+    app.file_browser = Some(FileBrowser {
+        kind: BrowserKind::Ir,
+        dir: PathBuf::from("/home/user/captures"),
+        entries: vec![
+            browser_entry("/home/user", BrowserEntryKind::Parent),
+            browser_entry("/home/user/captures/Cabinets", BrowserEntryKind::Directory),
+            browser_entry("/home/user/captures/4x12.wav", BrowserEntryKind::File),
+        ],
+        selected: 2,
+        show_hidden: false,
+        truncated: false,
+    });
+}
+
+fn fill_file_browser_long_path(app: &mut App) {
+    app.file_browser = Some(FileBrowser {
+        kind: BrowserKind::Model,
+        dir: PathBuf::from(
+            "/home/user/recordings/studio/session-2026/very-long-folder-name/another-long-folder/captures",
+        ),
+        entries: vec![
+            browser_entry(
+                "/home/user/recordings/studio/session-2026/very-long-folder-name/another-long-folder",
+                BrowserEntryKind::Parent,
+            ),
+            browser_entry(
+                "/home/user/recordings/studio/session-2026/very-long-folder-name/another-long-folder/captures/Plexi crunch.nam",
+                BrowserEntryKind::File,
+            ),
+        ],
+        selected: 1,
+        show_hidden: false,
+        truncated: false,
+    });
+}
+
+fn fill_file_browser_empty(app: &mut App) {
+    app.file_browser = Some(FileBrowser {
+        kind: BrowserKind::Ir,
+        dir: PathBuf::from("/home/user/captures"),
+        entries: vec![browser_entry("/home/user", BrowserEntryKind::Parent)],
+        selected: 0,
+        show_hidden: false,
+        truncated: false,
+    });
+}
+
+fn fill_file_browser_truncated(app: &mut App) {
+    app.file_browser = Some(FileBrowser {
+        kind: BrowserKind::Model,
+        dir: PathBuf::from("/home/user/captures"),
+        entries: vec![
+            browser_entry("/home/user", BrowserEntryKind::Parent),
+            browser_entry("/home/user/captures/Fender", BrowserEntryKind::Directory),
+            browser_entry(
+                "/home/user/captures/Plexi crunch.nam",
+                BrowserEntryKind::File,
+            ),
+        ],
+        selected: 2,
+        show_hidden: false,
+        truncated: true,
+    });
+}
+
 fn screen_app(screen: &str) -> App {
     let mut app = snapshot_app();
     match screen {
@@ -2024,6 +2157,12 @@ fn screen_app(screen: &str) -> App {
         }
         "model-selector" => fill_model_selector(&mut app),
         "ir-selector" => fill_ir_selector(&mut app),
+        "file-browser-model" => fill_file_browser_model(&mut app),
+        "file-browser-ir" => fill_file_browser_ir(&mut app),
+        "file-browser-width-threshold" => fill_file_browser_model(&mut app),
+        "file-browser-long-path" => fill_file_browser_long_path(&mut app),
+        "file-browser-empty" => fill_file_browser_empty(&mut app),
+        "file-browser-truncated" => fill_file_browser_truncated(&mut app),
         "preset-name" => {
             app.page = Page::Presets;
             app.open_preset_save();
@@ -2467,6 +2606,31 @@ fn system_selected_row_uses_reverse_video_with_no_color() {
 // `handle_key` handles Ctrl-C before the help; `handle_main_key` handles `q`,
 // which calls `request_quit`.
 #[test]
+fn reconnect_is_logged_once_when_the_counter_advances() {
+    let (mut app, _audio) = test_app_with_queues();
+    app.engine
+        .telemetry
+        .waiting_for
+        .write(b"hw:CARD=U192k,DEV=0");
+    app.engine.telemetry.reconnects.store(1, Ordering::Relaxed);
+    app.update();
+    let messages = crate::shared::lock(&app.engine.logs).messages();
+    let line = "audio device back: hw:CARD=U192k,DEV=0";
+    assert_eq!(
+        messages.iter().filter(|message| *message == line).count(),
+        1,
+        "{messages:?}"
+    );
+    app.update();
+    let messages = crate::shared::lock(&app.engine.logs).messages();
+    assert_eq!(
+        messages.iter().filter(|message| *message == line).count(),
+        1,
+        "{messages:?}"
+    );
+}
+
+#[test]
 fn quit_from_q_and_ctrl_c() {
     let (mut app, mut audio) = test_app_with_queues();
     app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
@@ -2768,6 +2932,372 @@ fn selector_enter_escape_and_empty_list() {
     assert!(audio.commands.pop().is_none());
     app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(!app.selector_open);
+}
+
+fn ctrl_o() -> KeyEvent {
+    KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)
+}
+
+#[test]
+fn ctrl_o_opens_the_model_browser_over_the_model_list() {
+    let (mut app, _audio, dir) = selector_app();
+    app.handle_key(ctrl_o());
+    let browser = app.file_browser.as_ref().expect("model browser");
+    assert_eq!(browser.kind, BrowserKind::Model);
+    assert_eq!(browser.dir, dir.path());
+    assert!(app.selector_open, "the model list stays open below");
+}
+
+#[test]
+fn ctrl_o_opens_the_ir_browser_over_the_ir_list() {
+    let (mut app, _audio) = test_app_with_queues();
+    let dir = TempDir::new("fb-ir-open");
+    std::fs::write(dir.path().join("cab.wav"), b"x").expect("wav");
+    app.ir_dirs = vec![dir.path().to_path_buf()];
+    app.ir_open = true;
+    app.handle_key(ctrl_o());
+    let browser = app.file_browser.as_ref().expect("IR browser");
+    assert_eq!(browser.kind, BrowserKind::Ir);
+    assert_eq!(browser.dir, dir.path());
+    assert!(app.ir_open, "the IR list stays open below");
+}
+
+#[test]
+fn browser_enters_a_folder_and_remembers_it_when_going_back() {
+    let dir = TempDir::new("fb-navigate");
+    let sub = dir.path().join("Sub");
+    std::fs::create_dir(&sub).expect("sub");
+    std::fs::write(sub.join("inner.nam"), b"x").expect("inner");
+    std::fs::write(dir.path().join("root.nam"), b"x").expect("root");
+    let mut app = test_app();
+    app.models_dirs = vec![dir.path().to_path_buf()];
+    app.open_selector();
+    app.handle_key(ctrl_o());
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    {
+        let browser = app.file_browser.as_ref().expect("browser");
+        assert_eq!(browser.dir, sub);
+        assert_eq!(browser.selected, 0);
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+    {
+        let browser = app.file_browser.as_ref().expect("browser");
+        assert_eq!(browser.dir, dir.path());
+        assert_eq!(browser.selected, 1);
+        assert_eq!(browser.entries[browser.selected].path, sub);
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    {
+        let browser = app.file_browser.as_ref().expect("browser");
+        assert_eq!(browser.dir, dir.path());
+        assert_eq!(browser.entries[browser.selected].path, sub);
+    }
+}
+
+fn path_relative_to_current_dir(target: &Path) -> PathBuf {
+    let current = std::env::current_dir().expect("current directory");
+    let current_components: Vec<_> = current.components().collect();
+    let target_components: Vec<_> = target.components().collect();
+    let common = current_components
+        .iter()
+        .zip(target_components.iter())
+        .take_while(|(left, right)| left == right)
+        .count();
+    let mut relative = PathBuf::new();
+    for _ in common..current_components.len() {
+        relative.push("..");
+    }
+    for component in &target_components[common..] {
+        relative.push(component.as_os_str());
+    }
+    relative
+}
+
+#[test]
+fn browser_opened_folder_is_canonical() {
+    let dir = TempDir::new("fb-open-canonical");
+    let sub = dir.path().join("Sub");
+    std::fs::create_dir(&sub).expect("sub");
+    std::fs::write(sub.join("inner.nam"), b"x").expect("inner");
+    let relative = path_relative_to_current_dir(&sub);
+    assert!(relative.is_relative(), "{relative:?}");
+    let mut app = test_app();
+    app.file_browser = Some(FileBrowser {
+        kind: BrowserKind::Model,
+        dir: dir.path().to_path_buf(),
+        entries: vec![BrowserEntry {
+            path: relative,
+            kind: BrowserEntryKind::Directory,
+        }],
+        selected: 0,
+        show_hidden: false,
+        truncated: false,
+    });
+    app.handle_file_browser_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let browser = app.file_browser.as_ref().expect("browser stays open");
+    assert_eq!(
+        browser.dir,
+        std::fs::canonicalize(&sub).expect("canonical subfolder")
+    );
+}
+
+#[test]
+fn browser_dot_toggles_hidden_files_and_keeps_a_visible_selection() {
+    let dir = TempDir::new("fb-dot");
+    std::fs::write(dir.path().join("visible.nam"), b"x").expect("visible");
+    std::fs::write(dir.path().join(".hidden.nam"), b"x").expect("hidden");
+    let mut app = test_app();
+    app.models_dirs = vec![dir.path().to_path_buf()];
+    app.open_selector();
+    app.handle_key(ctrl_o());
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Char('.'), KeyModifiers::NONE));
+    {
+        let browser = app.file_browser.as_ref().expect("browser");
+        assert!(browser.show_hidden);
+        let selected = &browser.entries[browser.selected];
+        assert_eq!(selected.path, dir.path().join("visible.nam"));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Char('.'), KeyModifiers::NONE));
+    {
+        let browser = app.file_browser.as_ref().expect("browser");
+        assert!(!browser.show_hidden);
+        assert_eq!(
+            browser.selected, 0,
+            "a hidden entry that disappears selects the head"
+        );
+    }
+}
+
+#[test]
+fn browser_esc_returns_to_the_list() {
+    let (mut app, _audio, _dir) = selector_app();
+    app.handle_key(ctrl_o());
+    assert!(app.file_browser.is_some());
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(app.file_browser.is_none());
+    assert!(app.selector_open);
+
+    let (mut app, _audio) = test_app_with_queues();
+    let dir = TempDir::new("fb-ir-esc");
+    app.ir_dirs = vec![dir.path().to_path_buf()];
+    app.ir_open = true;
+    app.handle_key(ctrl_o());
+    assert!(app.file_browser.is_some());
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(app.file_browser.is_none());
+    assert!(app.ir_open);
+}
+
+#[test]
+fn browser_enter_on_a_model_pushes_its_absolute_path_and_closes_both() {
+    let dir = TempDir::new("fb-model-load");
+    let model = dir.path().join("Amp.nam");
+    std::fs::write(&model, b"x").expect("model");
+    let (mut app, mut audio) = test_app_with_queues();
+    app.models_dirs = vec![dir.path().to_path_buf()];
+    app.open_selector();
+    app.handle_key(ctrl_o());
+    {
+        let browser = app.file_browser.as_ref().expect("model browser");
+        assert_eq!(browser.kind, BrowserKind::Model);
+        assert_eq!(browser.entries[1].path, model);
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    {
+        let browser = app.file_browser.as_ref().expect("model browser");
+        assert_eq!(browser.entries[browser.selected].path, model);
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(!app.selector_open);
+    assert!(app.file_browser.is_none());
+    assert_eq!(app.status, "Load requested: Amp");
+    let Some(AudioCommand::LoadModel(loaded)) = audio.commands.pop() else {
+        panic!("LoadModel command expected");
+    };
+    assert_eq!(
+        loaded.to_path_buf(),
+        std::fs::canonicalize(&model).expect("canonical model")
+    );
+    assert!(audio.commands.pop().is_none());
+}
+
+#[test]
+fn browser_enter_on_an_ir_loads_it_and_closes_both() {
+    let dir = TempDir::new("fb-ir-load");
+    let wav = dir.path().join("cab.wav");
+    write_test_wav(&wav);
+    let (mut app, mut audio) = test_app_with_queues();
+    app.ir_dirs = vec![dir.path().to_path_buf()];
+    app.ir_open = true;
+    app.handle_key(ctrl_o());
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(!app.ir_open);
+    assert!(app.file_browser.is_none());
+    assert_eq!(app.cab_path.as_deref(), Some(wav.as_path()));
+    assert!(app.status.starts_with("Cabinet: cab.wav"));
+    assert!(matches!(
+        audio.cab_requests.pop(),
+        Some(CabCommand::Set { .. })
+    ));
+}
+
+#[test]
+fn browser_unreadable_folder_sets_the_error_and_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("fb-denied");
+    let locked = dir.path().join("locked");
+    std::fs::create_dir(&locked).expect("locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    let locked_error = match std::fs::read_dir(&locked) {
+        Ok(_) => {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))
+                .expect("restore");
+            return;
+        }
+        Err(error) => error,
+    };
+    let mut app = test_app();
+    app.models_dirs = vec![dir.path().to_path_buf()];
+    app.open_selector();
+    app.handle_key(ctrl_o());
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("restore");
+    let browser = app.file_browser.as_ref().expect("browser stays open");
+    assert_eq!(browser.dir, dir.path());
+    assert_eq!(
+        app.status,
+        format!(
+            "Cannot open {}: {}",
+            crate::text::clean_text(&locked.display().to_string(), usize::MAX),
+            locked_error
+        )
+    );
+}
+
+#[test]
+fn browser_q_does_not_quit() {
+    let (mut app, mut audio, _dir) = selector_app();
+    app.handle_key(ctrl_o());
+    app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+    assert!(!app.quit);
+    assert!(app.file_browser.is_some());
+    assert!(app.selector_open);
+    assert!(audio.commands.pop().is_none());
+}
+
+#[test]
+fn plain_o_in_the_model_list_is_a_filter_character() {
+    let (mut app, _audio, _dir) = selector_app();
+    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
+    assert_eq!(app.filter, "o");
+    assert!(app.selector_open);
+    assert!(app.file_browser.is_none());
+}
+
+#[test]
+fn plain_o_in_the_ir_list_does_nothing() {
+    let (mut app, _audio) = test_app_with_queues();
+    let dir = TempDir::new("fb-ir-o");
+    app.ir_dirs = vec![dir.path().to_path_buf()];
+    app.ir_open = true;
+    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
+    assert!(app.ir_open);
+    assert!(app.file_browser.is_none());
+}
+
+#[test]
+fn browser_navigation_keys_move_like_the_model_list() {
+    let dir = TempDir::new("fb-navigation");
+    let mut app = test_app();
+    app.status = "Ready.".to_string();
+    app.file_browser = Some(FileBrowser {
+        kind: BrowserKind::Model,
+        dir: dir.path().to_path_buf(),
+        entries: (0..15)
+            .map(|index| {
+                browser_entry(
+                    &dir.path()
+                        .join(format!("file-{index:02}.nam"))
+                        .display()
+                        .to_string(),
+                    BrowserEntryKind::File,
+                )
+            })
+            .collect(),
+        selected: 0,
+        show_hidden: false,
+        truncated: false,
+    });
+
+    let mut press = |code: KeyCode| {
+        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        app.file_browser.as_ref().expect("browser").selected
+    };
+    assert_eq!(press(KeyCode::Down), 1);
+    assert_eq!(press(KeyCode::Up), 0);
+    assert_eq!(press(KeyCode::PageDown), 10);
+    assert_eq!(press(KeyCode::PageDown), 14);
+    assert_eq!(press(KeyCode::PageUp), 4);
+    assert_eq!(press(KeyCode::PageUp), 0);
+    assert_eq!(press(KeyCode::End), 14);
+    assert_eq!(press(KeyCode::Home), 0);
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('.'), KeyModifiers::CONTROL));
+    let browser = app.file_browser.as_ref().expect("browser");
+    assert!(!browser.show_hidden);
+    assert_eq!(browser.entries.len(), 15);
+    assert_eq!(app.status, "Ready.");
+}
+
+#[test]
+fn browser_remembers_the_last_folder_per_kind() {
+    let model_config = TempDir::new("fb-history-model-config");
+    let model_current = TempDir::new("fb-history-model-current");
+    let current_file = model_current.path().join("current.nam");
+    std::fs::write(&current_file, b"x").expect("current model");
+    let sub = model_current.path().join("sub");
+    std::fs::create_dir(&sub).expect("sub");
+    let ir_dir = TempDir::new("fb-history-ir");
+    std::fs::write(ir_dir.path().join("cab.wav"), b"x").expect("wav");
+
+    let (mut app, _audio) = test_app_with_queues();
+    app.models_dirs = vec![model_config.path().to_path_buf()];
+    app.ir_dirs = vec![ir_dir.path().to_path_buf()];
+    *lock(&app.engine.desired_model) = Some(current_file.clone());
+    app.open_selector();
+    app.handle_key(ctrl_o());
+    assert_eq!(
+        app.file_browser.as_ref().expect("model browser").dir,
+        model_current.path()
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.file_browser.as_ref().expect("browser").dir, sub);
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(app.selector_open);
+
+    app.handle_key(ctrl_o());
+    assert_eq!(app.file_browser.as_ref().expect("model browser").dir, sub);
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+    app.selector_open = false;
+    app.ir_open = true;
+    app.handle_key(ctrl_o());
+    let ir_browser = app.file_browser.as_ref().expect("IR browser");
+    assert_eq!(ir_browser.kind, BrowserKind::Ir);
+    assert_eq!(ir_browser.dir, ir_dir.path());
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+    app.ir_open = false;
+    app.selector_open = true;
+    app.handle_key(ctrl_o());
+    assert_eq!(app.file_browser.as_ref().expect("model browser").dir, sub);
 }
 
 // `handle_ir_key` (IR selector keys and empty list).
@@ -3666,6 +4196,35 @@ fn preset_key_handling() {
     assert!(audio.commands.pop().is_none());
 }
 
+#[test]
+fn saving_a_preset_logs_a_non_utf8_path_once() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = TempDir::new("preset-non-utf8");
+    let (mut app, _audio, _ir) = app_with_presets(dir.path());
+    app.page = Page::Presets;
+    app.cab_path = Some(PathBuf::from(std::ffi::OsStr::from_bytes(
+        b"/irs/i-\xff.wav",
+    )));
+    app.open_preset_save();
+    app.preset_input = "non-utf8".to_string();
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.status, "Preset saved: non-utf8");
+    let message = "IR not remembered: its path is not UTF-8";
+    let logs = lock(&app.engine.logs).messages();
+    assert_eq!(
+        logs.iter().filter(|log| log.as_str() == message).count(),
+        1,
+        "{logs:?}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("non-utf8.json")).expect("read"))
+            .expect("json");
+    assert!(
+        !json.as_object().expect("object").contains_key("ir"),
+        "{json}"
+    );
+}
+
 // `draw_tabs` applies fg(Cyan) + BOLD|UNDERLINED to the active title cells
 // (see `Tabs::render`).  The `|` -> `^` mutant is
 // equivalent here: BOLD and UNDERLINED are disjoint bits, so XOR equals OR.
@@ -3807,12 +4366,12 @@ fn save_preset_window_shows_every_line_at_sixty_by_eighteen_and_eighty_by_twenty
 fn main_control_list_wraps_and_preset_save_is_page_scoped() {
     let mut app = test_app();
     app.page = Page::Amp;
-    assert_eq!(app.page_len(), 6);
+    assert_eq!(app.page_len(), 7);
 
     app.selected_control = 0;
     app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert_eq!(
-        app.selected_control, 5,
+        app.selected_control, 6,
         "Up from the first row wraps to the last"
     );
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
@@ -5593,6 +6152,229 @@ fn amp_page_shows_both_gain_switch_rows_with_on_and_off() {
 }
 
 #[test]
+fn amp_page_shows_the_interface_level_row() {
+    let mut app = test_app();
+    app.page = Page::Amp;
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("Interface level  12.0 dBu"), "{text}");
+}
+
+#[test]
+fn amp_interface_level_arrows_step_round_clamp_and_report_the_status() {
+    let mut app = test_app();
+    app.page = Page::Amp;
+    app.selected_control = 6;
+    assert_eq!(app.engine.controls.interface_dbu(), 12.0);
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.engine.controls.interface_dbu(), 13.0);
+    assert_eq!(app.status, "Interface level: 13.0 dBu");
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+    assert_eq!(app.engine.controls.interface_dbu(), 13.1);
+    assert_eq!(app.status, "Interface level: 13.1 dBu");
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+    assert_eq!(app.engine.controls.interface_dbu(), 13.0);
+
+    app.engine.controls.set_interface_dbu(12.0);
+    app.adjust_page(2.0, KeyModifiers::NONE);
+    assert_eq!(app.engine.controls.interface_dbu(), 14.0);
+    app.engine.controls.set_interface_dbu(12.0);
+    for _ in 0..10 {
+        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+    }
+    assert_eq!(app.engine.controls.interface_dbu(), 13.0);
+    for _ in 0..10 {
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+    }
+    assert_eq!(
+        app.engine.controls.interface_dbu().to_bits(),
+        12.0f32.to_bits()
+    );
+    assert_eq!(app.status, "Interface level: 12.0 dBu");
+
+    app.engine.controls.set_interface_dbu(60.0);
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.engine.controls.interface_dbu(), 60.0);
+    assert_eq!(app.status, "Interface level: 60.0 dBu");
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+    assert_eq!(app.engine.controls.interface_dbu(), 60.0);
+    app.engine.controls.set_interface_dbu(-60.0);
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    assert_eq!(app.engine.controls.interface_dbu(), -60.0);
+    assert_eq!(app.status, "Interface level: -60.0 dBu");
+}
+
+#[test]
+fn interface_level_reloads_only_when_calibration_is_on_and_a_level_is_declared() {
+    let (mut app, mut audio) = test_app_with_queues();
+    set_applied_gain_switches(&app, true, true);
+    set_applied_interface_level(&app, 12.0);
+    set_declared_input_level(&app, 18.3);
+    app.engine.controls.set_interface_dbu(18.0);
+    render_size(&mut app, 120, 40);
+    assert!(matches!(
+        audio.commands.pop(),
+        Some(AudioCommand::ReloadModel)
+    ));
+    assert!(audio.commands.pop().is_none());
+
+    let (mut app, mut audio) = test_app_with_queues();
+    set_applied_gain_switches(&app, false, true);
+    set_applied_interface_level(&app, 12.0);
+    set_declared_input_level(&app, 18.3);
+    app.engine.controls.set_calibrate_input(false);
+    app.engine.controls.set_interface_dbu(18.0);
+    render_size(&mut app, 120, 40);
+    assert!(audio.commands.pop().is_none());
+    assert_eq!(app.current_settings().interface_dbu, 18.0);
+
+    let (mut app, mut audio) = test_app_with_queues();
+    set_applied_gain_switches(&app, true, true);
+    set_applied_interface_level(&app, 12.0);
+    set_declared_input_level(&app, f32::NAN);
+    app.engine.controls.set_interface_dbu(18.0);
+    render_size(&mut app, 120, 40);
+    assert!(audio.commands.pop().is_none());
+    assert_eq!(app.current_settings().interface_dbu, 18.0);
+}
+
+#[test]
+fn held_interface_changes_coalesce_into_one_reload_with_the_current_value() {
+    let (mut app, mut audio) = test_app_with_queues();
+    set_applied_gain_switches(&app, true, true);
+    set_applied_interface_level(&app, 12.0);
+    set_declared_input_level(&app, 18.3);
+    app.page = Page::Amp;
+    app.selected_control = 6;
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    render_size(&mut app, 120, 40);
+    assert!(matches!(
+        audio.commands.pop(),
+        Some(AudioCommand::ReloadModel)
+    ));
+    assert!(audio.commands.pop().is_none());
+
+    app.selected_control = 5;
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    render_size(&mut app, 120, 40);
+    assert!(!app.engine.controls.normalise_output());
+    assert!(
+        audio.commands.pop().is_none(),
+        "a second change while a reload is pending must coalesce"
+    );
+
+    app.engine.telemetry.set_model_state(ModelState::Loading);
+    render_size(&mut app, 120, 40);
+    assert!(audio.commands.pop().is_none());
+    app.selected_control = 6;
+    for _ in 0..10 {
+        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        render_size(&mut app, 120, 40);
+        assert!(audio.commands.pop().is_none());
+    }
+    assert_eq!(app.engine.controls.interface_dbu(), 23.0);
+
+    set_applied_gain_switches(&app, true, false);
+    set_applied_interface_level(&app, 13.0);
+    app.engine.telemetry.set_model_state(ModelState::Active);
+    render_size(&mut app, 120, 40);
+    assert!(matches!(
+        audio.commands.pop(),
+        Some(AudioCommand::ReloadModel)
+    ));
+    assert!(audio.commands.pop().is_none());
+
+    app.engine.telemetry.set_model_state(ModelState::Loading);
+    render_size(&mut app, 120, 40);
+    set_applied_gain_switches(&app, true, false);
+    set_applied_interface_level(&app, 23.0);
+    app.engine.telemetry.set_model_state(ModelState::Active);
+    render_size(&mut app, 120, 40);
+    assert!(audio.commands.pop().is_none());
+}
+
+#[test]
+fn a_coalesced_change_is_not_retried_after_a_failed_reload() {
+    let (mut app, mut audio) = test_app_with_queues();
+    set_applied_gain_switches(&app, true, true);
+    set_applied_interface_level(&app, 12.0);
+    set_declared_input_level(&app, 18.3);
+    app.page = Page::Amp;
+    app.selected_control = 6;
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    render_size(&mut app, 120, 40);
+    assert!(matches!(
+        audio.commands.pop(),
+        Some(AudioCommand::ReloadModel)
+    ));
+
+    app.selected_control = 5;
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    render_size(&mut app, 120, 40);
+    assert!(audio.commands.pop().is_none());
+
+    app.engine.telemetry.set_model_state(ModelState::Loading);
+    render_size(&mut app, 120, 40);
+    assert!(audio.commands.pop().is_none());
+    app.engine.telemetry.set_model_state(ModelState::Active);
+    render_size(&mut app, 120, 40);
+    assert!(
+        audio.commands.pop().is_none(),
+        "a failed reload must not retry until a control changes again"
+    );
+
+    app.selected_control = 6;
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    render_size(&mut app, 120, 40);
+    assert!(matches!(
+        audio.commands.pop(),
+        Some(AudioCommand::ReloadModel)
+    ));
+    assert!(audio.commands.pop().is_none());
+}
+
+#[test]
+fn interface_level_is_saved_and_a_command_line_value_stays_out() {
+    let stored = Settings {
+        interface_dbu: 15.0,
+        ..Settings::default()
+    };
+    let config = Config {
+        interface_dbu: 18.0,
+        cli_overrides: CliOverrides {
+            interface_dbu: true,
+            ..CliOverrides::default()
+        },
+        ..Config::default()
+    };
+    let mut app = app_with_cli(stored, config);
+    app.engine.controls.set_interface_dbu(18.0);
+    assert_eq!(app.current_settings().interface_dbu, 15.0);
+    app.page = Page::Amp;
+    app.selected_control = 6;
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.current_settings().interface_dbu, 19.0);
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    let settings = app.current_settings();
+    assert_eq!(settings.interface_dbu, 18.0);
+    let value = serde_json::to_value(&settings).expect("settings JSON");
+    assert_eq!(value["interface_dbu"], 18.0);
+}
+
+#[test]
+fn load_preset_sets_the_interface_level() {
+    let preset_dir = TempDir::new("interface-preset");
+    Settings {
+        interface_dbu: 18.5,
+        ..Settings::default()
+    }
+    .save_preset(Some(preset_dir.path()), "level")
+    .expect("save preset");
+    let (mut app, _audio, _ir_dir) = app_with_presets(preset_dir.path());
+    app.load_preset(0);
+    assert_eq!(app.engine.controls.interface_dbu(), 18.5);
+}
+
+#[test]
 fn changing_either_gain_switch_reloads_the_playing_model_once() {
     for (calibrate_input, normalise_output) in [(false, true), (true, false)] {
         let (mut app, mut audio) = test_app_with_queues();
@@ -6035,4 +6817,122 @@ fn presets_activate_loads_the_selected_preset_and_saves_when_out_of_range() {
     app.selected_control = 0;
     app.activate_page();
     assert!(app.preset_open);
+}
+
+#[test]
+fn app_publishes_the_rate_the_card_really_runs_at() {
+    let mut app = test_app();
+    let base = Instant::now() + Duration::from_secs(10);
+    app.engine.telemetry.running_since_ns.store(
+        crate::audio::rate_check::monotonic_ns(base),
+        Ordering::Relaxed,
+    );
+    app.engine.telemetry.blocks.store(0, Ordering::Relaxed);
+    app.engine
+        .telemetry
+        .period_frames
+        .store(16, Ordering::Relaxed);
+    app.engine
+        .telemetry
+        .sample_rate
+        .store(48_000, Ordering::Relaxed);
+    app.update_at(base);
+    app.engine.telemetry.blocks.store(4_544, Ordering::Relaxed);
+    app.update_at(base + Duration::from_secs(2));
+    app.engine.telemetry.blocks.store(9_088, Ordering::Relaxed);
+    app.update_at(base + Duration::from_secs(4));
+    assert_eq!(
+        app.engine
+            .telemetry
+            .measured_rate_hz
+            .load(Ordering::Relaxed),
+        36_352
+    );
+}
+
+fn drive_rate_session(app: &mut App, base: Instant, blocks_per_second: u64) {
+    app.engine.telemetry.blocks.store(0, Ordering::Relaxed);
+    app.engine
+        .telemetry
+        .period_frames
+        .store(16, Ordering::Relaxed);
+    app.engine
+        .telemetry
+        .sample_rate
+        .store(48_000, Ordering::Relaxed);
+    app.engine.telemetry.running_since_ns.store(
+        crate::audio::rate_check::monotonic_ns(base),
+        Ordering::Relaxed,
+    );
+    app.update_at(base);
+    for second in 1..=4 {
+        app.engine
+            .telemetry
+            .blocks
+            .store(blocks_per_second * second * 2 / 16, Ordering::Relaxed);
+        app.update_at(base + Duration::from_secs(second * 2));
+    }
+}
+
+#[test]
+fn app_warns_once_when_the_card_runs_slow() {
+    let mut app = test_app();
+    let base = Instant::now() + Duration::from_secs(20);
+    drive_rate_session(&mut app, base, 36_352);
+    assert_eq!(
+        app.engine.telemetry.rate_warning_hz.load(Ordering::Relaxed),
+        36_352
+    );
+    assert_eq!(
+        app.engine
+            .telemetry
+            .measured_rate_hz
+            .load(Ordering::Relaxed),
+        36_352
+    );
+    let messages = crate::shared::lock(&app.engine.logs).messages();
+    let line = "card rate: 36352 Hz measured for 48000 Hz requested, period 16";
+    assert_eq!(
+        messages.iter().filter(|message| *message == line).count(),
+        1,
+        "{messages:?}"
+    );
+    let text = render_size(&mut app, 120, 40);
+    let footer =
+        "the card runs at 36352 Hz instead of 48000 Hz at this period: use a larger period";
+    assert!(text.contains(footer), "{text}");
+    app.update_at(base + Duration::from_secs(10));
+    let messages = crate::shared::lock(&app.engine.logs).messages();
+    assert_eq!(
+        messages.iter().filter(|message| *message == line).count(),
+        1,
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn app_does_not_warn_on_a_normal_session() {
+    let mut app = test_app();
+    let base = Instant::now() + Duration::from_secs(30);
+    drive_rate_session(&mut app, base, 48_000);
+    assert_eq!(
+        app.engine.telemetry.rate_warning_hz.load(Ordering::Relaxed),
+        0
+    );
+    assert_eq!(
+        app.engine
+            .telemetry
+            .measured_rate_hz
+            .load(Ordering::Relaxed),
+        48_000
+    );
+    let messages = crate::shared::lock(&app.engine.logs).messages();
+    assert!(
+        !messages
+            .iter()
+            .any(|message| message.starts_with("card rate:")),
+        "{messages:?}"
+    );
+    let text = render_size(&mut app, 120, 40);
+    assert!(!text.contains("the card runs at"), "{text}");
 }

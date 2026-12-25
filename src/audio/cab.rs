@@ -35,8 +35,13 @@ pub(crate) fn build_cab_adapter(
     rate: u32,
     engine: &EngineShared,
 ) -> Result<(Box<CabSimAdapter>, usize, u32), String> {
-    let ir =
-        CabSimIr::load(path, rate, normalize).map_err(|error| format!("IR loading: {error}"))?;
+    let ir = CabSimIr::load(path, rate, normalize).map_err(|error| {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_else(|| path.to_string_lossy());
+        format!("IR loading: {name}: {error}")
+    })?;
     let ir_len = ir.samples.len();
     let ir_align_samples = ir_align_or_log(engine, measure_ir_delay(&ir.samples, rate));
     let conv =
@@ -500,6 +505,36 @@ mod tests {
     }
 
     #[test]
+    fn ir_loading_error_names_the_file() {
+        let directory =
+            std::env::temp_dir().join(format!("nam-tui-cab-missing-{}", std::process::id()));
+        let path = directory.join("missing.wav");
+        let _ = std::fs::remove_file(&path);
+        let engine = EngineShared::new();
+        let error = match build_cab_adapter(&path, false, 48_000, &engine) {
+            Ok(_) => panic!("a missing IR must fail"),
+            Err(error) => error,
+        };
+        assert_eq!(
+            error,
+            "IR loading: missing.wav: No such file or directory (os error 2)"
+        );
+    }
+
+    #[test]
+    fn ir_loading_error_keeps_the_whole_path_without_a_file_name() {
+        let engine = EngineShared::new();
+        let error = match build_cab_adapter(Path::new("/"), false, 48_000, &engine) {
+            Ok(_) => panic!("the root path cannot be an IR"),
+            Err(error) => error,
+        };
+        assert!(
+            error.starts_with("IR loading: /: "),
+            "the error does not name the whole path: {error}"
+        );
+    }
+
+    #[test]
     fn slot_applies_ir_only_when_enabled() {
         let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
         let (mut requests_tx, mut requests_rx) = SpscQueue::<CabCommand, 2>::new().split();
@@ -674,13 +709,6 @@ mod tests {
         assert!(slot.fading.is_none());
         drop(retired_rx.pop().expect("old IR retired"));
     }
-}
-
-#[cfg(test)]
-mod transitions_tests {
-    use super::*;
-    use crate::ipc::SpscQueue;
-    use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
 
     fn ir_adapter(ir: &[f32]) -> Box<CabSimAdapter> {
         let conv = ConvEngine::new(ir, 64).expect("conv");
@@ -1643,35 +1671,6 @@ mod transitions_tests {
         let dry = next.clone();
         slot.process(&mut next, false, None);
         assert_eq!(next, dry, "the 480th sample after the cut-off is not dry");
-    }
-}
-
-#[cfg(test)]
-mod warmup_tests {
-    use super::*;
-    use crate::ipc::SpscQueue;
-    use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
-
-    fn ir_adapter(ir: &[f32]) -> Box<CabSimAdapter> {
-        let conv = ConvEngine::new(ir, 64).expect("conv");
-        Box::new(CabSimAdapter::new(Box::new(conv)).expect("adapter"))
-    }
-
-    fn delta(gain: f32) -> Box<CabSimAdapter> {
-        let mut ir = vec![0.0f32; 64];
-        ir[0] = gain;
-        ir_adapter(&ir)
-    }
-
-    fn close(actual: f32, expected: f32) -> bool {
-        (actual - expected).abs() < 1.0e-6
-    }
-
-    fn max_step(samples: &[f32]) -> f32 {
-        samples
-            .windows(2)
-            .map(|pair| (pair[1] - pair[0]).abs())
-            .fold(0.0f32, f32::max)
     }
 
     /// A new IR is processed at zero weight for its own length (at least its

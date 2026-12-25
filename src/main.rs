@@ -21,15 +21,15 @@ use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::Terminal;
 
 use nam_tui::{
-    absolute_model_path, allowed_cpus, detect_help_or_version, detect_standalone, display,
-    enumerate_cards, first_available_model, format_listing, help_text, install_error_handler,
-    install_panic_hook, load_render_preset, lock, parse_from_with_base, parse_trace, perfetto_json,
-    print_captured_panic, remember_original_affinity, run_bench, run_check, run_engine,
-    run_render_wav, run_ui, split_queues, trace_capacity, trace_summary, validate_rt_cpu,
-    validate_rt_cpu_flags, write_snapshot, write_tsv, AppError, AudioQueues, CheckInputs, Config,
-    EngineConfig, EngineShared, EngineState, LoaderQueues, Mode, MonotonicClock, NoTrace,
-    ParseOutcome, Result, RingTrace, Settings, StageStats, StopReason, TraceHeader, TraceRow,
-    TraceStateCell,
+    absolute_model_path, apply_rt_cpu, block_signals, detect_help_or_version, detect_standalone,
+    display, enumerate_cards, first_available_model, format_listing, help_text,
+    install_error_handler, install_panic_hook, load_render_preset, lock, parse_from_with_base,
+    parse_trace, perfetto_json, prepare_find_settings_controls, print_captured_panic,
+    remember_original_affinity, run_bench, run_check, run_engine, run_find_settings, run_headless,
+    run_render_wav, run_ui, split_queues, trace_capacity, trace_summary, validate_rt_cpu_flags,
+    write_snapshot, write_tsv, AppError, AudioQueues, CheckInputs, Config, EngineConfig,
+    EngineShared, EngineState, LoaderQueues, Mode, MonotonicClock, NoTrace, ParseOutcome, Result,
+    RingTrace, Settings, StageStats, StopReason, SysRoot, TraceHeader, TraceRow, TraceStateCell,
 };
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +40,7 @@ struct RunFailures {
     engine_fatal: bool,
     audio_thread_abnormal: bool,
     list_devices_empty: bool,
+    find_settings_failed: bool,
 }
 
 impl RunFailures {
@@ -50,6 +51,7 @@ impl RunFailures {
             || self.engine_fatal
             || self.audio_thread_abnormal
             || self.list_devices_empty
+            || self.find_settings_failed
     }
 }
 
@@ -138,6 +140,7 @@ fn write_trace(engine: &EngineShared, config: &Config, output: Option<&TraceOutp
         pid: std::process::id(),
         tid: engine.telemetry.rt_tid.load(Ordering::Relaxed),
         kernel: Some(kernel_release()),
+        clock_source: trace_clock_source(SysRoot::default().clocksource()),
         blocks: None,
         stop: StopReason::End,
     };
@@ -151,6 +154,11 @@ fn write_trace(engine: &EngineShared, config: &Config, output: Option<&TraceOutp
     failed
 }
 
+/// Keeps a readable clock source for the trace header; an empty name is omitted.
+fn trace_clock_source(clock_source: String) -> Option<String> {
+    (!clock_source.is_empty()).then_some(clock_source)
+}
+
 fn exit_code(outcome: &Result<RunFailures>) -> u8 {
     match outcome {
         Ok(failures) => u8::from(failures.any()),
@@ -159,10 +167,38 @@ fn exit_code(outcome: &Result<RunFailures>) -> u8 {
 }
 
 fn save_settings_at_exit(settings: &Settings, root: Option<&Path>) -> Option<String> {
-    settings
-        .save(root)
-        .err()
-        .map(|error| format!("Settings not saved: {error}"))
+    match settings.save_with_notices(root) {
+        Ok(notices) => {
+            for notice in notices {
+                eprintln!("{notice}");
+            }
+            None
+        }
+        Err(error) => Some(format!("Settings not saved: {error}")),
+    }
+}
+
+fn save_session_settings(
+    headless: bool,
+    settings: &Settings,
+    root: Option<&Path>,
+) -> Option<String> {
+    if headless {
+        return None;
+    }
+    save_settings_at_exit(settings, root)
+}
+
+fn is_headless_mode(mode: Mode) -> bool {
+    mode == Mode::Headless
+}
+
+fn is_find_settings_mode(mode: Mode) -> bool {
+    mode == Mode::FindSettings
+}
+
+fn runs_without_interface(mode: Mode) -> bool {
+    is_headless_mode(mode) || is_find_settings_mode(mode)
 }
 
 fn check_failed(success: bool) -> bool {
@@ -280,11 +316,17 @@ fn run() -> Result<RunFailures> {
     validate_rt_cpu_flags(config.rt_cpu, config.rt_hardening, config.no_rt)
         .map_err(AppError::cli)?;
     if let Some(cpu) = config.rt_cpu {
-        validate_rt_cpu(cpu, &allowed_cpus()).map_err(AppError::cli)?;
+        apply_rt_cpu(cpu).map_err(AppError::cli)?;
     }
 
     let mut failures = RunFailures::default();
-    match config.mode()? {
+    let mode = config.mode()?;
+    let headless = is_headless_mode(mode);
+    let find_settings = is_find_settings_mode(mode);
+    if runs_without_interface(mode) {
+        block_signals().map_err(|error| AppError::io("blocking signals", error))?;
+    }
+    match mode {
         Mode::Check => {
             let inputs = CheckInputs::detect(&config);
             failures.check_failed = check_failed(run_check(&config, &inputs));
@@ -307,7 +349,7 @@ fn run() -> Result<RunFailures> {
         Mode::TraceReport | Mode::TraceExport => {
             unreachable!("the trace-reading modes run before settings are loaded")
         }
-        Mode::Run => {}
+        Mode::Run | Mode::Headless | Mode::FindSettings => {}
     }
 
     let metrics_config = config.clone();
@@ -323,7 +365,12 @@ fn run() -> Result<RunFailures> {
 
     let engine = Arc::new(EngineShared::new());
     settings.apply_to_controls(&engine.controls);
+    engine.controls.set_interface_dbu(config.interface_dbu);
+    if find_settings {
+        prepare_find_settings_controls(&engine.controls);
+    }
     *lock(&engine.desired_model) = initial_model.clone();
+    let find_settings_model = initial_model.clone();
     // The guard must be installed before any thread that calls ALSA and dropped
     // only after all of them are joined; this ordering is required by the
     // callback's safety invariant.
@@ -369,21 +416,55 @@ fn run() -> Result<RunFailures> {
         })
         .map_err(|error| AppError::Audio(format!("creating the audio thread: {error}")))?;
 
-    install_panic_hook(restore_terminal);
-    let mut terminal = init_terminal().map_err(|error| AppError::io("terminal", error))?;
-    let session = run_ui(
-        &mut terminal,
-        Arc::clone(&engine),
-        ui_queues,
-        config,
-        models_dirs,
-        stored_device,
-        settings,
-    );
-    restore_terminal();
-    if let Some(message) =
-        save_settings_at_exit(&session.settings, Settings::config_root().as_deref())
-    {
+    let mut find_settings_error = None;
+    let (session_result, settings_to_save) = if headless {
+        install_panic_hook(|| {});
+        run_headless(
+            Arc::clone(&engine),
+            ui_queues,
+            config,
+            models_dirs,
+            Settings::presets_dir(Settings::config_root().as_deref()),
+            stored_device,
+            settings.clone(),
+        );
+        (Ok(()), settings)
+    } else if find_settings {
+        install_panic_hook(|| {});
+        find_settings_error = run_find_settings(
+            Arc::clone(&engine),
+            ui_queues,
+            config,
+            find_settings_model,
+            settings.clone(),
+            Settings::config_root(),
+        )
+        .err();
+        (Ok(()), settings)
+    } else {
+        install_panic_hook(restore_terminal);
+        let mut terminal = init_terminal().map_err(|error| AppError::io("terminal", error))?;
+        let session = run_ui(
+            &mut terminal,
+            Arc::clone(&engine),
+            ui_queues,
+            config,
+            models_dirs,
+            stored_device,
+            settings,
+        );
+        restore_terminal();
+        (session.result, session.settings)
+    };
+    if let Some(message) = find_settings_error {
+        eprintln!("{message}");
+        failures.find_settings_failed = true;
+    }
+    if let Some(message) = save_session_settings(
+        runs_without_interface(mode),
+        &settings_to_save,
+        Settings::config_root().as_deref(),
+    ) {
         eprintln!("{message}");
     }
 
@@ -415,7 +496,7 @@ fn run() -> Result<RunFailures> {
         eprintln!("The audio thread ended abnormally.");
         failures.audio_thread_abnormal = true;
     }
-    if let Err(error) = session.result {
+    if let Err(error) = session_result {
         return Err(AppError::io("terminal interface", error));
     }
     Ok(failures)
@@ -524,6 +605,15 @@ mod tests {
     }
 
     #[test]
+    fn a_find_settings_error_is_a_failure() {
+        let failures = RunFailures {
+            find_settings_failed: true,
+            ..RunFailures::default()
+        };
+        assert_eq!(exit_code(&Ok(failures)), 1);
+    }
+
+    #[test]
     fn check_failure_is_the_inverse_of_success() {
         assert!(!check_failed(true));
         assert!(check_failed(false));
@@ -536,6 +626,74 @@ mod tests {
             message,
             "Settings not saved: configuration directory not found"
         );
+    }
+
+    #[test]
+    fn a_headless_session_does_not_save_settings() {
+        let root = std::env::temp_dir().join(format!(
+            "nam-tui-headless-settings-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&root).expect("temp directory");
+        let settings = Settings::default();
+        assert_eq!(save_session_settings(true, &settings, Some(&root)), None);
+        assert!(
+            !root.join("nam-tui/settings.json").exists(),
+            "a headless session saved settings"
+        );
+        assert_eq!(save_session_settings(false, &settings, Some(&root)), None);
+        assert!(root.join("nam-tui/settings.json").exists());
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn only_the_headless_mode_runs_without_the_interface() {
+        assert!(is_headless_mode(Mode::Headless));
+        for mode in [
+            Mode::Run,
+            Mode::Check,
+            Mode::ListDevices,
+            Mode::Bench,
+            Mode::RenderWav,
+            Mode::TraceReport,
+            Mode::TraceExport,
+        ] {
+            assert!(!is_headless_mode(mode), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn find_settings_and_headless_are_the_modes_without_the_interface() {
+        assert!(is_find_settings_mode(Mode::FindSettings));
+        for mode in [
+            Mode::Run,
+            Mode::Check,
+            Mode::ListDevices,
+            Mode::Bench,
+            Mode::RenderWav,
+            Mode::TraceReport,
+            Mode::TraceExport,
+            Mode::Headless,
+        ] {
+            assert!(!is_find_settings_mode(mode), "{mode:?}");
+        }
+        assert!(runs_without_interface(Mode::Headless));
+        assert!(runs_without_interface(Mode::FindSettings));
+        for mode in [
+            Mode::Run,
+            Mode::Check,
+            Mode::ListDevices,
+            Mode::Bench,
+            Mode::RenderWav,
+            Mode::TraceReport,
+            Mode::TraceExport,
+        ] {
+            assert!(!runs_without_interface(mode), "{mode:?}");
+        }
     }
 
     #[test]
@@ -646,6 +804,15 @@ mod tests {
         assert!(write_trace(&engine, &config, Some(&output)));
 
         std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn trace_clock_source_is_kept_only_when_readable() {
+        assert_eq!(
+            trace_clock_source("tsc".to_string()),
+            Some("tsc".to_string())
+        );
+        assert_eq!(trace_clock_source(String::new()), None);
     }
 
     #[test]

@@ -14,6 +14,8 @@ mod check;
 mod cli;
 mod device_spec;
 mod error;
+mod find_settings;
+mod headless;
 mod ipc;
 mod irs;
 mod metrics;
@@ -50,6 +52,10 @@ pub use cli::{
     validate_rt_cpu_flags, CliOverrides, Config, Mode, ParseOutcome,
 };
 pub use error::{AppError, Result};
+pub use find_settings::{
+    prepare_controls as prepare_find_settings_controls, run as run_find_settings,
+};
+pub use headless::{block_signals, run as run_headless, wait_for_signal};
 pub use ipc::ModelPath;
 pub use metrics::write_snapshot;
 pub use models::{absolute_model_path, first_available_model};
@@ -61,11 +67,12 @@ pub use panic_hook::{
     captured_panic, install_panic_hook, panic_action, print_captured_panic, PanicAction,
 };
 pub use render_cli::{load_render_preset, run as run_render_wav};
-pub use rt::{allowed_cpus, remember_original_affinity, validate_rt_cpu};
+pub use rt::{allowed_cpus, apply_rt_cpu, remember_original_affinity, validate_rt_cpu};
 pub use settings::Settings;
 pub use shared::{
     lock, split_queues, AudioQueues, Controls, EngineConfig, EngineShared, LoaderQueues, UiQueues,
 };
+pub use system::collect::SysRoot;
 pub use telemetry::{EngineState, Percentiles, SharedText, Telemetry};
 pub use text::clean_text;
 pub use ui::{run as run_ui, UiSession};

@@ -57,7 +57,11 @@ impl ModelEntry {
 
 pub fn default_models_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(".local/share/nam/models"))
+    Some(default_models_dir_in(Path::new(&home)))
+}
+
+pub(crate) fn default_models_dir_in(home: &Path) -> PathBuf {
+    home.join(".local/share/nam/models")
 }
 
 pub fn is_nam_file(path: &Path) -> bool {
@@ -205,6 +209,41 @@ mod tests {
         ));
         fs::create_dir_all(&path).expect("create temp dir");
         path
+    }
+
+    #[test]
+    fn default_models_dir_is_under_the_given_home() {
+        assert_eq!(
+            default_models_dir_in(Path::new("/home/example")),
+            PathBuf::from("/home/example/.local/share/nam/models")
+        );
+    }
+
+    #[test]
+    fn default_models_dir_reads_home_for_its_default_folder() {
+        const CHILD: &str = "NAM_TUI_TEST_DEFAULT_MODELS_DIR_CHILD";
+        if let Some(expected) = std::env::var_os(CHILD) {
+            assert_eq!(
+                default_models_dir(),
+                Some(PathBuf::from(expected)),
+                "the child process must resolve HOME"
+            );
+            return;
+        }
+        let expected = PathBuf::from("/home/example/.local/share/nam/models");
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .arg("--exact")
+            .arg("models::tests::default_models_dir_reads_home_for_its_default_folder")
+            .env("HOME", "/home/example")
+            .env(CHILD, &expected)
+            .output()
+            .expect("run the child test");
+        assert!(
+            output.status.success(),
+            "child test failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]

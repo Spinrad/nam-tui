@@ -88,6 +88,12 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
             },
             None,
         ),
+        control_item(
+            "Interface level",
+            format!("{:.1} dBu", controls.interface_dbu()),
+            theme::VALUE,
+            None,
+        ),
     ]
 }
 

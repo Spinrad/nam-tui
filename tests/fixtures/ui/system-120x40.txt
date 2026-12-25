@@ -9,14 +9,14 @@
 │ Input    -7.5 dB  █████████████████████░░░ ││   Kernel                                                               │|
 │ Output   -8.6 dB  █████████████████████░░░ ││ > Info    Kernel: 6.8.0-31-generic                                     │|
 │ Clip 0/0  •  OS 4x  •  CAB on              ││   Warning Preemption model: PREEMPT voluntary                          │|
-│ Lat 12.0 ms  •  P128 B256 (2 p.)           ││   Tip     threadirqs: not enabled                                      │|
-│ ┌ DSP load — 10.0% avg ──────────────────┐ ││   CPU                                                                  │|
+│ Lat 12.0 ms  •  P128 B256 (2 p.)           ││   OK      Clock source: tsc                                            │|
+│ ┌ DSP load — 10.0% avg ──────────────────┐ ││   Tip     threadirqs: not enabled                                      │|
+│ │                                        │ ││   CPU                                                                  │|
 │ │                                        │ ││   Warning Governor (audio core): powersave (epp performance)           │|
-│ │                                        │ ││   Real-time                                                            │|
+│ │         #         #         #         #│ ││   Real-time                                                            │|
 │ │         #         #         #         #│ ││   OK      RTPRIO limit: 70 (SCHED_FIFO)                                │|
-│ │         #         #         #         #│ ││   Sound                                                                │|
+│ │        ##        ##        ##        ##│ ││   Sound                                                                │|
 │ │        ##        ##        ##        ##│ ││   Unknown Card: hw:CARD=U192k,DEV=0                                    │|
-│ │        ##        ##        ##        ##│ ││                                                                        │|
 │ │       ###       ###       ###       ###│ ││                                                                        │|
 │ │       ###       ###       ###       ###│ ││                                                                        │|
 │ │      ####      ####      ####      ####│ ││                                                                        │|

@@ -4,6 +4,31 @@ All dates are UTC. Format: Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.3.0-dev.6] - 2026-12-25 "Finländaren" (pre-release)
+
+### Added
+
+- `--find-settings` finds the smallest period your card keeps with your model and IR, and offers to save it. It plays silence, tries periods from 256 frames down and confirms the best one for three minutes; after a failed confirmation it tries three periods before going up. A setting fails on any xrun, late cycle, playback timeout or dropped frame, on a block that takes 70% of its budget or more, when the card strays more than 1% from 48 kHz, or when the session stops or the card refuses it. It shows the chain's estimated latency, as the header does, and usually takes 5 to 15 minutes, twice as long with an IR. If nothing holds with your IR, it offers nothing.
+- When the card is unplugged during a session, nam-tui waits and resumes the same session when it comes back (same model, IR and settings), including in `--headless`. It finds the card again by its name, even under another number. Settings changed while it waits are tried when the card is back; if the card refuses them, nam-tui goes back to the previous ones. The header shows `waiting`, and `--metrics-json` counts the reconnections.
+- nam-tui measures the rate the card really runs at and warns when it falls short of the requested rate: some USB interfaces accept a small period they cannot keep (a UMC202HD at 16 frames runs at 36 kHz instead of 48 kHz, with no xrun). `--metrics-json` gives `measured_rate_hz`.
+- `--headless` runs a session without the interface, for scripts and tests: it stops on Ctrl-C or after `--duration N` seconds, writes its metrics and trace as usual, prints a summary, and does not save settings. Tests run by hand through the `snd-aloop` virtual card carry a tone through the chain and check that a session's output matches `--render-wav` bit for bit.
+- Interface level, on the Amp page, and `--interface-dbu`: the level your interface reaches at 0 dBFS, in dBu, used by the model's input calibration instead of the 12 dBu assumed so far. At 12 dBu nothing changes.
+- `Ctrl-O` in the model list or the IR list opens a file browser, to open a model or an IR from any folder without adding it to the model or IR folders.
+- The System page and `--check` show the kernel's clock source, with a warning on a slow one such as hpet: reading the clock then costs hundreds of nanoseconds or more, and the timings of `--metrics`, `--trace` and `--bench` come out longer. `--bench-json`, `--metrics-json` and the header of `--trace` files carry it too.
+
+### Changed
+
+- The README helps a first install more: the package commands for libasound, the values `ulimit` should print, a note for Debian without `sudo`, the models put in place before the first start, the input channel, how to get a 48 kHz DI track, the options it left out, and a commented `--render-wav` summary. A new [glossary](docs/glossary.md) explains the words the documentation uses.
+- The README gives a udev rule that lets the `audio` group keep the CPUs out of deep idle states while nam-tui plays, and [hardware testing](docs/hardware-testing.md) gives what was measured on a real card.
+
+### Fixed
+
+- `--rt-cpu` accepts a CPU isolated with `isolcpus=`. The kernel leaves isolated CPUs out of the set every program inherits, so nam-tui refused the very core set aside for audio; it now adds that CPU to its own set before starting any thread.
+- An IR loaded through a relative path is saved with its absolute path, so it loads again from any folder.
+- A model, IR or model folder whose path is not UTF-8 no longer makes the whole settings save fail: that path is not remembered (one such model folder leaves the whole list of folders as it was saved before), and the rest is saved.
+- An option that takes no value, such as `--no-rt`, refuses one (`--no-rt=yes`) instead of accepting it.
+- When an IR fails to load, the error names the file.
+
 ## [0.3.0-dev.5] - 2026-12-20 "Finländaren" (pre-release)
 
 ### Added
@@ -305,7 +330,8 @@ Pre-release of 0.3 "Finländaren": it works on our machine, it is not finished. 
 
 - First version (unpublished).
 
-[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.5...HEAD
+[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.6...HEAD
+[0.3.0-dev.6]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.5...v0.3.0-dev.6
 [0.3.0-dev.5]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.4...v0.3.0-dev.5
 [0.3.0-dev.4]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.3...v0.3.0-dev.4
 [0.3.0-dev.3]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.2...v0.3.0-dev.3

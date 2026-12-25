@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use crate::audio::trace::{trace_capacity, TRACE_LIMIT_BYTES};
 use crate::error::{AppError, Result};
 use crate::models;
+use crate::nam::{DEFAULT_INTERFACE_DBU, MAX_INTERFACE_DBU, MIN_INTERFACE_DBU};
 
 pub const DEFAULT_DEVICE: &str = "hw:0,0";
 pub const DEFAULT_PERIOD: u32 = 128;
@@ -32,6 +33,7 @@ pub struct CliOverrides {
     pub rt_hardening: bool,
     pub model: bool,
     pub model_search_paths: bool,
+    pub interface_dbu: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +48,7 @@ pub struct Config {
     pub models_dirs: Vec<PathBuf>,
     pub ir_dirs: Vec<PathBuf>,
     pub input_channel: u32,
+    pub interface_dbu: f32,
     pub list_devices: bool,
     pub check: bool,
     pub json: bool,
@@ -65,6 +68,9 @@ pub struct Config {
     pub bench: bool,
     pub bench_json: Option<PathBuf>,
     pub bench_cpu: Option<usize>,
+    pub headless: bool,
+    pub find_settings: bool,
+    pub duration: Option<u32>,
     pub render_wav: Option<(PathBuf, PathBuf)>,
     pub preset: Option<String>,
     pub render_ir: Option<PathBuf>,
@@ -89,6 +95,7 @@ impl Default for Config {
             models_dirs: Vec::new(),
             ir_dirs: Vec::new(),
             input_channel: 0,
+            interface_dbu: DEFAULT_INTERFACE_DBU,
             list_devices: false,
             check: false,
             json: false,
@@ -106,6 +113,9 @@ impl Default for Config {
             bench: false,
             bench_json: None,
             bench_cpu: None,
+            headless: false,
+            find_settings: false,
+            duration: None,
             render_wav: None,
             preset: None,
             render_ir: None,
@@ -148,16 +158,20 @@ impl Config {
             self.trace_report.is_some(),
             self.trace_export.is_some(),
             self.render_wav.is_some(),
+            self.headless,
+            self.find_settings,
         ) {
-            (false, false, false, false, false, false) => Ok(Mode::Run),
-            (true, false, false, false, false, false) => Ok(Mode::Check),
-            (false, true, false, false, false, false) => Ok(Mode::ListDevices),
-            (false, false, true, false, false, false) => Ok(Mode::Bench),
-            (false, false, false, true, false, false) => Ok(Mode::TraceReport),
-            (false, false, false, false, true, false) => Ok(Mode::TraceExport),
-            (false, false, false, false, false, true) => Ok(Mode::RenderWav),
+            (false, false, false, false, false, false, false, false) => Ok(Mode::Run),
+            (true, false, false, false, false, false, false, false) => Ok(Mode::Check),
+            (false, true, false, false, false, false, false, false) => Ok(Mode::ListDevices),
+            (false, false, true, false, false, false, false, false) => Ok(Mode::Bench),
+            (false, false, false, true, false, false, false, false) => Ok(Mode::TraceReport),
+            (false, false, false, false, true, false, false, false) => Ok(Mode::TraceExport),
+            (false, false, false, false, false, true, false, false) => Ok(Mode::RenderWav),
+            (false, false, false, false, false, false, true, false) => Ok(Mode::Headless),
+            (false, false, false, false, false, false, false, true) => Ok(Mode::FindSettings),
             _ => Err(AppError::usage(
-                "choose one of --check, --list-devices, --bench, --trace-report, --trace-export and --render-wav",
+                "choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --headless and --find-settings",
             )),
         }
     }
@@ -172,6 +186,9 @@ impl Config {
                 return Err(AppError::cli(
                     "--preset, --ir and --raw-model-gains only work with --render-wav",
                 ));
+            }
+            if self.duration.is_some() && !self.headless {
+                return Err(AppError::cli("--duration only works with --headless"));
             }
         }
         if self.json && !self.check {
@@ -208,6 +225,14 @@ impl Config {
                 "the input channel must be between 0 and 31",
             ));
         }
+        if !self.interface_dbu.is_finite()
+            || self.interface_dbu < MIN_INTERFACE_DBU
+            || self.interface_dbu > MAX_INTERFACE_DBU
+        {
+            return Err(AppError::config(
+                "the interface level must be between -60 and 60 dBu",
+            ));
+        }
         if !(1..=99).contains(&self.rt_priority) {
             return Err(AppError::config(
                 "the real-time priority must be between 1 and 99",
@@ -217,6 +242,11 @@ impl Config {
             return Err(AppError::config(
                 "--trace-seconds must be between 1 and 300",
             ));
+        }
+        if let Some(duration) = self.duration {
+            if !(1..=86400).contains(&duration) {
+                return Err(AppError::config("--duration must be between 1 and 86400"));
+            }
         }
         if self.trace.is_none() {
             if self.trace_seconds_given {
@@ -231,11 +261,12 @@ impl Config {
             if self.check
                 || self.list_devices
                 || self.bench
+                || self.find_settings
                 || self.trace_report.is_some()
                 || self.trace_export.is_some()
             {
                 return Err(AppError::cli(
-                    "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report or --trace-export",
+                    "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export or --find-settings",
                 ));
             }
             let capacity = trace_capacity(self.trace_seconds, self.rate, self.period);
@@ -263,7 +294,7 @@ impl Config {
     }
 
     fn validate_render(&self) -> Result<()> {
-        const ACKNOWLEDGED: [&str; 9] = [
+        const ACKNOWLEDGED: [&str; 10] = [
             "--render-wav",
             "--preset",
             "--ir",
@@ -272,6 +303,7 @@ impl Config {
             "--models-dir",
             "--period",
             "--input-channel",
+            "--interface-dbu",
             "--rate",
         ];
         for option in &self.given_options {
@@ -294,6 +326,8 @@ pub enum Mode {
     RenderWav,
     TraceReport,
     TraceExport,
+    Headless,
+    FindSettings,
 }
 
 #[derive(Debug, Clone)]
@@ -346,6 +380,23 @@ where
             None => (text, None),
         };
 
+        let takes_no_value = matches!(
+            name,
+            "--list-devices"
+                | "--check"
+                | "--json"
+                | "--no-rt"
+                | "--rt-hardening"
+                | "--metrics"
+                | "--bench"
+                | "--headless"
+                | "--find-settings"
+                | "--raw-model-gains"
+        );
+        if takes_no_value && inline_value.is_some() {
+            return Err(AppError::usage(format!("{name} takes no value")));
+        }
+
         let mut take_value = |what: &str| -> Result<OsString> {
             if let Some(value) = inline_value.take() {
                 if value.is_empty() {
@@ -393,6 +444,17 @@ where
                 let value = take_value("--input-channel")?;
                 config.input_channel = parse_u32(&value, "--input-channel")?;
                 config.cli_overrides.input_channel = true;
+            }
+            "--interface-dbu" => {
+                let value = take_value("--interface-dbu")?;
+                let parsed = value
+                    .to_str()
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .ok_or_else(|| {
+                        AppError::usage("--interface-dbu expects a number between -60 and 60")
+                    })?;
+                config.interface_dbu = parsed;
+                config.cli_overrides.interface_dbu = true;
             }
             "--rt-priority" => {
                 let value = take_value("--rt-priority")?;
@@ -467,6 +529,23 @@ where
             "--bench-cpu" => {
                 let value = take_value("--bench-cpu")?;
                 config.bench_cpu = Some(parse_u32(&value, "--bench-cpu")? as usize);
+            }
+            "--headless" => {
+                config.headless = true;
+            }
+            "--find-settings" => {
+                config.find_settings = true;
+            }
+            "--duration" => {
+                let value = take_value("--duration")?;
+                config.duration = Some(
+                    value
+                        .to_str()
+                        .and_then(|text| text.parse::<u32>().ok())
+                        .ok_or_else(|| {
+                            AppError::config("--duration must be between 1 and 86400")
+                        })?,
+                );
             }
             "--render-wav" => {
                 let input = take_value("--render-wav")?;
@@ -613,6 +692,8 @@ OPTIONS:
   --models-dir DIR    Model directory (repeatable)
   --ir-dir DIR        Cabinet IR directory (repeatable)
   --input-channel N   Captured input channel, 0-31 (default: 0)
+  --interface-dbu DB  Your interface's input level at 0 dBFS, in dBu, for the
+                      model's input calibration (-60 to 60, default: 12)
   --list-devices      List ALSA cards and hw: PCMs
   --check             Startup check (does not start the UI)
   --json              With --check, print the report as JSON on stdout
@@ -621,6 +702,10 @@ OPTIONS:
                       selection and pinning, PM QoS, transparent huge pages off
   --rt-cpu N          Pin the audio thread to CPU N instead of letting nam-rs
                       choose one (requires --rt-hardening)
+  --headless          Run the session without the interface; stop with Ctrl-C
+  --duration N        With --headless, stop after N seconds (1-86400)
+  --find-settings     Find the smallest period your card keeps, then offer to
+                      save it (needs the card, 5 to 15 minutes)
   --rt-priority N     SCHED_FIFO priority (1-99, default: {priority})
   --metrics           Enable per-stage timers
   --metrics-json PATH Enable timers and write a JSON snapshot
@@ -775,6 +860,30 @@ mod tests {
     }
 
     #[test]
+    fn parses_interface_dbu_and_marks_the_override() {
+        let config = parse(&["--interface-dbu", "18.5"]).expect("interface level");
+        assert_eq!(config.interface_dbu, 18.5);
+        assert!(config.cli_overrides.interface_dbu);
+        for (value, expected) in [("-60", -60.0), ("60", 60.0), ("0", 0.0)] {
+            let config = parse(&["--interface-dbu", value]).expect(value);
+            assert_eq!(config.interface_dbu, expected, "{value}");
+        }
+        let error = parse(&["--interface-dbu", "abc"]).expect_err("unreadable level");
+        assert_eq!(
+            error.to_string(),
+            "Invalid option: --interface-dbu expects a number between -60 and 60"
+        );
+        for value in ["-60.1", "60.1", "NaN", "inf", "-inf"] {
+            let error = parse(&["--interface-dbu", value]).expect_err(value);
+            assert_eq!(
+                error.to_string(),
+                "Invalid configuration: the interface level must be between -60 and 60 dBu",
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
     fn rt_cpu_flag_combinations() {
         assert_eq!(validate_rt_cpu_flags(None, false, false), Ok(()));
         assert_eq!(
@@ -806,6 +915,28 @@ mod tests {
                 "{argument}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn options_without_values_refuse_an_inline_value() {
+        for (argument, option) in [
+            ("--raw-model-gains=no", "--raw-model-gains"),
+            ("--no-rt=yes", "--no-rt"),
+            ("--check=1", "--check"),
+            ("--list-devices=1", "--list-devices"),
+            ("--json=1", "--json"),
+            ("--rt-hardening=1", "--rt-hardening"),
+            ("--metrics=1", "--metrics"),
+            ("--bench=1", "--bench"),
+        ] {
+            let error = parse(&[argument]).expect_err(argument);
+            assert_eq!(
+                error.to_string(),
+                format!("Invalid option: {option} takes no value")
+            );
+        }
+        let config = parse(&["--period=64"]).expect("period");
+        assert_eq!(config.period, 64);
     }
 
     #[test]
@@ -860,9 +991,160 @@ mod tests {
             let error = parse(arguments).expect_err("combined modes");
             assert_eq!(
                 error.to_string(),
-                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export and --render-wav"
+                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --headless and --find-settings"
             );
         }
+    }
+
+    #[test]
+    fn headless_is_a_mode_of_its_own() {
+        let config = parse(&["--headless"]).expect("headless");
+        assert_eq!(format!("{:?}", config.mode().expect("mode")), "Headless");
+    }
+
+    #[test]
+    fn headless_excludes_every_other_mode() {
+        for arguments in [
+            &["--headless", "--check"][..],
+            &["--headless", "--list-devices"][..],
+            &["--headless", "--bench"][..],
+            &["--headless", "--trace-report", "t.tsv"][..],
+            &["--headless", "--trace-export", "t.tsv"][..],
+            &["--check", "--headless"][..],
+        ] {
+            let error = parse(arguments).expect_err("combined modes");
+            assert_eq!(
+                error.to_string(),
+                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --headless and --find-settings"
+            );
+        }
+        let error = parse(&["--headless", "--render-wav", "in.wav", "out.wav"])
+            .expect_err("headless with render");
+        assert_eq!(
+            error.to_string(),
+            "--headless has no effect with --render-wav"
+        );
+    }
+
+    #[test]
+    fn duration_needs_headless() {
+        let error = parse(&["--duration", "5"]).expect_err("duration alone");
+        assert_eq!(error.to_string(), "--duration only works with --headless");
+    }
+
+    #[test]
+    fn duration_bounds_are_checked() {
+        for value in ["1", "86400"] {
+            let config = parse(&["--headless", "--duration", value]).expect(value);
+            assert_eq!(format!("{:?}", config.mode().expect("mode")), "Headless");
+        }
+        for value in ["0", "86401", "abc", "-1"] {
+            let error = parse(&["--headless", "--duration", value]).expect_err(value);
+            assert_eq!(
+                error.to_string(),
+                "Invalid configuration: --duration must be between 1 and 86400"
+            );
+        }
+    }
+
+    #[test]
+    fn headless_accepts_metrics_json_and_trace() {
+        let config = parse(&["--headless", "--metrics-json", "m.json"]).expect("metrics");
+        assert_eq!(format!("{:?}", config.mode().expect("mode")), "Headless");
+        let config = parse(&["--headless", "--trace", "t.tsv"]).expect("trace");
+        assert_eq!(format!("{:?}", config.mode().expect("mode")), "Headless");
+    }
+
+    #[test]
+    fn help_documents_headless_after_rt_cpu() {
+        let help = help_text();
+        let expected = concat!(
+            "  --rt-cpu N          Pin the audio thread to CPU N instead of letting nam-rs\n",
+            "                      choose one (requires --rt-hardening)\n",
+            "  --headless          Run the session without the interface; stop with Ctrl-C\n",
+            "  --duration N        With --headless, stop after N seconds (1-86400)\n",
+            "  --find-settings     Find the smallest period your card keeps, then offer to\n",
+            "                      save it (needs the card, 5 to 15 minutes)\n",
+        );
+        assert!(help.contains(expected), "{help}");
+        let position = help.find(expected).expect("headless help block");
+        assert!(
+            help[position + expected.len()..].starts_with("  --rt-priority N"),
+            "{help}"
+        );
+    }
+
+    #[test]
+    fn find_settings_is_a_mode_of_its_own() {
+        let config = parse(&["--find-settings"]).expect("find settings");
+        assert!(config.find_settings);
+        assert_eq!(
+            format!("{:?}", config.mode().expect("mode")),
+            "FindSettings"
+        );
+    }
+
+    #[test]
+    fn find_settings_excludes_every_other_mode() {
+        for arguments in [
+            &["--find-settings", "--check"][..],
+            &["--find-settings", "--list-devices"][..],
+            &["--find-settings", "--bench"][..],
+            &["--find-settings", "--trace-report", "t.tsv"][..],
+            &["--find-settings", "--trace-export", "t.tsv"][..],
+            &["--find-settings", "--headless"][..],
+            &["--check", "--find-settings"][..],
+        ] {
+            let error = parse(arguments).expect_err("combined modes");
+            assert_eq!(
+                error.to_string(),
+                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --headless and --find-settings"
+            );
+        }
+    }
+
+    #[test]
+    fn find_settings_refuses_trace_with_the_existing_message() {
+        let error = parse(&["--find-settings", "--trace", "t.tsv"]).expect_err("trace");
+        assert_eq!(
+            error.to_string(),
+            "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export or --find-settings"
+        );
+    }
+
+    #[test]
+    fn find_settings_takes_no_inline_value() {
+        let error = parse(&["--find-settings=1"]).expect_err("inline value");
+        assert_eq!(
+            error.to_string(),
+            "Invalid option: --find-settings takes no value"
+        );
+    }
+
+    #[test]
+    fn find_settings_takes_the_session_options() {
+        let config = parse(&[
+            "--find-settings",
+            "--device",
+            "hw:1,0",
+            "--interface-dbu",
+            "18",
+        ])
+        .expect("find settings options");
+        assert_eq!(config.device, "hw:1,0");
+        assert_eq!(config.interface_dbu, 18.0);
+        assert_eq!(
+            format!("{:?}", config.mode().expect("mode")),
+            "FindSettings"
+        );
+    }
+
+    #[test]
+    fn help_documents_find_settings_between_duration_and_rt_priority() {
+        let help = help_text();
+        assert!(help.contains(
+            "  --duration N        With --headless, stop after N seconds (1-86400)\n  --find-settings     Find the smallest period your card keeps, then offer to\n                      save it (needs the card, 5 to 15 minutes)\n  --rt-priority N"
+        ), "{help}");
     }
 
     #[test]
@@ -896,6 +1178,14 @@ mod tests {
         ));
         assert!(help.contains(
             "Saved settings (settings.json) replace these defaults; options given on the\ncommand line replace both for this session and are not saved, except --device.\n\nDefault models:"
+        ));
+    }
+
+    #[test]
+    fn help_documents_interface_level_after_input_channel() {
+        let help = help_text();
+        assert!(help.contains(
+            "  --input-channel N   Captured input channel, 0-31 (default: 0)\n  --interface-dbu DB  Your interface's input level at 0 dBFS, in dBu, for the\n                      model's input calibration (-60 to 60, default: 12)\n"
         ));
     }
 
@@ -949,18 +1239,18 @@ mod tests {
             error.to_string(),
             "--trace cannot be combined with --metrics or --metrics-json"
         );
-        for argument in ["--check", "--list-devices", "--bench"] {
+        for argument in ["--check", "--list-devices", "--bench", "--find-settings"] {
             let error = parse(&["--trace", "t.tsv", argument]).expect_err(argument);
             assert_eq!(
                 error.to_string(),
-                "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report or --trace-export"
+                "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export or --find-settings"
             );
         }
         for argument in ["--trace-report", "--trace-export"] {
             let error = parse(&["--trace", "t.tsv", argument, "t.tsv"]).expect_err(argument);
             assert_eq!(
                 error.to_string(),
-                "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report or --trace-export"
+                "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export or --find-settings"
             );
         }
         let error = parse(&[

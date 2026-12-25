@@ -11,7 +11,7 @@
 │   Kernel                                                                     │|
 │ > Info    Kernel: 6.8.0-31-generic                                           │|
 │   Warning Preemption model: PREEMPT voluntary                                │|
-│   Tip     threadirqs: not enabled                                            │|
+│   OK      Clock source: tsc                                                  │|
 │ ──────────────────────────────────────────────────────────────────────────── │|
 │ Kernel: 6.8.0-31-generic                                                     │|
 │ Source: test                                                                 │|

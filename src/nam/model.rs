@@ -68,6 +68,7 @@ pub struct LoadRequest {
     pub kind: LoadKind,
     pub calibrate_input: bool,
     pub normalise_output: bool,
+    pub interface_dbu: f32,
 }
 
 impl LoadedNam {
@@ -277,6 +278,8 @@ pub struct ModelFacts {
     pub calibrate_input: bool,
     /// True when the output normalisation gain was applied at load.
     pub normalise_output: bool,
+    /// Interface level the input calibration was requested for.
+    pub interface_dbu: f32,
 }
 
 impl ModelFacts {
@@ -303,6 +306,7 @@ impl ModelFacts {
             output_mult_adj: 1.0,
             calibrate_input: false,
             normalise_output: false,
+            interface_dbu: crate::nam::DEFAULT_INTERFACE_DBU,
         }
     }
 }

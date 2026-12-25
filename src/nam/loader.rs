@@ -26,6 +26,7 @@ use crate::nam::model::{
     DeclaredFacts, FixedText, LoadOutcome, LoadRequest, LoadedNam, ModelFacts, TrainingDelay,
     TrainingDelayWarnings,
 };
+use crate::nam::DEFAULT_INTERFACE_DBU;
 use crate::shared::{lock, EngineShared, LoaderQueues};
 use crate::text::clean_text;
 
@@ -36,8 +37,21 @@ pub fn spawn_loader(
     engine: Arc<EngineShared>,
     rate: u32,
     max_block: u32,
-    mut queues: LoaderQueues,
+    queues: LoaderQueues,
 ) -> Result<JoinHandle<()>, std::io::Error> {
+    spawn_loader_with(engine, rate, max_block, queues, load_one)
+}
+
+fn spawn_loader_with<F>(
+    engine: Arc<EngineShared>,
+    rate: u32,
+    max_block: u32,
+    mut queues: LoaderQueues,
+    mut load: F,
+) -> Result<JoinHandle<()>, std::io::Error>
+where
+    F: FnMut(&SystemSnapshot, &EngineShared, LoadRequest, u32, u32) -> LoadOutcome + Send + 'static,
+{
     engine.loader_running.store(true, Ordering::Release);
     engine.loader_alive.store(true, Ordering::Release);
     let thread_engine = Arc::clone(&engine);
@@ -78,7 +92,7 @@ pub fn spawn_loader(
                     };
                     neural_amp_modeler_rs::math::activations::set_activation_tls(precision);
                     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-                        load_one(&system, &thread_engine, request, rate, max_block)
+                        load(&system, &thread_engine, request, rate, max_block)
                     }))
                     .unwrap_or_else(|_| {
                         LoadOutcome::failed(request.kind, "panic while loading the model")
@@ -329,6 +343,7 @@ pub(crate) fn build_model_facts(
         // `load_model_blocking` clears the flags a request turned off.
         calibrate_input: true,
         normalise_output: true,
+        interface_dbu: DEFAULT_INTERFACE_DBU,
     }
 }
 
@@ -422,12 +437,21 @@ pub(crate) fn load_model_blocking(
 
     let calibrate_input = request.calibrate_input;
     let normalise_output = request.normalise_output;
+    let interface_dbu = request.interface_dbu;
     if !calibrate_input {
         pair.input_mult_adj = 1.0;
+    } else if interface_dbu != DEFAULT_INTERFACE_DBU {
+        pair.input_mult_adj = compute_calibration_gains(
+            ModelCalibrationMeta::from_loaded_model(&pair),
+            true,
+            interface_dbu,
+            OutputMode::Raw,
+        )
+        .input_mult;
     }
     if !normalise_output {
         pair.output_mult_adj = 1.0;
-    }
+    } // The `||` mutation is equivalent: the pair multipliers are finite for every model that reaches this check, so the branch is unreachable.
     if !pair.input_mult_adj.is_finite() || !pair.output_mult_adj.is_finite() {
         return LoadOutcome::failed(request.kind, "non-finite calibration multipliers");
     }
@@ -550,7 +574,7 @@ pub(crate) fn load_model_blocking(
     // Off-RT cost estimate used by the UI.  The measurement restores the
     // model state, but a final reset keeps Container quality transitions and
     // prewarm bookkeeping in a known state before the model reaches audio.
-    let measured = model.measure_cost_ns_per_sample(max_block);
+    let measured = model.measure_cost_ns_per_sample(max_block); // The `||` and `>=` mutations are equivalent: this returns a nonnegative finite f32, and measured == 0.0 gives 0.0 either way.
     let cost_ns_per_sample = if measured.is_finite() && measured > 0.0 {
         measured
     } else {
@@ -583,6 +607,7 @@ pub(crate) fn load_model_blocking(
     let mut facts = build_model_facts(&pair, &path, quality_steps);
     facts.calibrate_input = calibrate_input;
     facts.normalise_output = normalise_output;
+    facts.interface_dbu = interface_dbu;
     LoadOutcome::Loaded(Box::new(LoadedNam {
         model,
         sample_rate: pair.sample_rate,
@@ -744,6 +769,7 @@ mod facts_tests {
                 kind: crate::nam::LoadKind::User,
                 calibrate_input,
                 normalise_output,
+                interface_dbu: 12.0,
             };
             let outcome = load_model_blocking(
                 &system,
@@ -789,6 +815,64 @@ mod facts_tests {
                 "{context}: facts flag"
             );
         }
+    }
+
+    #[test]
+    fn interface_level_recomputes_input_calibration_and_keeps_output() {
+        const INPUT_AT_18_DBU: f32 = f32::from_bits(0x3f77_4f1e);
+        let system = SystemSnapshot::capture();
+        let load = |name: &str, calibrate_input: bool, interface_dbu: f32| {
+            let path = fixture(name);
+            let engine = EngineShared::new();
+            engine.loader_running.store(true, Ordering::Release);
+            let request = LoadRequest {
+                path: crate::ipc::ModelPath::from_path(&path).expect("path"),
+                quality: 1.0,
+                kind: crate::nam::LoadKind::User,
+                calibrate_input,
+                normalise_output: true,
+                interface_dbu,
+            };
+            match load_model_blocking(
+                &system,
+                &engine,
+                request,
+                48_000,
+                crate::audio::MAX_MODEL_BLOCK,
+            ) {
+                LoadOutcome::Loaded(loaded) => loaded,
+                LoadOutcome::Failed { message, .. } => {
+                    panic!("{name} did not load: {}", message.display())
+                }
+            }
+        };
+
+        let (pair, _) = load_pair("wavenet_small.nam");
+        let at_default = load("wavenet_small.nam", true, 12.0);
+        assert_eq!(
+            at_default.input_mult_adj.to_bits(),
+            pair.input_mult_adj.to_bits(),
+            "at 12 dBu the nam-rs multiplier must be kept bit for bit"
+        );
+        assert_eq!(
+            at_default.output_mult_adj.to_bits(),
+            pair.output_mult_adj.to_bits()
+        );
+
+        let at_18 = load("wavenet_small.nam", true, 18.0);
+        assert_eq!(at_18.input_mult_adj.to_bits(), INPUT_AT_18_DBU.to_bits());
+        assert_eq!(
+            at_18.output_mult_adj.to_bits(),
+            pair.output_mult_adj.to_bits(),
+            "the interface level must not change the output multiplier"
+        );
+        assert_eq!(at_18.facts.interface_dbu.to_bits(), 18.0f32.to_bits());
+
+        let linear = load("linear.nam", true, 18.0);
+        assert_eq!(linear.input_mult_adj.to_bits(), 1.0f32.to_bits());
+
+        let off = load("wavenet_small.nam", false, 18.0);
+        assert_eq!(off.input_mult_adj.to_bits(), 1.0f32.to_bits());
     }
 
     #[test]
@@ -987,6 +1071,331 @@ mod facts_tests {
         );
         assert_eq!(text(&linear.format), ".namb");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod loader_thread_tests {
+    use super::*;
+    use crate::ipc::ModelPath;
+    use crate::nam::LoadKind;
+    use crate::shared::split_queues;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc;
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/models")
+            .join(name)
+    }
+
+    fn request(path: &Path, kind: LoadKind) -> LoadRequest {
+        LoadRequest {
+            path: ModelPath::from_path(path).expect("path fits"),
+            quality: 1.0,
+            kind,
+            calibrate_input: true,
+            normalise_output: true,
+            interface_dbu: 12.0,
+        }
+    }
+
+    #[test]
+    fn the_loader_thread_delivers_a_loaded_linear_model() {
+        let path = fixture("linear.nam");
+        let engine = Arc::new(EngineShared::new());
+        let (_ui, mut audio, loader_queues) = split_queues();
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let handle = spawn_loader_with(
+            Arc::clone(&engine),
+            48_000,
+            1024,
+            loader_queues,
+            move |system, engine, request, rate, max_block| {
+                let outcome = load_one(system, engine, request, rate, max_block);
+                finished_tx.send(()).expect("the test waits for the load");
+                outcome
+            },
+        )
+        .expect("spawn loader");
+        assert!(audio
+            .model_requests
+            .push(request(&path, LoadKind::User))
+            .is_ok());
+
+        // The seam signals before deliver runs; stopping after the signal lets
+        // the thread join once it has pushed the outcome.
+        finished_rx.recv().expect("the loader finished the request");
+        stop_loader(&engine, handle);
+
+        let outcome = audio.model_outcomes.pop().expect("a delivered outcome");
+        let LoadOutcome::Loaded(loaded) = outcome else {
+            panic!("linear.nam did not load");
+        };
+        assert_eq!(loaded.path.display(), path.display().to_string());
+        assert_eq!(loaded.sample_rate, 48_000);
+        assert_eq!(loaded.architecture, "Linear");
+        assert!(!engine.loader_alive.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_panicking_load_fails_with_the_exact_message_and_the_loader_serves_the_next_request() {
+        let path = fixture("linear.nam");
+        let engine = Arc::new(EngineShared::new());
+        let (_ui, mut audio, loader_queues) = split_queues();
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let load_calls = Arc::clone(&calls);
+        let handle = spawn_loader_with(
+            Arc::clone(&engine),
+            48_000,
+            1024,
+            loader_queues,
+            move |system, engine, request, rate, max_block| {
+                if load_calls.fetch_add(1, Ordering::AcqRel) == 0 {
+                    panic!("injected load panic");
+                }
+                let outcome = load_one(system, engine, request, rate, max_block);
+                finished_tx.send(()).expect("the test waits for the load");
+                outcome
+            },
+        )
+        .expect("spawn loader");
+        assert!(audio
+            .model_requests
+            .push(request(&path, LoadKind::Quality))
+            .is_ok());
+        assert!(audio
+            .model_requests
+            .push(request(&path, LoadKind::User))
+            .is_ok());
+
+        finished_rx.recv().expect("the second load finished");
+        stop_loader(&engine, handle);
+
+        match audio.model_outcomes.pop().expect("the failed outcome") {
+            LoadOutcome::Failed { kind, message } => {
+                assert_eq!(kind, LoadKind::Quality);
+                assert_eq!(message.display(), "panic while loading the model");
+            }
+            LoadOutcome::Loaded(_) => panic!("the panicking load reported success"),
+        }
+        assert!(
+            matches!(
+                audio.model_outcomes.pop().expect("the second outcome"),
+                LoadOutcome::Loaded(_)
+            ),
+            "the loader thread did not serve the request after the panic"
+        );
+    }
+
+    #[test]
+    fn stopping_the_loader_without_a_request_ends_the_thread_and_clears_alive() {
+        let engine = Arc::new(EngineShared::new());
+        let (_ui, _audio, loader_queues) = split_queues();
+        let handle =
+            spawn_loader(Arc::clone(&engine), 48_000, 1024, loader_queues).expect("spawn loader");
+        assert!(engine.loader_alive.load(Ordering::Acquire));
+
+        stop_loader(&engine, handle);
+
+        assert!(!engine.loader_alive.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn stopping_the_loader_during_a_wavenet_load_delivers_the_cancelled_outcome() {
+        let path = fixture("wavenet_small.nam");
+        let engine = Arc::new(EngineShared::new());
+        let (_ui, mut audio, loader_queues) = split_queues();
+        let (started_tx, started_rx) = mpsc::channel();
+        let handle = spawn_loader_with(
+            Arc::clone(&engine),
+            48_000,
+            1024,
+            loader_queues,
+            move |system, engine, request, rate, max_block| {
+                started_tx.send(()).expect("the test waits for the load");
+                // stop_loader clears the running flag before it joins this
+                // thread, so wait for that store and then enter the real load.
+                // split_prewarm rechecks the flag on its first step and
+                // returns loading cancelled for the wavenet model.
+                while engine.loader_running.load(Ordering::Acquire) {
+                    thread::yield_now();
+                }
+                load_one(system, engine, request, rate, max_block)
+            },
+        )
+        .expect("spawn loader");
+        assert!(audio
+            .model_requests
+            .push(request(&path, LoadKind::User))
+            .is_ok());
+
+        started_rx.recv().expect("the loader started the request");
+        stop_loader(&engine, handle);
+
+        match audio.model_outcomes.pop().expect("the cancelled outcome") {
+            LoadOutcome::Failed { kind, message } => {
+                assert_eq!(kind, LoadKind::User);
+                assert_eq!(message.display(), "loading cancelled");
+            }
+            LoadOutcome::Loaded(_) => panic!("the cancelled wavenet load was delivered as loaded"),
+        }
+        assert!(!engine.loader_alive.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn stopping_the_loader_drains_retired_models_queued_during_a_load() {
+        let path = fixture("linear.nam");
+        let system = SystemSnapshot::capture();
+        let build_engine = EngineShared::new();
+        build_engine.loader_running.store(true, Ordering::Release);
+        let retired = match load_one(
+            &system,
+            &build_engine,
+            request(&path, LoadKind::User),
+            48_000,
+            1024,
+        ) {
+            LoadOutcome::Loaded(model) => model,
+            LoadOutcome::Failed { message, .. } => {
+                panic!("building the retired model failed: {}", message.display())
+            }
+        };
+
+        let engine = Arc::new(EngineShared::new());
+        let (_ui, mut audio, loader_queues) = split_queues();
+        let (started_tx, started_rx) = mpsc::channel();
+        let handle = spawn_loader_with(
+            Arc::clone(&engine),
+            48_000,
+            1024,
+            loader_queues,
+            move |system, engine, request, rate, max_block| {
+                started_tx.send(()).expect("the test waits for the load");
+                while engine.loader_running.load(Ordering::Acquire) {
+                    thread::yield_now();
+                }
+                load_one(system, engine, request, rate, max_block)
+            },
+        )
+        .expect("spawn loader");
+        assert!(audio
+            .model_requests
+            .push(request(&path, LoadKind::User))
+            .is_ok());
+
+        // The loader is inside the request, past its loop-top drain, so only
+        // the final drain at shutdown can consume this retired model.
+        started_rx.recv().expect("the loader started the request");
+        assert!(audio.model_retired.push(retired).is_ok());
+        stop_loader(&engine, handle);
+
+        assert_eq!(
+            audio.model_retired.len(),
+            0,
+            "the final drain must pop every retired model"
+        );
+    }
+
+    extern "C" {
+        fn pthread_getattr_np(
+            thread: libc::pthread_t,
+            attr: *mut libc::pthread_attr_t,
+        ) -> libc::c_int;
+        fn pthread_attr_getstack(
+            attr: *const libc::pthread_attr_t,
+            stackaddr: *mut *mut libc::c_void,
+            stacksize: *mut usize,
+        ) -> libc::c_int;
+        fn pthread_attr_destroy(attr: *mut libc::pthread_attr_t) -> libc::c_int;
+    }
+
+    fn current_thread_stack_size() -> usize {
+        // SAFETY: zeroed pthread_attr_t is a valid output buffer for
+        // pthread_getattr_np, and it is destroyed before returning.
+        let mut attr: libc::pthread_attr_t = unsafe { std::mem::zeroed() };
+        let mut addr: *mut libc::c_void = std::ptr::null_mut();
+        let mut size = 0usize;
+        // SAFETY: pthread_getattr_np fills attr for the calling thread;
+        // pthread_attr_getstack reads it into local pointers; both return 0.
+        unsafe {
+            assert_eq!(pthread_getattr_np(libc::pthread_self(), &mut attr), 0);
+            assert_eq!(pthread_attr_getstack(&attr, &mut addr, &mut size), 0);
+            pthread_attr_destroy(&mut attr);
+        }
+        size
+    }
+
+    #[test]
+    fn the_loader_thread_runs_with_an_eight_megabyte_stack() {
+        let engine = Arc::new(EngineShared::new());
+        let (_ui, mut audio, loader_queues) = split_queues();
+        let (stack_tx, stack_rx) = mpsc::channel();
+        let handle = spawn_loader_with(
+            Arc::clone(&engine),
+            48_000,
+            1024,
+            loader_queues,
+            move |_system, _engine, _request, _rate, _max_block| {
+                let size = current_thread_stack_size();
+                stack_tx
+                    .send(size)
+                    .expect("the test receives the stack size");
+                LoadOutcome::failed(LoadKind::User, "stack probe")
+            },
+        )
+        .expect("spawn loader");
+        assert!(audio
+            .model_requests
+            .push(request(&fixture("linear.nam"), LoadKind::User))
+            .is_ok());
+
+        let size = stack_rx.recv().expect("the loader ran the stack probe");
+        stop_loader(&engine, handle);
+
+        assert_eq!(size, 8 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_multichannel_model_is_rejected_with_the_channel_counts() {
+        let dir =
+            std::env::temp_dir().join(format!("nam-tui-loader-channels-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("multichannel.nam");
+        let json = r#"{
+            "version": "0.5.4",
+            "architecture": "Linear",
+            "config": {
+                "in_channels": 1,
+                "out_channels": 2,
+                "receptive_field": 3,
+                "bias": true
+            },
+            "weights": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.1, 0.2]
+        }"#;
+        std::fs::write(&path, json).expect("write model");
+        let engine = EngineShared::new();
+        engine.loader_running.store(true, Ordering::Release);
+        let system = SystemSnapshot::capture();
+        let outcome = load_model_blocking(
+            &system,
+            &engine,
+            request(&path, LoadKind::User),
+            48_000,
+            1024,
+        );
+        match outcome {
+            LoadOutcome::Failed { kind, message } => {
+                assert_eq!(kind, LoadKind::User);
+                assert_eq!(
+                    message.display(),
+                    "1-in/2-out models are not supported: nam-tui processes a mono signal"
+                );
+            }
+            LoadOutcome::Loaded(_) => panic!("the multichannel model loaded"),
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

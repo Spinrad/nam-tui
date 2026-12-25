@@ -27,8 +27,11 @@ impl App {
                     return;
                 }
                 let settings = self.playing_settings();
-                match settings.save_preset(self.preset_dir.as_deref(), &name) {
-                    Ok(()) => {
+                match settings.save_preset_with_notices(self.preset_dir.as_deref(), &name) {
+                    Ok(notices) => {
+                        for notice in notices {
+                            self.engine.log(notice);
+                        }
                         self.preset_open = false;
                         self.preset_input.clear();
                         self.refresh_presets();

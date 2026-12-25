@@ -1,0 +1,24 @@
+┌─────────── nam-tui 0.0.0-test "Snapshot"  •  NAM guitar processor ───────────┐|
+│ Amp  wavenet_small  [active]                                                 │|
+│ NAM    WaveNet / A1 small   Quality 1.00                                     │|
+│ A┌────────────────────────── Open an IR (.wav) ───────────────────────────┐  │|
+│ I│ /home/user/captures                                                    │  │|
+│ L│   ../                                                                  │  │|
+│ L│   Cabinets/                                                            │  │|
+└──│ > 4x12.wav                                                             │──┘|
+ Am│                                                                        │   |
+┌──│                                                                        │──┐|
+│ >│                                                                        │  │|
+│  │                                                                        │  │|
+│  │                                                                        │  │|
+│  │                                                                        │  │|
+│  │                                                                        │  │|
+│  │                                                                        │  │|
+│  │                                                                        │  │|
+│  │                                                                        │  │|
+└──│ ↑↓ select  Enter open  Backspace up  . hidden  Esc back                │──┘|
+┌ S│                                                                        │──┐|
+│ >└────────────────────────────────────────────────────────────────────────┘  │|
+│ Model: wavenet_small loaded                                                  │|
+│ Tab page  ↑↓/←→  a apply  b bypass  m models  l log  ? help  q quit          │|
+└──────────────────────────────────────────────────────────────────────────────┘|

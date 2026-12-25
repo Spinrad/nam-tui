@@ -17,8 +17,8 @@
 │   │                                                                      │   │|
 │   │                                                                      │   │|
 └───│                                                                      │───┘|
-┌ St│↑↓ select  •  Enter load  •  Ctrl-U clear  •  F5 rescan               │───┐|
-│ > │                                                                      │   │|
+┌ St│↑↓ select  •  Enter load  •  Ctrl-U clear  •  F5 rescan  •  Ctrl-O    │───┐|
+│ > │browse                                                                │   │|
 │ Mo└──────────────────────────────────────────────────────────────────────┘   │|
 │ Tab page  ↑↓/←→  a apply  b bypass  m models  l log  ? help  q quit          │|
 └──────────────────────────────────────────────────────────────────────────────┘|

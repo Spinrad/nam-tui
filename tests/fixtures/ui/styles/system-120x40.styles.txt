@@ -11,14 +11,14 @@ LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
 L...................kkkkkkkkkkkkkkkkkkkkkMMM.LF...VVVVVV...............................................................F
 L...................kkkkkkkkkkkkkkkkkkkkkMMM.LF.SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS.F
 L............................................LF...WWWWWWWW.............................................................F
-L............................................LF...LLLLLLLL.............................................................F
-L.MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM.LF...VVV..................................................................F
+L............................................LF...kkkkkkkk.............................................................F
+L.MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM.LF...LLLLLLLL.............................................................F
+L.MLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLM.LF...VVV..................................................................F
 L.MLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLM.LF...WWWWWWWW.............................................................F
 L.MLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLM.LF...VVVVVVVVV............................................................F
 L.MLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLM.LF...kkkkkkkk.............................................................F
 L.MLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLM.LF...VVVVV................................................................F
 L.MLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLM.LF...MMMMMMMM.............................................................F
-L.MLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLM.LF........................................................................F
 L.MLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLM.LF........................................................................F
 L.MLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLM.LF........................................................................F
 L.MLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLM.LF........................................................................F

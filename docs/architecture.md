@@ -536,9 +536,26 @@ telemetry shows it.
   attempt that would be cancelled.
 - `EAGAIN`: wait and retry, never busy-spin.
 - Partial transfers: loops with a time budget.
-- `ENODEV` (device unplugged): the engine stops cleanly and the error is shown;
-  restart nam-tui after reconnecting the device. Automatic reconnection is
-  planned ([proposal](proposals/enodev-reconnect.md)).
+- `ENODEV` (device unplugged): the session ends, the engine enters
+  `EngineState::Waiting` and probes `/proc/asound` every 500 ms for the card
+  id, since the card number can change. When the card is back it resumes the
+  same session with the same model, IR and settings; a card held by another
+  program is waited for too, and `Quit` or `Reconfigure` leaves the wait.
+  Opening errors are sorted by code: ENODEV, ENXIO, ENOENT, EBUSY, EAGAIN,
+  EACCES and EPERM keep waiting with the settings being tried; anything else,
+  `AppError::Audio` included, is a refusal. A refusal restores only the last
+  session that got past set-up, on its own card, waiting for it when absent.
+  A card number seen when a session ran keeps meaning that card by name, as
+  long as no other card plays; once another card plays, the numbers seen for
+  the first one are forgotten, and a number means the card that has it now.
+  A device given by name is never rewritten. With no previous setting to go
+  back to, a refused setting is tried at most three times in a row before a
+  fatal error; an unavailable card in between does not count as a refusal.
+  Settings applied in a running session go back to the previous ones on any
+  opening error, a busy card included, on the card by its name. A second
+  command for settings already taken keeps the wait, or reopens the same
+  session when one is running.
+  `--headless` prints the waiting and back lines on stderr.
 - Late playback: the block is dropped, `playback_timeouts` is incremented and
   recovery goes through `recover_rt()`.
 - Every ALSA recovery goes through `Duplex::recover_rt()`, which suspends
@@ -552,6 +569,9 @@ telemetry shows it.
 - Model calibration: fixed multipliers applied around the model, read from
   its metadata when it loads. `Calibrate input` and `Normalise output` are
   part of the load request: when one is off, the loader uses 1.0 instead.
+  The interface level travels the same way: at 12 dBu the loader keeps the
+  multiplier nam-rs computed; at any other level it recomputes it with
+  nam-rs's `compute_calibration_gains`.
   When a switch changes, the interface reloads the playing model, so the
   change arrives through the usual model crossfade; the audio loop itself
   does not change.
@@ -600,6 +620,10 @@ telemetry shows it.
 - `src/rt.rs`: real-time setup through nam-rs.
 - `src/audio/engine.rs`: session loop and `BlockProcessor`.
 - `src/audio/duplex.rs`: PCM startup, waits and recovery.
+- `src/audio/card.rs`: after an unplug, the card to wait for, found by its
+  name in `/proc/asound`, since its number can change.
+- `src/audio/rate_check.rs`: the rate the card really runs at, measured
+  outside real time.
 - `src/audio/{gate,dsp,cab,convert,buffers}.rs`: gate, gain smoothing and
   bypass, cabinet slot and IR builder, sample conversion, preallocated
   buffers.
@@ -620,12 +644,17 @@ telemetry shows it.
 - `src/ui/theme.rs`: the palette and `NO_COLOR`.
 - `src/ui/model_preview.rs`: metadata of the highlighted file in the model
   selector.
+- `src/ui/file_browser.rs`: the file browser of the model and IR lists
+  (`Ctrl-O`).
 - `src/ui/actions.rs`: activating and adjusting the controls of each page.
 - `src/ui/{audio_controls,devices,system,cabinet,model_select,presets}.rs`:
   actions grouped by topic.
 - `src/ui/pages/`: the content of each page.
 - `src/ui/tests.rs`: UI tests, including the full-screen snapshots.
 - `src/bench.rs`, `src/metrics.rs`: `--bench` and `--metrics-json`.
+- `src/headless.rs`: `--headless`, a session without the interface, and its
+  signal handling.
+- `src/find_settings.rs`: `--find-settings`, the search and its report.
 - `src/wav.rs`, `src/render.rs`, `src/render_cli.rs`: WAV files, the offline
   render and `--render-wav`.
 - `src/alloc_audit.rs`: allocation detector for the audio thread.

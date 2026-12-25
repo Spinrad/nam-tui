@@ -255,6 +255,7 @@ pub(super) fn engine_state_label(state: EngineState) -> &'static str {
         EngineState::Recovering => "recovering",
         EngineState::Stopped => "stopped",
         EngineState::Error => "error",
+        EngineState::Waiting => "waiting",
     }
 }
 
@@ -345,6 +346,20 @@ mod tests {
                 Some(' '),
                 "{label:?} value touches the label: {row:?}"
             );
+        }
+    }
+
+    #[test]
+    fn engine_state_labels_name_every_state() {
+        for (state, label) in [
+            (EngineState::Starting, "starting"),
+            (EngineState::Running, "running"),
+            (EngineState::Recovering, "recovering"),
+            (EngineState::Stopped, "stopped"),
+            (EngineState::Error, "error"),
+            (EngineState::Waiting, "waiting"),
+        ] {
+            assert_eq!(engine_state_label(state), label);
         }
     }
 }

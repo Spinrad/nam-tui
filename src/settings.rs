@@ -15,10 +15,20 @@ use sha2::{Digest, Sha256};
 use crate::cli::Config;
 use crate::irs::is_wav;
 use crate::models;
+use crate::nam::{DEFAULT_INTERFACE_DBU, MAX_INTERFACE_DBU, MIN_INTERFACE_DBU};
 use crate::shared::Controls;
 use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
 
 pub const SETTINGS_VERSION: u32 = 1;
+
+/// A saved interface level outside nam-rs's bounds falls back to its default.
+pub(crate) fn sanitize_interface_dbu(value: f32) -> f32 {
+    if value.is_finite() && (MIN_INTERFACE_DBU..=MAX_INTERFACE_DBU).contains(&value) {
+        value
+    } else {
+        DEFAULT_INTERFACE_DBU
+    }
+}
 
 /// The card to persist: the one from the last session that really ran, or the
 /// one already stored before this run when no session ran.
@@ -61,6 +71,7 @@ pub struct Settings {
     pub bypass: bool,
     pub calibrate_input: bool,
     pub normalise_output: bool,
+    pub interface_dbu: f32,
     pub gate_enabled: bool,
     pub gate_threshold_db: f32,
     pub gate_hysteresis_db: f32,
@@ -99,6 +110,7 @@ impl Default for Settings {
             bypass: false,
             calibrate_input: true,
             normalise_output: true,
+            interface_dbu: DEFAULT_INTERFACE_DBU,
             gate_enabled: false,
             gate_threshold_db: -60.0,
             gate_hysteresis_db: 10.0,
@@ -143,8 +155,9 @@ impl Settings {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(format!("reading {}: {error}", path.display())),
         };
-        let settings: Self = serde_json::from_slice(&bytes)
+        let mut settings: Self = serde_json::from_slice(&bytes)
             .map_err(|error| format!("{} is corrupted: {error}", path.display()))?;
+        settings.interface_dbu = sanitize_interface_dbu(settings.interface_dbu);
         if settings.version > SETTINGS_VERSION {
             return Err(format!(
                 "{} uses version {} (supported: {})",
@@ -178,8 +191,16 @@ impl Settings {
     }
 
     pub fn save_preset(&self, dir: Option<&Path>, name: &str) -> Result<(), String> {
+        self.save_preset_with_notices(dir, name).map(|_| ())
+    }
+
+    pub fn save_preset_with_notices(
+        &self,
+        dir: Option<&Path>,
+        name: &str,
+    ) -> Result<Vec<String>, String> {
         let path = Self::preset_path(dir, name)?;
-        self.save_to(&path)
+        self.save_to_with_notices(&path)
     }
 
     pub fn load_preset(dir: Option<&Path>, name: &str) -> Result<Option<Self>, String> {
@@ -204,20 +225,46 @@ impl Settings {
     }
 
     pub fn save(&self, root: Option<&Path>) -> Result<(), String> {
+        self.save_with_notices(root).map(|_| ())
+    }
+
+    pub fn save_with_notices(&self, root: Option<&Path>) -> Result<Vec<String>, String> {
         let Some(root) = root else {
             return Err("configuration directory not found".to_string());
         };
-        self.save_to(&root.join("nam-tui/settings.json"))
+        self.save_to_with_notices(&root.join("nam-tui/settings.json"))
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
+        self.save_to_with_notices(path).map(|_| ())
+    }
+
+    pub fn save_to_with_notices(&self, path: &Path) -> Result<Vec<String>, String> {
         let parent = path
             .parent()
             .ok_or_else(|| format!("invalid path: {}", path.display()))?;
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("creating {}: {error}", parent.display()))?;
-        let bytes = serde_json::to_vec_pretty(self)
-            .map_err(|error| format!("serializing settings: {error}"))?;
+        let model_invalid = self
+            .model
+            .as_ref()
+            .is_some_and(|path| path.to_str().is_none());
+        let ir_invalid = self.ir.as_ref().is_some_and(|path| path.to_str().is_none());
+        let folders_invalid = self
+            .model_search_paths
+            .iter()
+            .any(|path| path.to_str().is_none());
+        let mut notices = Vec::new();
+        if model_invalid {
+            notices.push("model not remembered: its path is not UTF-8".to_string());
+        }
+        if ir_invalid {
+            notices.push("IR not remembered: its path is not UTF-8".to_string());
+        }
+        if folders_invalid {
+            notices.push("model folders not remembered: a path is not UTF-8".to_string());
+        }
+        let bytes = self.serialized_bytes(path, model_invalid, ir_invalid, folders_invalid)?;
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -249,12 +296,85 @@ impl Settings {
         directory
             .sync_all()
             .map_err(|error| format!("syncing {}: {error}", parent.display()))?;
-        Ok(())
+        Ok(notices)
+    }
+
+    fn serialized_bytes(
+        &self,
+        path: &Path,
+        model_invalid: bool,
+        ir_invalid: bool,
+        folders_invalid: bool,
+    ) -> Result<Vec<u8>, String> {
+        if !model_invalid && !ir_invalid && !folders_invalid {
+            return serde_json::to_vec_pretty(self)
+                .map_err(|error| format!("serializing settings: {error}"));
+        }
+        let previous: Option<serde_json::Value> = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let previous_object = previous.as_ref().and_then(serde_json::Value::as_object);
+        let mut sanitized = self.clone();
+        let mut preserved = Vec::new();
+        let mut removed = Vec::new();
+        if model_invalid {
+            sanitized.model = None;
+            sanitized.model_basename = None;
+            sanitized.model_hash = None;
+            for key in ["model", "model_basename", "model_hash"] {
+                if let Some(value) = previous_object.and_then(|object| object.get(key)) {
+                    preserved.push((key, value.clone()));
+                } else {
+                    removed.push(key);
+                }
+            }
+        }
+        if ir_invalid {
+            sanitized.ir = None;
+            if let Some(value) = previous_object.and_then(|object| object.get("ir")) {
+                preserved.push(("ir", value.clone()));
+            } else {
+                removed.push("ir");
+            }
+        }
+        if folders_invalid {
+            sanitized.model_search_paths = Vec::new();
+            if let Some(value) = previous_object.and_then(|object| object.get("model_search_paths"))
+            {
+                preserved.push(("model_search_paths", value.clone()));
+            } else {
+                removed.push("model_search_paths");
+            }
+        }
+        let mut value = serde_json::to_value(&sanitized)
+            .map_err(|error| format!("serializing settings: {error}"))?;
+        if let Some(object) = value.as_object_mut() {
+            for key in removed {
+                object.remove(key);
+            }
+            for (key, previous) in preserved {
+                object.insert(key.to_string(), previous);
+            }
+        }
+        serde_json::to_vec_pretty(&value).map_err(|error| format!("serializing settings: {error}"))
     }
 
     /// Applies only values that are syntactically valid.  CLI arguments are
     /// parsed after this base, so they always win.
     pub fn apply_to_config(&self, config: &mut Config) {
+        self.apply_to_config_with_default(config, models::default_models_dir());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn apply_to_config_in_home(&self, config: &mut Config, home: &Path) {
+        self.apply_to_config_with_default(config, Some(models::default_models_dir_in(home)));
+    }
+
+    fn apply_to_config_with_default(
+        &self,
+        config: &mut Config,
+        default_models_dir: Option<PathBuf>,
+    ) {
         if let Ok(device) = crate::device_spec::canonical_device(&self.device) {
             config.device = device;
         }
@@ -267,7 +387,11 @@ impl Settings {
         config.rt_priority = self.rt_priority.clamp(1, 99);
         config.no_rt = self.no_rt;
         config.rt_hardening = self.rt_hardening;
-        let mut model_roots = config.resolved_models_dirs();
+        let mut model_roots = if config.models_dirs.is_empty() {
+            default_models_dir.into_iter().collect()
+        } else {
+            config.models_dirs.clone()
+        };
         for root in &self.model_search_paths {
             if !model_roots.contains(root) {
                 model_roots.push(root.clone());
@@ -297,6 +421,7 @@ impl Settings {
             .filter(|path| path.is_file() && is_wav(path))
             .cloned();
         config.ir_normalize = self.ir_normalize;
+        config.interface_dbu = sanitize_interface_dbu(self.interface_dbu);
     }
 
     pub fn apply_to_controls(&self, controls: &Controls) {
@@ -306,6 +431,7 @@ impl Settings {
         controls.set_bypass(self.bypass);
         controls.set_calibrate_input(self.calibrate_input);
         controls.set_normalise_output(self.normalise_output);
+        controls.set_interface_dbu(sanitize_interface_dbu(self.interface_dbu));
         controls.set_gate_enabled(self.gate_enabled);
         controls.set_gate_threshold_db(self.gate_threshold_db);
         controls.set_gate_hysteresis_db(self.gate_hysteresis_db);
@@ -357,6 +483,11 @@ pub fn file_hash(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::ffi::OsStrExt;
+
+    fn non_utf8_path(bytes: &[u8]) -> PathBuf {
+        PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+    }
 
     #[test]
     fn device_to_save_prefers_a_session_that_ran() {
@@ -438,7 +569,7 @@ mod tests {
             ..Settings::default()
         };
         let mut config = Config::default();
-        settings.apply_to_config(&mut config);
+        settings.apply_to_config_in_home(&mut config, &root);
         assert_eq!(config.model.as_deref(), Some(model.as_path()));
         std::fs::remove_dir_all(&root).expect("cleanup");
     }
@@ -560,6 +691,188 @@ mod tests {
     }
 
     #[test]
+    fn a_non_utf8_model_path_is_not_remembered_but_the_rest_saves() {
+        let dir = TempDir::new("non-utf8-model");
+        let path = dir.path().join("settings.json");
+        let previous = Settings {
+            model: Some(PathBuf::from("/saved/previous.nam")),
+            model_basename: Some("previous.nam".to_string()),
+            model_hash: Some("previoushash".to_string()),
+            ir: Some(PathBuf::from("/saved/previous.wav")),
+            period: 128,
+            input_db: -3.0,
+            ..Settings::default()
+        };
+        previous.save_to(&path).expect("save previous");
+        let settings = Settings {
+            model: Some(non_utf8_path(b"/models/bad-\xff.nam")),
+            model_basename: Some("bad.nam".to_string()),
+            model_hash: Some("newhash".to_string()),
+            ir: Some(PathBuf::from("/saved/new.wav")),
+            period: 256,
+            input_db: -6.0,
+            ..Settings::default()
+        };
+        settings
+            .save_to(&path)
+            .expect("save a non-UTF-8 model path");
+        let loaded = Settings::load_from(&path).expect("load").expect("present");
+        assert_eq!(loaded.period, 256);
+        assert_eq!(loaded.input_db, -6.0);
+        assert_eq!(loaded.model, previous.model);
+        assert_eq!(loaded.model_basename, previous.model_basename);
+        assert_eq!(loaded.model_hash, previous.model_hash);
+        assert_eq!(loaded.ir, Some(PathBuf::from("/saved/new.wav")));
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
+        assert_eq!(json["model"], serde_json::json!("/saved/previous.nam"));
+    }
+
+    #[test]
+    fn a_non_utf8_ir_without_a_previous_file_leaves_the_field_absent() {
+        let dir = TempDir::new("non-utf8-ir");
+        let path = dir.path().join("settings.json");
+        let settings = Settings {
+            ir: Some(non_utf8_path(b"/irs/cab-\xff.wav")),
+            period: 256,
+            ..Settings::default()
+        };
+        settings.save_to(&path).expect("save a non-UTF-8 IR path");
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
+        assert!(
+            !json.as_object().expect("object").contains_key("ir"),
+            "{json}"
+        );
+        let loaded = Settings::load_from(&path).expect("load").expect("present");
+        assert_eq!(loaded.ir, None);
+        assert_eq!(loaded.period, 256);
+    }
+
+    #[test]
+    fn a_non_utf8_preset_path_keeps_the_previous_preset_paths_and_saves_the_rest() {
+        let dir = TempDir::new("non-utf8-preset");
+        let previous = Settings {
+            model: Some(PathBuf::from("/saved/preset.nam")),
+            model_basename: Some("preset.nam".to_string()),
+            model_hash: Some("previoushash".to_string()),
+            ir: Some(PathBuf::from("/saved/preset.wav")),
+            input_db: -1.0,
+            ..Settings::default()
+        };
+        previous
+            .save_preset(Some(dir.path()), "amp")
+            .expect("save previous preset");
+        let settings = Settings {
+            model: Some(non_utf8_path(b"/models/p-\xff.nam")),
+            model_basename: Some("p.nam".to_string()),
+            model_hash: Some("newhash".to_string()),
+            ir: Some(non_utf8_path(b"/irs/i-\xff.wav")),
+            input_db: -4.0,
+            ..Settings::default()
+        };
+        settings
+            .save_preset(Some(dir.path()), "amp")
+            .expect("save a preset with non-UTF-8 paths");
+        let loaded = Settings::load_preset(Some(dir.path()), "amp")
+            .expect("load")
+            .expect("present");
+        assert_eq!(loaded.input_db, -4.0);
+        assert_eq!(loaded.model, previous.model);
+        assert_eq!(loaded.model_basename, previous.model_basename);
+        assert_eq!(loaded.model_hash, previous.model_hash);
+        assert_eq!(loaded.ir, previous.ir);
+    }
+
+    #[test]
+    fn saving_reports_each_non_utf8_path_once() {
+        let dir = TempDir::new("non-utf8-notices");
+        let path = dir.path().join("settings.json");
+        let settings = Settings {
+            model: Some(non_utf8_path(b"/models/m-\xff.nam")),
+            ir: Some(non_utf8_path(b"/irs/i-\xff.wav")),
+            period: 256,
+            ..Settings::default()
+        };
+        let notices = settings
+            .save_to_with_notices(&path)
+            .expect("save with notices");
+        assert_eq!(
+            notices,
+            vec![
+                "model not remembered: its path is not UTF-8".to_string(),
+                "IR not remembered: its path is not UTF-8".to_string(),
+            ]
+        );
+        let loaded = Settings::load_from(&path).expect("load").expect("present");
+        assert_eq!(loaded.model, None);
+        assert_eq!(loaded.ir, None);
+        assert_eq!(loaded.period, 256);
+    }
+
+    #[test]
+    fn a_non_utf8_model_folder_is_not_remembered_but_the_rest_saves() {
+        let dir = TempDir::new("non-utf8-folder");
+        let path = dir.path().join("settings.json");
+        let previous = Settings {
+            model_search_paths: vec![PathBuf::from("/saved/models")],
+            period: 128,
+            input_db: -3.0,
+            ..Settings::default()
+        };
+        previous.save_to(&path).expect("save previous");
+        let settings = Settings {
+            model_search_paths: vec![
+                PathBuf::from("/saved/models"),
+                non_utf8_path(b"/models/bad-\xff"),
+            ],
+            period: 256,
+            input_db: -6.0,
+            ..Settings::default()
+        };
+        let notices = settings
+            .save_to_with_notices(&path)
+            .expect("save a non-UTF-8 model folder");
+        assert_eq!(
+            notices,
+            vec!["model folders not remembered: a path is not UTF-8".to_string()]
+        );
+        let loaded = Settings::load_from(&path).expect("load").expect("present");
+        assert_eq!(loaded.period, 256);
+        assert_eq!(loaded.input_db, -6.0);
+        assert_eq!(loaded.model_search_paths, previous.model_search_paths);
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
+        assert_eq!(
+            json["model_search_paths"],
+            serde_json::json!(["/saved/models"])
+        );
+
+        let absent = dir.path().join("absent.json");
+        let settings = Settings {
+            model_search_paths: vec![non_utf8_path(b"/models/bad-\xff")],
+            period: 256,
+            ..Settings::default()
+        };
+        let notices = settings
+            .save_to_with_notices(&absent)
+            .expect("save an absent non-UTF-8 model folder");
+        assert_eq!(
+            notices,
+            vec!["model folders not remembered: a path is not UTF-8".to_string()]
+        );
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&absent).expect("read")).expect("json");
+        assert!(
+            !json
+                .as_object()
+                .expect("object")
+                .contains_key("model_search_paths"),
+            "{json}"
+        );
+    }
+
+    #[test]
     fn corrupt_or_newer_file_is_rejected() {
         let path =
             std::env::temp_dir().join(format!("nam-tui-settings-bad-{}.json", std::process::id()));
@@ -569,11 +882,6 @@ mod tests {
         assert!(Settings::load_from(&path).is_err());
         std::fs::remove_file(&path).expect("cleanup");
     }
-}
-
-#[cfg(test)]
-mod persistence_tests {
-    use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     #[test]
@@ -673,6 +981,7 @@ mod persistence_tests {
             bypass: false,
             calibrate_input: true,
             normalise_output: true,
+            interface_dbu: 12.0,
             gate_enabled: true,
             gate_threshold_db: -58.0,
             gate_hysteresis_db: 10.0,
@@ -709,6 +1018,7 @@ mod persistence_tests {
             bypass: true,
             calibrate_input: false,
             normalise_output: false,
+            interface_dbu: 18.5,
             gate_enabled: true,
             gate_threshold_db: -45.0,
             gate_hysteresis_db: 6.0,
@@ -744,6 +1054,7 @@ mod persistence_tests {
         assert_eq!(actual.bypass, expected.bypass);
         assert_eq!(actual.calibrate_input, expected.calibrate_input);
         assert_eq!(actual.normalise_output, expected.normalise_output);
+        assert_eq!(actual.interface_dbu, expected.interface_dbu);
         assert_eq!(actual.gate_enabled, expected.gate_enabled);
         assert_eq!(actual.gate_threshold_db, expected.gate_threshold_db);
         assert_eq!(actual.gate_hysteresis_db, expected.gate_hysteresis_db);
@@ -1510,6 +1821,56 @@ mod persistence_tests {
             let controls = Controls::new();
             settings.apply_to_controls(&controls);
             assert_eq!(controls.slim_override(), expected, "slim {value}");
+        }
+    }
+
+    #[test]
+    fn interface_level_defaults_to_twelve_and_sanitizes_invalid_values() {
+        assert_eq!(Settings::default().interface_dbu, 12.0);
+        let dir = TempDir::new("interface");
+        for (index, (bytes, expected)) in [
+            (&br#"{"version":1}"#[..], 12.0),
+            (&br#"{"version":1,"interface_dbu":-60.0}"#[..], -60.0),
+            (&br#"{"version":1,"interface_dbu":60.0}"#[..], 60.0),
+            (&br#"{"version":1,"interface_dbu":61.0}"#[..], 12.0),
+            (&br#"{"version":1,"interface_dbu":-61.0}"#[..], 12.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = dir.file(&format!("settings-{index}.json"), bytes);
+            let loaded = Settings::load_from(&path).expect("load").expect("present");
+            assert_eq!(loaded.interface_dbu, expected, "case {index}");
+        }
+
+        let missing = dir.file("empty-preset.json", b"{}");
+        let preset = Settings::load_preset(Some(dir.path()), "empty-preset")
+            .expect("load preset")
+            .expect("present");
+        assert_eq!(preset.interface_dbu, 12.0);
+        assert!(missing.is_file());
+
+        let invalid = dir.file(
+            "invalid-preset.json",
+            br#"{"version":1,"interface_dbu":100.0}"#,
+        );
+        let preset = Settings::load_preset(Some(dir.path()), "invalid-preset")
+            .expect("load preset")
+            .expect("present");
+        assert_eq!(preset.interface_dbu, 12.0);
+        assert!(invalid.is_file());
+
+        for value in [f32::NAN, f32::INFINITY, 100.0, -100.0] {
+            let settings = Settings {
+                interface_dbu: value,
+                ..Settings::default()
+            };
+            let controls = Controls::new();
+            settings.apply_to_controls(&controls);
+            assert_eq!(controls.interface_dbu(), 12.0, "value {value}");
+            let mut config = Config::default();
+            settings.apply_to_config(&mut config);
+            assert_eq!(config.interface_dbu, 12.0, "value {value}");
         }
     }
 

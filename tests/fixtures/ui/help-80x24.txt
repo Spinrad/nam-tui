@@ -3,7 +3,7 @@
 │ NA│Tab/Shift-Tab: pages; ↑↓ control; ←→ adjust (Shift: finer)            │   │|
 │ AL│b or Space: toggle bypass                                             │   │|
 │ In│Period/Periods/Buffer/Channel: arrows, then press a to apply          │   │|
-│ La│m: select a .nam / .namb model                                        │   │|
+│ La│m: select a model; Ctrl-O in the model or IR list: browse files       │   │|
 │ Lo│Pages: Amp, DSP, Cabinet, Audio, Model, Presets, System               │   │|
 └───│Presets: Enter loads, s saves the current state                       │───┘|
  Amp│r/F5: rescan models; on the System page, r refreshes the report       │    |

@@ -9,11 +9,12 @@ use std::path::{Path, PathBuf};
 
 use super::parse::{
     parse_cmdline, parse_debugfs_preempt, parse_kernel_config, parse_kernel_version, parse_tgid,
-    parse_thp,
+    parse_thp, try_parse_cpu_list,
 };
 use super::rules::{
     cmdline_info, cmdline_isolation, cmdline_threadirqs, cpu_cstates, cpu_governor, cpu_smt,
-    cpu_thp, kernel_preempt, kernel_release, rt_memlock, rt_rtprio, GovernorInput, PreemptInput,
+    cpu_thp, kernel_clocksource, kernel_preempt, kernel_release, rt_memlock, rt_rtprio,
+    GovernorInput, PreemptInput,
 };
 use super::{Permission, Scope, Status, SystemCheck, SystemReport};
 
@@ -87,6 +88,22 @@ impl SysRoot {
     fn boot(&self, relative: &str) -> Result<String, ErrorKind> {
         self.read(&self.boot, relative)
     }
+
+    /// The kernel's current clock source name, or an empty string when unreadable.
+    pub fn clocksource(&self) -> String {
+        self.sys("devices/system/clocksource/clocksource0/current_clocksource")
+            .map(|value| value.trim().to_string())
+            .unwrap_or_default()
+    }
+
+    /// Parses a CPU list under `/sys`, or returns an empty list when unreadable
+    /// or malformed.
+    pub fn cpu_list(&self, relative: &str) -> Vec<usize> {
+        self.sys(relative)
+            .ok()
+            .and_then(|value| try_parse_cpu_list(value.trim()).ok())
+            .unwrap_or_default()
+    }
 }
 
 fn unknown(
@@ -149,6 +166,7 @@ impl Collector {
             .sys("kernel/realtime")
             .map(|value| value.trim() == "1");
         checks.push(self.kernel_preempt(realtime));
+        checks.push(self.kernel_clocksource());
         checks.extend(self.cmdline(realtime.unwrap_or(false)));
         checks.push(self.governor());
         checks.push(self.smt());
@@ -232,6 +250,21 @@ impl Collector {
             check.source = format!("/boot/config-{release}");
         }
         check
+    }
+
+    fn kernel_clocksource(&self) -> SystemCheck {
+        match self
+            .root
+            .sys("devices/system/clocksource/clocksource0/current_clocksource")
+        {
+            Ok(value) => kernel_clocksource(Some(&value)),
+            Err(error) => unknown(
+                "kernel.clocksource",
+                "kernel",
+                "/sys/devices/system/clocksource/clocksource0/current_clocksource",
+                error,
+            ),
+        }
     }
 
     fn cmdline(&self, rt: bool) -> Vec<SystemCheck> {
@@ -938,6 +971,151 @@ mod tests {
         let collector = Collector::new(temp.root(), context());
         let processes = collector.scan_processes();
         collector.servers(&processes)
+    }
+
+    fn clocksource_check(temp: &TempRoot) -> SystemCheck {
+        let report = Collector::new(temp.root(), context()).collect();
+        find_check(&report, "kernel.clocksource").clone()
+    }
+
+    #[test]
+    fn kernel_clock_source_statuses_follow_the_source() {
+        for (name, status, recommendation) in [
+            ("tsc", Status::Ok, None),
+            ("arch_sys_counter", Status::Ok, None),
+            ("hpet", Status::Warn, Some("clocksource.slow")),
+            ("acpi_pm", Status::Warn, Some("clocksource.slow")),
+            ("jiffies", Status::Warn, Some("clocksource.slow")),
+            ("refined-jiffies", Status::Warn, Some("clocksource.slow")),
+            ("xen", Status::Info, None),
+        ] {
+            let temp = TempRoot::new();
+            temp.write(
+                "sys",
+                "devices/system/clocksource/clocksource0/current_clocksource",
+                &format!("{name}\n"),
+            );
+            let check = clocksource_check(&temp);
+            assert_eq!(check.status, status, "{name}");
+            assert_eq!(check.value, name, "{name}");
+            assert_eq!(check.recommendation_id, recommendation, "{name}");
+            assert_eq!(check.section, "kernel", "{name}");
+            assert_eq!(
+                check.source, "/sys/devices/system/clocksource/clocksource0/current_clocksource",
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn kernel_clock_source_follows_the_preemption_model() {
+        let temp = TempRoot::new();
+        let report = Collector::new(temp.root(), context()).collect();
+        let ids: Vec<&str> = report
+            .checks
+            .iter()
+            .filter(|check| check.section == "kernel")
+            .map(|check| check.id)
+            .collect();
+        let preempt = ids
+            .iter()
+            .position(|id| *id == "kernel.preempt")
+            .expect("preemption model");
+        assert_eq!(
+            ids.get(preempt + 1).copied(),
+            Some("kernel.clocksource"),
+            "{ids:?}"
+        );
+    }
+
+    #[test]
+    fn kernel_clock_source_unreadable_is_unknown() {
+        let temp = TempRoot::new();
+        let check = clocksource_check(&temp);
+        assert_eq!(check.status, Status::Unknown);
+        assert_eq!(check.value, "unknown");
+        assert_eq!(check.permission, Permission::User);
+        assert_eq!(check.recommendation_id, None);
+    }
+
+    #[test]
+    fn kernel_clock_source_empty_file_is_unknown() {
+        let temp = TempRoot::new();
+        temp.write(
+            "sys",
+            "devices/system/clocksource/clocksource0/current_clocksource",
+            "\n",
+        );
+        let check = clocksource_check(&temp);
+        assert_eq!(check.status, Status::Unknown);
+        assert_eq!(check.value, "unknown");
+        assert_eq!(check.permission, Permission::User);
+    }
+
+    #[test]
+    fn sysroot_reads_the_clock_source_or_returns_empty() {
+        let temp = TempRoot::new();
+        temp.write(
+            "sys",
+            "devices/system/clocksource/clocksource0/current_clocksource",
+            "hpet\n",
+        );
+        assert_eq!(temp.root().clocksource(), "hpet");
+        let missing = TempRoot::new();
+        assert_eq!(missing.root().clocksource(), "");
+    }
+
+    #[test]
+    fn sysroot_reads_cpu_lists_or_returns_empty() {
+        let temp = TempRoot::new();
+        temp.write("sys", "devices/system/cpu/isolated", "6,7\n");
+        temp.write("sys", "devices/system/cpu/online", "0-5,6,7\n");
+        let root = temp.root();
+        assert_eq!(root.cpu_list("devices/system/cpu/isolated"), vec![6, 7]);
+        assert_eq!(
+            root.cpu_list("devices/system/cpu/online"),
+            vec![0, 1, 2, 3, 4, 5, 6, 7]
+        );
+        let missing = TempRoot::new();
+        assert_eq!(
+            missing.root().cpu_list("devices/system/cpu/isolated"),
+            Vec::<usize>::new()
+        );
+        let malformed = TempRoot::new();
+        malformed.write("sys", "devices/system/cpu/isolated", "0-10000000000\n");
+        assert_eq!(
+            malformed.root().cpu_list("devices/system/cpu/isolated"),
+            Vec::<usize>::new()
+        );
+    }
+
+    #[test]
+    fn kernel_clock_source_permission_denied_is_root_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let running_as_root = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|status| {
+                status
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Uid:"))
+                    .map(|rest| rest.split_whitespace().nth(1) == Some("0"))
+            })
+            .unwrap_or(false);
+        if running_as_root {
+            return;
+        }
+        let temp = TempRoot::new();
+        let path = temp.write(
+            "sys",
+            "devices/system/clocksource/clocksource0/current_clocksource",
+            "tsc\n",
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let check = clocksource_check(&temp);
+        assert_eq!(check.status, Status::Unknown);
+        assert_eq!(check.value, "unknown");
+        assert_eq!(check.permission, Permission::RootOnly);
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

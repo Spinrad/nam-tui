@@ -14,7 +14,7 @@
 │   Bypass           OFF                                                                                               │|
 │   Calibrate input  ON                                                                                                │|
 │   Normalise output ON                                                                                                │|
-│                                                                                                                      │|
+│   Interface level  12.0 dBu                                                                                          │|
 │ Model cost: 120 ns/sample (~61 µs/block at 4x)                                                                       │|
 │ Quality: adjustable (reload)                                                                                         │|
 │ Bypass: 10 ms dry/wet crossfade.                                                                                     │|

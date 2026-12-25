@@ -52,6 +52,7 @@ pub struct RenderOptions {
     pub activation_fast: bool,
     pub calibrate_input: bool,
     pub normalise_output: bool,
+    pub interface_dbu: f32,
     pub raw_model_gains: bool,
 }
 
@@ -157,6 +158,7 @@ pub fn render_wav(options: &RenderOptions) -> Result<RenderReport> {
         kind: LoadKind::User,
         calibrate_input,
         normalise_output,
+        interface_dbu: options.interface_dbu,
     };
     let loaded = match load_model_blocking(&system, &engine, request, RATE, MAX_MODEL_BLOCK) {
         LoadOutcome::Loaded(loaded) => loaded,
@@ -324,6 +326,7 @@ mod tests {
             activation_fast: false,
             calibrate_input: true,
             normalise_output: true,
+            interface_dbu: 12.0,
             raw_model_gains: false,
         }
     }

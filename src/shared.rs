@@ -11,7 +11,10 @@ use std::sync::{Arc, Mutex};
 use crate::audio::cab::CabCommand;
 use crate::audio::trace::TraceStateCell;
 use crate::ipc::{AudioCommand, Consumer, Producer, SpscQueue};
-use crate::nam::{LoadOutcome, LoadRequest, LoadedNam};
+use crate::nam::{
+    LoadOutcome, LoadRequest, LoadedNam, DEFAULT_INTERFACE_DBU, MAX_INTERFACE_DBU,
+    MIN_INTERFACE_DBU,
+};
 use crate::telemetry::Telemetry;
 use crate::text::clean_text;
 use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
@@ -38,6 +41,7 @@ pub struct Controls {
     bypass: AtomicBool,
     calibrate_input: AtomicBool,
     normalise_output: AtomicBool,
+    interface_dbu: AtomicU32,
     gate_enabled: AtomicBool,
     gate_threshold_db: AtomicU32,
     gate_hysteresis_db: AtomicU32,
@@ -59,6 +63,7 @@ impl Controls {
             bypass: AtomicBool::new(false),
             calibrate_input: AtomicBool::new(true),
             normalise_output: AtomicBool::new(true),
+            interface_dbu: AtomicU32::new(DEFAULT_INTERFACE_DBU.to_bits()),
             gate_enabled: AtomicBool::new(false),
             gate_threshold_db: AtomicU32::new((-60.0f32).to_bits()),
             gate_hysteresis_db: AtomicU32::new(10.0f32.to_bits()),
@@ -94,6 +99,18 @@ impl Controls {
             self.output_db
                 .store(value.clamp(-20.0, 20.0).to_bits(), Ordering::Relaxed);
         }
+    }
+
+    /// Silences the output for the period search.
+    ///
+    /// The audio path already multiplies every block by `db_to_linear` of this
+    /// value, and a non-finite target counts as settled there, so negative
+    /// infinity gives an exact zero gain without adding work to the loop.  The
+    /// search restores a finite value by rewriting the settings from disk; a
+    /// normal session never calls this.
+    pub fn set_output_muted(&self) {
+        self.output_db
+            .store(f32::NEG_INFINITY.to_bits(), Ordering::Relaxed);
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -133,6 +150,20 @@ impl Controls {
 
     pub fn set_normalise_output(&self, value: bool) {
         self.normalise_output.store(value, Ordering::Relaxed);
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn interface_dbu(&self) -> f32 {
+        f32::from_bits(self.interface_dbu.load(Ordering::Relaxed))
+    }
+
+    pub fn set_interface_dbu(&self, value: f32) {
+        if value.is_finite() {
+            self.interface_dbu.store(
+                value.clamp(MIN_INTERFACE_DBU, MAX_INTERFACE_DBU).to_bits(),
+                Ordering::Relaxed,
+            );
+        }
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -365,6 +396,7 @@ pub struct EngineShared {
 
 impl EngineShared {
     pub fn new() -> Self {
+        crate::audio::rate_check::init_clock();
         Self {
             controls: Controls::new(),
             telemetry: Telemetry::new(),
@@ -467,6 +499,16 @@ mod tests {
         controls.set_calibrate_input(true);
         assert!(controls.calibrate_input());
         assert!(!controls.normalise_output());
+    }
+
+    #[test]
+    fn output_can_be_muted_without_changing_the_audio_path() {
+        let controls = Controls::new();
+        controls.set_output_db(3.0);
+        controls.set_output_muted();
+        assert_eq!(controls.output_db(), f32::NEG_INFINITY);
+        controls.set_output_db(2.0);
+        assert_eq!(controls.output_db(), 2.0);
     }
 
     #[test]
