@@ -65,3 +65,12 @@ A bare `-- --ignored` also runs the tests that rewrite the reference files.
   Ubuntu 6.8 kernel configuration. Real configurations are full of options
   whose names start with `CONFIG_PREEMPT` without being the preemption model;
   this file keeps the parser honest.
+
+## Guitar recording
+
+- `audio/guitar_di.wav`: an electric guitar recorded dry (DI) for nam-tui on a
+  Behringer UMC202HD, 48 kHz, 24-bit, mono, 15.62 s: single notes, a soft
+  chord, loud chords and palm mutes, then a chord left to ring. It is an edit of
+  one longer take: four excerpts joined with 10 ms crossfades, with a fade at
+  each end and no other processing. It was recorded for this project and is
+  under the same license as nam-tui.

@@ -45,8 +45,8 @@ ones it recorded, because a block came too late: a click or a dropout.
 
 **Real-time priority, memory locking.** A thread with real-time priority
 runs before ordinary programs; locked memory cannot be swapped out. Both
-help the audio thread stay on time. They need the permissions described in
-the README.
+help the audio thread stay on time. They need the
+[real-time permissions](install.md#real-time-permissions).
 
 **Preemption model.** How readily the kernel interrupts what it is doing for
 a more urgent task. `--check` and the System page show yours; a fully

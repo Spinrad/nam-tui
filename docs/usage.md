@@ -1,0 +1,260 @@
+# Using nam-tui
+
+[First start](#first-start) · [Settings](#settings) · [Interface](#interface) ·
+[Model gains](#model-gains-and-interface-level) · [Real time](#real-time) ·
+[Command-line options](#command-line-options) · [Good to know](#good-to-know)
+
+The examples call `nam-tui`. From the extracted archive, use `./nam-tui`; after
+a build from source, `./target/release/nam-tui`. You can also put it in your
+`PATH`, for example with `install -Dm755 nam-tui ~/.local/bin/nam-tui`. Replace
+`<CARD>` with your card's name. Words such as period, xrun or IR are explained
+in the [glossary](glossary.md).
+
+## First start
+
+1. Find your interface. Card names are stable across reboots and replugging,
+   unlike card numbers:
+
+   ```sh
+   nam-tui --list-devices
+   ```
+
+   `--device` takes a card name (`U192k` for a Behringer UMC202HD), a card
+   number (`4`), either one followed by a device number (`U192k,1`), or a full
+   ALSA name (`hw:CARD=U192k,DEV=0`). Prefer the name: numbers move when
+   another audio device appears. The default, `hw:0,0`, is often the built-in
+   sound card. Once a card has run, nam-tui remembers it as a full `hw:`
+   string, so give the name and you only need `--device` the first time.
+
+2. Check your system. The report tells you what stands between you and low
+   latency, and what to do about it. Spoiler: usually the kernel.
+
+   ```sh
+   nam-tui --check --device <CARD> --rt-hardening
+   ```
+
+3. Put your models in `~/.local/share/nam/models` and your IRs in
+   `$XDG_DATA_HOME/nam/irs` (by default `~/.local/share/nam/irs`). To use
+   other folders, give `--models-dir` and `--ir-dir`: they replace these ones,
+   and can be repeated. Create them first:
+
+   ```sh
+   mkdir -p ~/.local/share/nam/models \
+     "${XDG_DATA_HOME:-$HOME/.local/share}/nam/irs"
+   ```
+
+   nam-tui ships no models. Captures are shared on
+   [TONE3000](https://www.tone3000.com), among others; check each one's license.
+   They often come as `.zip` files: unzip them, as nam-tui reads only `.nam`
+   and `.namb` files.
+
+4. Start nam-tui:
+
+   ```sh
+   nam-tui --device <CARD> --rt-hardening
+   ```
+
+   nam-tui listens to channel 0, the first input of the interface. Channels
+   count from 0: if your guitar is in the second input, choose 1 on the Audio
+   page (`Channel`), or start with `--input-channel 1`. The header shows the
+   channel in use (`ch0`, `ch1`…).
+
+## Settings
+
+Settings are saved in `~/.config/nam-tui/settings.json` and presets in
+`~/.config/nam-tui/presets/` (or under `$XDG_CONFIG_HOME`). What you change in
+the interface is saved; options given on the command line apply to that session
+only, except the device. To start again from the defaults, delete
+`settings.json`.
+
+Presets hold the model, the IR, the gains, the gate, and the real-time and
+latency settings.
+
+## Interface
+
+Pages: **Amp**, **DSP**, **Cabinet**, **Audio**, **Model**, **Presets**,
+**System**. See the [screenshots](../README.md#screenshots).
+
+The header shows the model, the ALSA configuration and the counters that matter
+while you play: `Lat` (estimated latency), `Xruns`, `Loads` and `Audio alloc`.
+`Clip` is in the Signal panel on a wide terminal (100 × 28 or more) and in the
+header below that size; under 78 columns, `Clip` and `Audio alloc` are left out.
+The help (`?`) explains each pair of numbers.
+
+| Key | Action |
+|---|---|
+| `Tab` / `Shift-Tab` | Next / previous page |
+| `↑` `↓` | Select a control |
+| `←` `→` | Adjust a value (with `Shift`: finer steps; on Period, jump to the smallest or largest period) |
+| `Enter` | Run the selected action: open, load, remove or select |
+| `a` | Apply audio settings (ALSA restarts; model and IR stay loaded) |
+| `b` or `Space` | Toggle bypass |
+| `m` | Choose a model |
+| `Ctrl-O` | In the model or IR list: open a file from any folder |
+| `s` | Save a preset (Presets page) |
+| `r` or `F5` | Rescan the model directories; on the System page, `r` refreshes the report |
+| `l` | Read the log |
+| `?` | Help |
+| `Esc` | Close a selector, the log or the help |
+| `q` | Quit; in the help and the log, close them; in the model filter and the preset name, type a `q` |
+| `Ctrl-C` | Quit |
+
+In the model selector, type to filter the list; `Backspace` deletes a character,
+`Delete` or `Ctrl-U` clears the filter, and `PageUp`, `PageDown`, `Home` and
+`End` move through long lists.
+
+`Ctrl-O` in the model list or the IR list opens a file browser: open a model or
+an IR from any folder, without adding it to your folders. The IR list opens from
+the Cabinet page: select the IR line and press `Enter`. In the browser, `Enter`
+opens a folder or the file, `Backspace` goes up a folder, `.` shows or hides
+hidden files and `Esc` goes back to the list. nam-tui remembers that file for
+the next start, like one from the list.
+
+The minimum terminal size is 60 × 18. Every state is also written as text, so
+the interface works on the Linux console and with `NO_COLOR` set, with one
+exception: below 78 columns the clip counters are left out, and a clip shows
+only as the colour of the level.
+
+### The Model page
+
+The Model page shows what the file declares (name, author, gear, input and
+output levels, loudness, validation ESR, training delay), what nam-tui read from
+it, what was measured at load, and the calibration applied, in a Details panel
+that scrolls. The model's cost is shown as a share of the audio block. When the
+file declares nothing, the page says so instead of guessing.
+
+The model selector shows the declared metadata of the highlighted file before
+you load it, when the terminal has room for it (from 39 rows). Text that comes
+from a model file is cleaned before it is displayed, so a creative metadata
+field cannot scramble your terminal.
+
+### The sound settings
+
+- **DSP page**: the noise gate; Standard or Fast activations (Standard uses the
+  exact activation functions, Fast cheaper approximations); 2× or 4×
+  oversampling; and, for slimmable models, the quality, which adaptive compute
+  can lower when the CPU is short, under the ceiling you set, unless you lock
+  it.
+- **Cabinet page**: a `.wav` impulse response, with optional normalization.
+- **Bypass** crossfades in 10 ms with a dry signal aligned on the processed one.
+
+A change of model, IR, cabinet, oversampling or bypass is crossfaded or held, so
+you can make it while you play.
+
+## Model gains and interface level
+
+nam-tui applies two gains read from each model's metadata: an input gain
+computed for the level your interface reaches at 0 dBFS (12 dBu unless you set
+Interface level on the Amp page, or `--interface-dbu`), and an output
+normalisation to a loudness of −18 dB. Both are on by default; Calibrate input
+and Normalise output, on the same page, turn them off. The Model page shows what
+is applied; the Input and Output settings of the Amp page come on top. On one
+collection of 136 recent `.nam` files, measured in December 2026 (the files are
+not ours to share), the input gain at 12 dBu was not zero for 83 of them and
+ranged from −7.0 to +4.5 dB; the output gain ranged from −9.8 to +18.3 dB. The
+input gain sits before the model, so it changes how hard the model is driven:
+the sound, not only the volume. Other NAM hosts may apply different gains, or
+none, so the same model can sound different there.
+
+Interface level, on the Amp page (or `--interface-dbu`), is the level in dBu
+that your interface reaches at 0 dBFS, from −60 to 60. It sets how hard the
+model is driven, so it changes the sound, not only the volume. An interface's
+manual may give it as the maximum input level, for one position of the gain
+knob: it changes when you turn that knob. At 12 dBu, the default, nothing
+changes.
+
+## Real time
+
+With the [permissions](install.md#real-time-permissions) in place, the audio
+thread runs under SCHED_FIFO with its memory locked. `--rt-hardening` adds more
+through nam-rs: audio core selection and pinning, PM QoS, transparent huge pages
+off. The Audio page shows which of these steps the session actually got.
+`--rt-cpu N` chooses the audio core yourself.
+
+Once the audio thread runs in real time, it does not allocate, lock, log or
+touch the disk; the one exception is a refused `SCHED_FIFO`, logged after the
+thread has fallen back to normal scheduling. The `Audio alloc` counter in the
+header shows any Rust allocation at run time, because nobody here takes a bot's
+word for it. How this is checked, and what the checks cannot see: [How we know
+it works](engineering.md).
+
+Unless `--no-rt` is given, memory is locked when the memlock limit is unlimited.
+With a lower limit, nam-tui does not lock it and says why in its log (`l`),
+rather than risk a crash later.
+
+To choose the period, and to see what your system does to the audio, see
+[Measuring](measure.md).
+
+## Command-line options
+
+The main options:
+
+```text
+--device <CARD>      Sound card: name, number or hw: PCM (see --list-devices)
+--period N           Period in frames (8-1024, default: 128)
+--buffer N           Buffer in frames (default: 256, 2-8 periods)
+--periods N          Instead of --buffer: buffer = period × N (2-8)
+--model PATH         Initial model
+--models-dir DIR     Model folder, instead of the default (repeatable)
+--ir-dir DIR         IR folder, instead of the default (repeatable)
+--input-channel N    Input channel of the card, from 0 (0-31, default: 0)
+--interface-dbu DB   Interface level at 0 dBFS, in dBu (-60 to 60, default: 12)
+--no-rt              Run without real-time scheduling
+--rt-priority N      SCHED_FIFO priority (1-99, default: 70)
+--rt-hardening       Real-time hardening through nam-rs
+--rt-cpu N           Pin the audio thread to CPU N (needs --rt-hardening)
+--headless           Run the session without the interface; stop with Ctrl-C
+--duration N         With --headless, stop after N seconds (1-86400)
+--find-settings      Find the smallest period your card keeps (5 to 15 min)
+--measure-latency    Measure the real latency with two cables (about 1 min)
+--check              System and startup check, without starting the UI
+--check --json       The same check, as JSON
+--list-devices       List ALSA cards and hardware PCMs
+--metrics-json PATH  Write per-stage timings as JSON
+--trace PATH         Record when each stage of each block ends, as TSV
+--trace-seconds N    How long --trace records (1-300, default: 10); at most
+                     64 MiB of trace: longer is refused at small periods
+--trace-report PATH  Print the summary of a --trace file
+--trace-export PATH  Write a --trace file as Perfetto JSON to stdout
+--bench              Offline benchmark, no audio device needed
+--render-wav IN OUT  Run a WAV file through the chain, no audio device needed
+--preset NAME        With --render-wav, start from a saved preset
+--ir PATH            With --render-wav, the cabinet IR
+--raw-model-gains    With --render-wav, leave out the model's gains
+```
+
+`--check`, `--list-devices`, `--bench`, `--trace-report`, `--trace-export`,
+`--render-wav`, `--headless`, `--find-settings` and `--measure-latency` exclude
+each other. `--headless` runs the same session as the interface, with the same
+options, and prints a summary when it stops; it does not save settings.
+`--trace` cannot be combined with `--metrics`, `--metrics-json` or any of these
+modes but `--headless`. `--rt-cpu` needs `--rt-hardening` and is refused with
+`--no-rt`. It also takes a CPU isolated with `isolcpus=`: the kernel leaves
+isolated CPUs out of the set every program inherits, so nam-tui adds that one to
+its own. Options apply to the session only; only the device is saved. nam-tui
+exits with 0 on success and 1 on an error or a failed check. `nam-tui --help`
+lists every option.
+
+## Good to know
+
+- If the card is unplugged during a session, nam-tui waits and resumes the same
+  session when it comes back, with the same model and IR. A card that comes
+  back held by another program (a sound server, for example) is waited for too.
+- Only a card that really ran is saved. The card picker on the Audio page saves
+  it by name, so plugging in another audio device does not send nam-tui to the
+  wrong card.
+- Two identical interfaces get names such as `U192k` and `U192k_1` in the
+  order they are detected, so a saved name may point to the other unit after
+  replugging.
+- Some USB interfaces accept a period they cannot keep. A UMC202HD at 16 frames
+  runs at three quarters of 48 kHz, with no xrun reported. nam-tui measures the
+  rate it really gets and says so; use a larger period.
+- With `NO_COLOR`, the selected row is shown in reverse video.
+- Without a model loaded, the sound passes through, but the input meter and
+  the input clip counter stay at zero.
+- The noise gate is a plain gate, not the musical gate of NeuralAmpModeler-rs,
+  and there is no silence detection.
+- The log (`l`) keeps the last 64 messages of the session, those of the
+  start-up and of the audio engine included.
+- On the Linux console, the kernel's built-in font lacks `—` and `…` and shows
+  `?` instead; the usual console fonts (`console-setup`) have them.

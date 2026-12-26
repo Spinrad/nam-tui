@@ -145,6 +145,7 @@ pub struct Request {
     pub period: u32,
     pub buffer: u32,
     pub input_channel: u32,
+    pub min_capture_channels: u32,
     pub max_period: u32,
 }
 
@@ -289,7 +290,7 @@ impl Pcm {
             for &channels in &channel_candidates {
                 match self.try_configuration(format, channels, request) {
                     Ok(config) => return Ok(config),
-                    Err(error) => last_error = Some(error),
+                    Err(error) => last_error = keep_error(last_error, error),
                 }
             }
         }
@@ -307,35 +308,13 @@ impl Pcm {
         let mut maximum = 0u32;
         // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_get_channels_max).
         let query = unsafe { snd_pcm_hw_params_get_channels_max(params.as_ptr(), &mut maximum) };
-        if query < 0 || maximum == 0 {
-            maximum = 8;
-        }
-        let maximum = maximum.min(32);
-
-        let mut candidates = Vec::new();
-        match self.stream {
-            Stream::Capture => {
-                let minimum = request.input_channel.saturating_add(1).max(1);
-                for channels in minimum..=maximum {
-                    candidates.push(channels);
-                }
-            }
-            Stream::Playback => {
-                if maximum >= 2 {
-                    candidates.push(2);
-                }
-                if maximum >= 1 {
-                    candidates.push(1);
-                }
-                for channels in 3..=maximum {
-                    candidates.push(channels);
-                }
-            }
-        }
-        if candidates.is_empty() {
-            return Err(PcmError::new("channel negotiation", -libc::EINVAL));
-        }
-        Ok(candidates)
+        let maximum = queried_maximum(query, maximum);
+        channel_candidates_for(
+            self.stream,
+            request.input_channel,
+            request.min_capture_channels,
+            maximum,
+        )
     }
 
     fn try_configuration(
@@ -804,6 +783,67 @@ impl Drop for Pcm {
     }
 }
 
+fn error_rank(operation: &str) -> u8 {
+    match operation {
+        "sample format selection" => 0,
+        "channel count selection" => 1,
+        _ => 2,
+    }
+}
+
+fn keep_error(kept: Option<PcmError>, candidate: PcmError) -> Option<PcmError> {
+    match kept {
+        Some(current) if error_rank(candidate.operation) <= error_rank(current.operation) => {
+            Some(current)
+        }
+        _ => Some(candidate),
+    }
+}
+
+fn queried_maximum(query: i32, maximum: u32) -> u32 {
+    if query < 0 {
+        0
+    } else {
+        maximum
+    }
+}
+
+fn channel_candidates_for(
+    stream: Stream,
+    input_channel: u32,
+    min_capture_channels: u32,
+    maximum: u32,
+) -> Result<Vec<u32>, PcmError> {
+    let maximum = if maximum == 0 { 8 } else { maximum }.min(32);
+    let mut candidates = Vec::new();
+    match stream {
+        Stream::Capture => {
+            let minimum = input_channel
+                .saturating_add(1)
+                .max(min_capture_channels)
+                .max(1);
+            for channels in minimum..=maximum {
+                candidates.push(channels);
+            }
+        }
+        Stream::Playback => {
+            if maximum >= 2 {
+                candidates.push(2);
+            }
+            if maximum >= 1 {
+                candidates.push(1);
+            }
+            for channels in 3..=maximum {
+                candidates.push(channels);
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return Err(PcmError::new("channel negotiation", -libc::EINVAL));
+    }
+    Ok(candidates)
+}
+
 #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 fn errno_from_io(error: &std::io::Error) -> i32 {
     -error.raw_os_error().unwrap_or(libc::EIO)
@@ -913,5 +953,129 @@ mod tests {
             assert!(!other.is_again());
             assert!(!other.is_suspended());
         }
+    }
+
+    fn candidates(
+        stream: Stream,
+        input_channel: u32,
+        min_capture_channels: u32,
+        maximum: u32,
+    ) -> Vec<u32> {
+        channel_candidates_for(stream, input_channel, min_capture_channels, maximum)
+            .expect("channel candidates")
+    }
+
+    #[test]
+    fn channel_candidates_respect_the_minimum_the_maximum_and_the_32_cap() {
+        assert_eq!(candidates(Stream::Capture, 0, 0, 4), vec![1, 2, 3, 4]);
+        assert_eq!(candidates(Stream::Capture, 0, 2, 4), vec![2, 3, 4]);
+        assert_eq!(candidates(Stream::Capture, 2, 1, 4), vec![3, 4]);
+        assert_eq!(candidates(Stream::Capture, 0, 1, 4), vec![1, 2, 3, 4]);
+
+        assert_eq!(
+            candidates(Stream::Capture, 0, 1, 0),
+            (1..=8).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            candidates(Stream::Capture, 0, 1, 64),
+            (1..=32).collect::<Vec<_>>()
+        );
+        let error = channel_candidates_for(Stream::Capture, 4, 1, 4).expect_err("no candidate");
+        assert_eq!(error.code, -libc::EINVAL);
+        let error = channel_candidates_for(Stream::Capture, 0, 40, 64).expect_err("no candidate");
+        assert_eq!(error.code, -libc::EINVAL);
+
+        assert_eq!(candidates(Stream::Playback, 0, 1, 4), vec![2, 1, 3, 4]);
+        assert_eq!(candidates(Stream::Playback, 0, 1, 1), vec![1]);
+        assert_eq!(
+            candidates(Stream::Playback, 0, 1, 0),
+            vec![2, 1, 3, 4, 5, 6, 7, 8]
+        );
+        assert_eq!(
+            candidates(Stream::Playback, 0, 1, 64),
+            std::iter::once(2)
+                .chain(std::iter::once(1))
+                .chain(3..=32)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn negotiation_errors_are_ranked_by_operation() {
+        assert_eq!(error_rank("sample format selection"), 0);
+        assert_eq!(error_rank("channel count selection"), 1);
+        assert_eq!(error_rank("applying hardware parameters"), 2);
+        assert_eq!(error_rank("sample rate"), 2);
+    }
+
+    #[test]
+    fn a_deeper_failure_replaces_the_kept_error() {
+        let kept = keep_error(None, PcmError::new("sample format selection", -22));
+        let kept = keep_error(kept, PcmError::new("applying hardware parameters", -71));
+        let kept = keep_error(kept, PcmError::new("sample format selection", -22));
+        let error = kept.expect("an error");
+        assert_eq!(error.operation, "applying hardware parameters");
+        assert_eq!(error.code, -71);
+    }
+
+    #[test]
+    fn a_channel_failure_yields_to_an_applying_failure() {
+        let kept = keep_error(None, PcmError::new("channel count selection", -22));
+        let kept = keep_error(kept, PcmError::new("applying hardware parameters", -71));
+        let error = kept.expect("an error");
+        assert_eq!(error.operation, "applying hardware parameters");
+        assert_eq!(error.code, -71);
+    }
+
+    #[test]
+    fn equal_rank_keeps_the_first_error() {
+        let kept = keep_error(None, PcmError::new("applying hardware parameters", -71));
+        let kept = keep_error(kept, PcmError::new("sample rate", -22));
+        let error = kept.expect("an error");
+        assert_eq!(error.operation, "applying hardware parameters");
+        assert_eq!(error.code, -71);
+    }
+
+    #[test]
+    fn only_format_refusals_keep_the_first() {
+        let kept = keep_error(None, PcmError::new("sample format selection", -22));
+        let kept = keep_error(kept, PcmError::new("sample format selection", -16));
+        let error = kept.expect("an error");
+        assert_eq!(error.operation, "sample format selection");
+        assert_eq!(error.code, -22);
+    }
+
+    #[test]
+    fn a_disconnected_card_is_not_hidden_by_a_format_refusal() {
+        let kept = keep_error(None, PcmError::new("applying hardware parameters", -19));
+        let kept = keep_error(kept, PcmError::new("sample format selection", -22));
+        let error = kept.expect("an error");
+        assert_eq!(error.code, -19);
+        assert!(error.is_disconnected());
+    }
+
+    #[test]
+    fn channel_candidates_reject_the_maximum_when_the_query_fails() {
+        assert_eq!(queried_maximum(-libc::EIO, 12), 0);
+        assert_eq!(queried_maximum(0, 12), 12);
+        assert_eq!(queried_maximum(0, 0), 0);
+    }
+
+    #[test]
+    fn the_virtual_pcm_negotiates_the_capture_minimum_through_the_query() {
+        let request = Request {
+            rate: 48_000,
+            period: 128,
+            buffer: 256,
+            input_channel: 0,
+            min_capture_channels: 2,
+            max_period: 1024,
+        };
+        let pcm = Pcm::open_hw("null", Stream::Capture, &request).expect("open the null capture");
+        assert!(pcm.config().channels >= 2);
+        assert_eq!(
+            pcm.channel_candidates(&request).expect("candidates"),
+            (2..=32).collect::<Vec<_>>()
+        );
     }
 }

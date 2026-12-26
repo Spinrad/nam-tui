@@ -101,6 +101,52 @@ pub fn mono_to_playback(
 }
 
 #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+pub fn write_probe_playback(
+    probe: &[f32],
+    raw: &mut [u8],
+    frames: u32,
+    channels: u32,
+    format: SampleFormat,
+) -> Result<(), ConvertError> {
+    if channels < 2 {
+        return Err(ConvertError::InvalidChannel);
+    }
+    if frames as usize > probe.len() {
+        return Err(ConvertError::BufferTooSmall);
+    }
+    let sample_bytes = format.bytes_per_sample();
+    let frame_bytes = channels as usize * sample_bytes;
+    if raw.len() < frames as usize * frame_bytes {
+        return Err(ConvertError::BufferTooSmall);
+    }
+
+    for (frame, probe_sample) in probe.iter().take(frames as usize).enumerate() {
+        let sample = sanitize(*probe_sample);
+        let frame_offset = frame * frame_bytes;
+        let offset = frame_offset + sample_bytes;
+        match format {
+            SampleFormat::FloatLe => {
+                raw[offset..offset + 4].copy_from_slice(&sample.to_le_bytes());
+            }
+            SampleFormat::S32Le => {
+                let scaled = (sample * 2_147_483_647.0) as i32;
+                raw[offset..offset + 4].copy_from_slice(&scaled.to_le_bytes());
+            }
+            SampleFormat::S16Le => {
+                let scaled = (sample * 32_767.0) as i16;
+                raw[offset..offset + 2].copy_from_slice(&scaled.to_le_bytes());
+            }
+        }
+        // With two channels the range below is empty, so `>=` would do the same.
+        if channels > 2 {
+            let zero_offset = frame_offset + 2 * sample_bytes;
+            raw[zero_offset..frame_offset + frame_bytes].fill(0);
+        }
+    }
+    Ok(())
+}
+
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 fn sanitize(value: f32) -> f32 {
     if value.is_finite() {
         value.clamp(-1.0, 1.0)
@@ -349,5 +395,86 @@ mod tests {
                 "{format:?}"
             );
         }
+    }
+
+    fn encoded_probe_sample(sample: f32, format: SampleFormat) -> Vec<u8> {
+        let sample = if sample.is_finite() {
+            sample.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        match format {
+            SampleFormat::FloatLe => sample.to_le_bytes().to_vec(),
+            SampleFormat::S32Le => ((sample * 2_147_483_647.0) as i32).to_le_bytes().to_vec(),
+            SampleFormat::S16Le => ((sample * 32_767.0) as i16).to_le_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn probe_writes_channel_two_and_clears_the_outputs_after_it() {
+        let input = [0.25f32, -0.5, 0.0, 0.125];
+        let probe = [0.5f32, f32::NAN, 2.0, -2.0];
+        for format in [
+            SampleFormat::FloatLe,
+            SampleFormat::S32Le,
+            SampleFormat::S16Le,
+        ] {
+            for channels in [2u32, 4] {
+                let sample_bytes = format.bytes_per_sample();
+                let frame_bytes = channels as usize * sample_bytes;
+                let mut raw = vec![0xaau8; 4 * frame_bytes];
+                mono_to_playback(&input, &mut raw, 4, channels, format).expect("baseline");
+                let before = raw.clone();
+                write_probe_playback(&probe, &mut raw, 4, channels, format).expect("probe");
+                for (frame, probe_sample) in probe.iter().copied().enumerate() {
+                    let frame_offset = frame * frame_bytes;
+                    assert_eq!(
+                        &raw[frame_offset..frame_offset + sample_bytes],
+                        &before[frame_offset..frame_offset + sample_bytes],
+                        "{format:?} {channels} channels: frame {frame} channel 0 changed"
+                    );
+                    assert_eq!(
+                        &raw[frame_offset + sample_bytes..frame_offset + 2 * sample_bytes],
+                        encoded_probe_sample(probe_sample, format).as_slice(),
+                        "{format:?} {channels} channels: frame {frame} channel 1"
+                    );
+                    for channel in 2..channels as usize {
+                        let offset = frame_offset + channel * sample_bytes;
+                        assert!(
+                            raw[offset..offset + sample_bytes].iter().all(|byte| *byte == 0),
+                            "{format:?} {channels} channels: frame {frame} channel {channel} is not zero"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn probe_rejects_fewer_than_two_channels_and_small_buffers_without_writing() {
+        let probe = [0.5f32, -0.5];
+        let mut one_channel = vec![0x5au8; 2 * 2 * 4];
+        let before = one_channel.clone();
+        assert_eq!(
+            write_probe_playback(&probe, &mut one_channel, 2, 1, SampleFormat::FloatLe),
+            Err(ConvertError::InvalidChannel)
+        );
+        assert_eq!(one_channel, before);
+
+        let mut short_raw = vec![0x5au8; 2 * 2 * 4 - 1];
+        let before = short_raw.clone();
+        assert_eq!(
+            write_probe_playback(&probe, &mut short_raw, 2, 2, SampleFormat::FloatLe),
+            Err(ConvertError::BufferTooSmall)
+        );
+        assert_eq!(short_raw, before);
+
+        let mut complete_raw = vec![0x5au8; 2 * 2 * 4];
+        let before = complete_raw.clone();
+        assert_eq!(
+            write_probe_playback(&[], &mut complete_raw, 1, 2, SampleFormat::FloatLe),
+            Err(ConvertError::BufferTooSmall)
+        );
+        assert_eq!(complete_raw, before);
     }
 }

@@ -4,6 +4,23 @@ All dates are UTC. Format: Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.3.0-dev.7] - 2026-12-26 "Finländaren" (pre-release)
+
+### Added
+
+- `--measure-latency` measures the latency from the guitar input to the output, converters included, with two cables: 20 clicks with the chain bypassed, 20 through the model and IR, and the medians beside the header's estimate.
+- A short guitar DI recording, `tests/fixtures/audio/guitar_di.wav`, which the tests render through several models. Use it to try `--render-wav` without recording anything.
+
+### Changed
+
+- The DSP page and the README describe Standard activations as the exact functions, without comparing them to another engine.
+- The README is shorter: what nam-tui does, what it needs and a quick start. The details moved to [installing](docs/install.md), [using](docs/usage.md), [measuring](docs/measure.md), [rendering a WAV file](docs/render.md) and [troubleshooting](docs/troubleshooting.md).
+
+### Fixed
+
+- When the card is unplugged while new audio settings are being applied to it, nam-tui waits for it to come back, instead of reporting that the card refused the settings.
+- When the card refuses every format, the error is the one from the attempt that got the furthest, not from the last format tried, which the card may never have supported.
+
 ## [0.3.0-dev.6] - 2026-12-25 "Finländaren" (pre-release)
 
 ### Added
@@ -330,7 +347,8 @@ Pre-release of 0.3 "Finländaren": it works on our machine, it is not finished. 
 
 - First version (unpublished).
 
-[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.6...HEAD
+[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.7...HEAD
+[0.3.0-dev.7]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.6...v0.3.0-dev.7
 [0.3.0-dev.6]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.5...v0.3.0-dev.6
 [0.3.0-dev.5]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.4...v0.3.0-dev.5
 [0.3.0-dev.4]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.3...v0.3.0-dev.4

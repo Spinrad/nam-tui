@@ -26,6 +26,7 @@ use crate::audio::convert;
 use crate::audio::dsp::{block_peak, db_to_linear, BypassCrossfade, SmoothedValue};
 use crate::audio::duplex::{handle_stream_error, Duplex};
 use crate::audio::gate::{Gate, GateSettings};
+use crate::audio::probe::{NoProbe, Probe};
 use crate::audio::rate_check;
 use crate::audio::trace::{Stage, Tracer};
 use crate::audio::{LoopError, MAX_MODEL_BLOCK};
@@ -125,6 +126,21 @@ fn busy_waiting_message(expected_card: &str) -> String {
 
 fn is_busy_error(error: &AppError) -> bool {
     matches!(error, AppError::Alsa { code, .. } if *code == -libc::EBUSY)
+}
+
+fn is_missing_card_error(error: &AppError) -> bool {
+    matches!(
+        error,
+        AppError::Alsa { code, .. }
+            if [-libc::ENODEV, -libc::ENXIO, -libc::ENOENT].contains(code)
+    )
+}
+
+fn apply_targets_playing_card(config: &EngineConfig, playing: Option<&EngineConfig>) -> bool {
+    let (Some(target), Some(playing)) = (device_card_name(&config.device), playing) else {
+        return false;
+    };
+    device_card_name(&playing.device).as_deref() == Some(target.as_str())
 }
 
 fn is_unavailable_error(error: &AppError) -> bool {
@@ -364,7 +380,7 @@ where
     )
 }
 
-struct SessionContext<'a, 'm, T> {
+struct SessionContext<'a, 'm, T, P> {
     engine: Arc<EngineShared>,
     commands: &'a mut Consumer<AudioCommand, 32>,
     cab_requests: &'a mut Consumer<CabCommand, 2>,
@@ -372,6 +388,7 @@ struct SessionContext<'a, 'm, T> {
     cab: &'a mut CabSlot<'m>,
     rt_status: &'a RtStatusFlags,
     trace: &'a mut T,
+    probe: &'a mut P,
 }
 
 #[cfg(test)]
@@ -476,12 +493,22 @@ fn drive_sessions_with_asound<R, S, W>(
                 // A device refused in a running session rolls back, even when it is
                 // only busy: the sound must not wait for another program.
                 let refused_apply = from_running_apply && !restoring;
-                if is_unavailable_error(&failure.error) && !refused_apply {
-                    let message = unavailable_waiting_message(
-                        &failure.error,
-                        &expected_card,
-                        from_waiting_reconfigure,
-                    );
+                let unplugged_during_apply = refused_apply
+                    && is_missing_card_error(&failure.error)
+                    && apply_targets_playing_card(&config, last_good.as_ref())
+                    && !asound.card_present(&expected_card);
+                if is_unavailable_error(&failure.error)
+                    && (!refused_apply || unplugged_during_apply)
+                {
+                    let message = if unplugged_during_apply {
+                        disconnected_waiting_message(&expected_card)
+                    } else {
+                        unavailable_waiting_message(
+                            &failure.error,
+                            &expected_card,
+                            from_waiting_reconfigure,
+                        )
+                    };
                     enter_waiting(engine, &expected_card, &message);
                     let Some(next) = wait_then_next_session(
                         engine,
@@ -637,10 +664,21 @@ fn publish_rt_text(engine: &EngineShared, report: &rt::RtReport) {
 pub fn run_engine<T: Tracer>(
     engine: Arc<EngineShared>,
     config: EngineConfig,
+    queues: AudioQueues,
+    loader_queues: LoaderQueues,
+    trace: T,
+) -> T {
+    run_engine_with_probe(engine, config, queues, loader_queues, trace, NoProbe).0
+}
+
+pub fn run_engine_with_probe<T: Tracer, P: Probe>(
+    engine: Arc<EngineShared>,
+    config: EngineConfig,
     mut queues: AudioQueues,
     loader_queues: LoaderQueues,
     mut trace: T,
-) -> T {
+    mut probe: P,
+) -> (T, P) {
     let loader = match spawn_loader(
         Arc::clone(&engine),
         config.rate,
@@ -651,7 +689,7 @@ pub fn run_engine<T: Tracer>(
         Err(error) => {
             engine.telemetry.set_engine_state(EngineState::Error);
             engine.set_fatal(format!("creating the loader thread: {error}"));
-            return trace;
+            return (trace, probe);
         }
     };
     engine.telemetry.loader_alive.store(true, Ordering::Release);
@@ -676,8 +714,9 @@ pub fn run_engine<T: Tracer>(
             cab: &mut cab,
             rt_status: &rt_status,
             trace: &mut trace,
+            probe: &mut probe,
         };
-        let mut run_session = |context: &mut SessionContext<'_, '_, T>,
+        let mut run_session = |context: &mut SessionContext<'_, '_, T, P>,
                                config: &EngineConfig,
                                expected_card: &mut String,
                                resuming: bool| {
@@ -693,9 +732,10 @@ pub fn run_engine<T: Tracer>(
                 expected_card,
                 resuming,
                 &mut *context.trace,
+                &mut *context.probe,
             )
         };
-        let mut wait = |context: &mut SessionContext<'_, '_, T>, expected_card: &str| {
+        let mut wait = |context: &mut SessionContext<'_, '_, T, P>, expected_card: &str| {
             wait_for_card(
                 context.engine.as_ref(),
                 expected_card,
@@ -725,7 +765,7 @@ pub fn run_engine<T: Tracer>(
         .telemetry
         .notice
         .write("audio engine stopped".as_bytes());
-    trace
+    (trace, probe)
 }
 
 #[expect(
@@ -736,7 +776,7 @@ pub fn run_engine<T: Tracer>(
     clippy::too_many_arguments,
     reason = "the session borrows the engine, queues, models, cabinet and tracer separately; grouping them needs the engine.rs refactor tracked in the roadmap"
 )]
-fn run_inner<T: Tracer>(
+fn run_inner<T: Tracer, P: Probe>(
     engine: Arc<EngineShared>,
     config: &EngineConfig,
     commands: &mut Consumer<AudioCommand, 32>,
@@ -747,6 +787,7 @@ fn run_inner<T: Tracer>(
     expected_card: &mut String,
     resuming: bool,
     trace: &mut T,
+    probe: &mut P,
 ) -> std::result::Result<SessionEnd, SessionFailure> {
     // A reconfigure re-enters this function while the thread may still be in
     // SCHED_FIFO from the previous session.
@@ -766,15 +807,22 @@ fn run_inner<T: Tracer>(
     engine.telemetry.set_cab(false, 0);
     engine.telemetry.reset_session();
     trace.reset();
+    probe.reset();
 
-    let mut duplex = Duplex::open(
+    let mut duplex = Duplex::open_with_capture_channels(
         &config.device,
         config.rate,
         config.period,
         config.buffer,
         config.input_channel,
+        probe.min_capture_channels(config.input_channel),
     )
     .map_err(SessionFailure::setup)?;
+    let capture_config = duplex.capture_config();
+    let playback_config = duplex.playback_config();
+    probe
+        .check(capture_config, playback_config)
+        .map_err(|message| SessionFailure::setup(AppError::Audio(message)))?;
     // Read the card id while the card is present: after an unplug the
     // `/proc/asound/cardN` node disappears, and the number can change on
     // replug while the id stays.
@@ -783,8 +831,6 @@ fn run_inner<T: Tracer>(
     // is closed under SCHED_OTHER, including on an early return.
     let _normal_scheduling = rt::NormalSchedulingGuard::new();
     *lock(&engine.active_device) = config.device.clone();
-    let capture_config = duplex.capture_config();
-    let playback_config = duplex.playback_config();
     duplex.update_telemetry(&engine);
     engine
         .telemetry
@@ -933,6 +979,7 @@ fn run_inner<T: Tracer>(
         cab_requests,
         rt_status,
         trace,
+        probe,
     );
     // Leave SCHED_FIFO before the error is converted, logged, or ALSA is closed.
     crate::rt::set_normal_scheduling();
@@ -1018,7 +1065,7 @@ fn should_rollback(setup: bool, has_fallback: bool, attempted: bool) -> bool {
     reason = "session loop borrows duplex, buffers, models and cab separately; grouping them needs the engine.rs refactor tracked in the roadmap"
 )]
 #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-fn run_loop<T: Tracer>(
+fn run_loop<T: Tracer, P: Probe>(
     engine: &Arc<EngineShared>,
     config: &EngineConfig,
     duplex: &mut Duplex,
@@ -1030,6 +1077,7 @@ fn run_loop<T: Tracer>(
     cab_requests: &mut Consumer<CabCommand, 2>,
     rt_status: &RtStatusFlags,
     trace: &mut T,
+    probe: &mut P,
 ) -> std::result::Result<SessionEnd, LoopError> {
     // SAFETY: the audio thread owns its MXCSR; only DAZ/FTZ bits are changed.
     unsafe {
@@ -1170,6 +1218,11 @@ fn run_loop<T: Tracer>(
         if replaced > 0 {
             rt_status.set_flag(RT_STATUS_NON_FINITE_INPUT_DETECTED);
         }
+        probe.capture(
+            &buffers.capture_raw[..capture_needed],
+            block,
+            capture_config,
+        );
 
         processor.process(
             engine,
@@ -1183,6 +1236,11 @@ fn run_loop<T: Tracer>(
             dry_delay,
             rt_status,
             trace,
+        );
+        probe.after_process(
+            &mut buffers.playback_raw[..playback_needed],
+            block,
+            playback_config,
         );
 
         let process_ns = process_start.elapsed().as_nanos() as u64;
@@ -1933,6 +1991,31 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::type_complexity,
+        reason = "the test pins the generic engine signatures"
+    )]
+    fn run_engine_with_probe_keeps_the_default_no_probe_path() {
+        let _with_probe: fn(
+            Arc<EngineShared>,
+            EngineConfig,
+            AudioQueues,
+            LoaderQueues,
+            crate::audio::trace::NoTrace,
+            crate::audio::probe::NoProbe,
+        )
+            -> (crate::audio::trace::NoTrace, crate::audio::probe::NoProbe) =
+            run_engine_with_probe::<crate::audio::trace::NoTrace, crate::audio::probe::NoProbe>;
+        let _without_probe: fn(
+            Arc<EngineShared>,
+            EngineConfig,
+            AudioQueues,
+            LoaderQueues,
+            crate::audio::trace::NoTrace,
+        ) -> crate::audio::trace::NoTrace = run_engine::<crate::audio::trace::NoTrace>;
+    }
+
+    #[test]
     fn rt_telemetry_stores_readable_selection_text() {
         let engine = EngineShared::new();
         let report = rt::RtReport {
@@ -2314,6 +2397,28 @@ mod tests {
             wait_message_after_open_failure(&gone, CARD),
             "audio device disconnected; waiting for hw:CARD=U192k,DEV=0"
         );
+    }
+
+    #[test]
+    fn missing_card_errors_are_only_the_three_missing_codes() {
+        for (code, message) in [
+            (libc::ENODEV, "No such device"),
+            (libc::ENXIO, "No such device or address"),
+            (libc::ENOENT, "No such file or directory"),
+        ] {
+            let error = AppError::alsa("opening PCM", -code, message);
+            assert!(is_missing_card_error(&error), "{error}");
+        }
+        for (code, message) in [
+            (libc::EBUSY, "Device or resource busy"),
+            (libc::EAGAIN, "Resource temporarily unavailable"),
+            (libc::EACCES, "Permission denied"),
+            (libc::EPERM, "Operation not permitted"),
+            (libc::EINVAL, "Invalid argument"),
+        ] {
+            let error = AppError::alsa("opening PCM", -code, message);
+            assert!(!is_missing_card_error(&error), "{error}");
+        }
     }
 
     #[test]

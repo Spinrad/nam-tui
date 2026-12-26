@@ -18,6 +18,7 @@ mod find_settings;
 mod headless;
 mod ipc;
 mod irs;
+pub mod measure_latency;
 mod metrics;
 mod models;
 mod nam;
@@ -38,13 +39,14 @@ pub use alloc_audit::{allocations, deallocations, enter_audio, leave_audio};
 pub use alsa::devices::{enumerate_cards, format_listing, CardInfo, DeviceInfo};
 pub use alsa::{install_error_handler, ErrorHandlerGuard};
 pub use audio::duplex::Duplex;
-pub use audio::run_engine;
+pub use audio::probe::{LatencyProbe, LatencyProbeSettings, NoProbe, Probe};
 pub use audio::trace::{
     parse_trace, perfetto_json, trace_capacity, trace_summary, trace_tsv, write_tsv, Clock,
     Interval, MonotonicClock, NoTrace, RingTrace, Slot, Stage, StageStats, StopReason,
     TraceCapacity, TraceHeader, TraceParseError, TraceParseErrorKind, TraceRow, TraceState,
     TraceStateCell, Tracer, STAGE_STATS_CLOCK_READS, TRACE_LIMIT_BYTES,
 };
+pub use audio::{run_engine, run_engine_with_probe};
 pub use bench::run as run_bench;
 pub use check::{run as run_check, CheckInputs};
 pub use cli::{
@@ -53,10 +55,13 @@ pub use cli::{
 };
 pub use error::{AppError, Result};
 pub use find_settings::{
-    prepare_controls as prepare_find_settings_controls, run as run_find_settings,
+    load_ir, prepare_controls as prepare_find_settings_controls, run as run_find_settings,
 };
 pub use headless::{block_signals, run as run_headless, wait_for_signal};
 pub use ipc::ModelPath;
+pub use measure_latency::{
+    analyze, MeasureError, Measurement, PassResult, MIN_ACCEPTED, PULSES_PER_PASS,
+};
 pub use metrics::write_snapshot;
 pub use models::{absolute_model_path, first_available_model};
 pub use nam::model::FixedText;

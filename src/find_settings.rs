@@ -744,7 +744,7 @@ fn stop(engine: &EngineShared, commands: &mut crate::ipc::Producer<AudioCommand,
 }
 
 /// Installs the saved IR, when it is active, for the model-and-IR scenario.
-fn load_ir(
+pub fn load_ir(
     engine: &EngineShared,
     cab_requests: &mut crate::ipc::Producer<CabCommand, 2>,
     config: &Config,

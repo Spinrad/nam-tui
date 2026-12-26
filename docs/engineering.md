@@ -52,7 +52,7 @@ and it takes about 29 hours of computing with two jobs.
 
 - The allocation counter sees Rust allocations only, and only inside the
   processing loop: not while the streams start, not at shutdown. A `malloc`
-  inside libasound is not counted.
+  inside libasound, or anything in the kernel, is not counted.
 - The lint refuses only the calls it can name: it does not see `Clone::clone`
   on a `String` or a `Vec`, conversions such as `to_vec`, or code inside
   NeuralAmpModeler-rs and libasound. The list of the functions the loop calls
@@ -72,7 +72,8 @@ and it takes about 29 hours of computing with two jobs.
   [hardware test protocol](hardware-testing.md).
 - No test can promise a session without xruns: that depends on the machine.
   `--check` and the System page show what is in the way.
-- The real round-trip latency (converters, USB) is not measured yet.
+- The real latency, converters included, was measured on one interface only; see
+  the [results](hardware-testing.md#measured-latency).
 - Benchmarks are not compared with a stored baseline yet.
 - `--render-wav` checks the signal processing only: not ALSA, not timing, not
   xruns. Adaptive compute, which depends on timing, is off in it.

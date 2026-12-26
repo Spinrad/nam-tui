@@ -4,7 +4,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::panic;
 use std::path::Path;
 use std::process::ExitCode;
@@ -23,12 +23,13 @@ use ratatui::Terminal;
 use nam_tui::{
     absolute_model_path, apply_rt_cpu, block_signals, detect_help_or_version, detect_standalone,
     display, enumerate_cards, first_available_model, format_listing, help_text,
-    install_error_handler, install_panic_hook, load_render_preset, lock, parse_from_with_base,
-    parse_trace, perfetto_json, prepare_find_settings_controls, print_captured_panic,
-    remember_original_affinity, run_bench, run_check, run_engine, run_find_settings, run_headless,
-    run_render_wav, run_ui, split_queues, trace_capacity, trace_summary, validate_rt_cpu_flags,
-    write_snapshot, write_tsv, AppError, AudioQueues, CheckInputs, Config, EngineConfig,
-    EngineShared, EngineState, LoaderQueues, Mode, MonotonicClock, NoTrace, ParseOutcome, Result,
+    install_error_handler, install_panic_hook, load_ir, load_render_preset, lock, measure_latency,
+    parse_from_with_base, parse_trace, perfetto_json, prepare_find_settings_controls,
+    print_captured_panic, remember_original_affinity, run_bench, run_check, run_engine,
+    run_engine_with_probe, run_find_settings, run_headless, run_render_wav, run_ui, split_queues,
+    trace_capacity, trace_summary, validate_rt_cpu_flags, write_snapshot, write_tsv, AppError,
+    AudioQueues, CheckInputs, Config, EngineConfig, EngineShared, EngineState, LatencyProbe,
+    LatencyProbeSettings, LoaderQueues, Mode, MonotonicClock, NoTrace, ParseOutcome, Result,
     RingTrace, Settings, StageStats, StopReason, SysRoot, TraceHeader, TraceRow, TraceStateCell,
 };
 
@@ -122,6 +123,17 @@ fn run_audio_thread(
     }
 }
 
+/// Runs the engine with the latency probe and gives the probe back at the join.
+fn run_audio_thread_with_probe(
+    engine: Arc<EngineShared>,
+    config: EngineConfig,
+    audio_queues: AudioQueues,
+    loader_queues: LoaderQueues,
+    probe: LatencyProbe,
+) -> LatencyProbe {
+    run_engine_with_probe(engine, config, audio_queues, loader_queues, NoTrace, probe).1
+}
+
 /// Writes the TSV and prints the summary, both on the main thread after the
 /// join.  Returns true when the file could not be written.
 fn write_trace(engine: &EngineShared, config: &Config, output: Option<&TraceOutput>) -> bool {
@@ -197,12 +209,131 @@ fn is_find_settings_mode(mode: Mode) -> bool {
     mode == Mode::FindSettings
 }
 
+fn is_measure_latency_mode(mode: Mode) -> bool {
+    mode == Mode::MeasureLatency
+}
+
 fn runs_without_interface(mode: Mode) -> bool {
-    is_headless_mode(mode) || is_find_settings_mode(mode)
+    is_headless_mode(mode) || is_find_settings_mode(mode) || is_measure_latency_mode(mode)
 }
 
 fn check_failed(success: bool) -> bool {
     !success
+}
+
+/// The probe settings for a measurement at `rate`: the defaults already send
+/// on input channel 0 and record the return on channel 1.
+fn measure_latency_probe_settings(rate: u32) -> LatencyProbeSettings {
+    LatencyProbeSettings {
+        settle_frames: rate,
+        interval_frames: rate,
+        pulses: 40,
+        ..LatencyProbeSettings::default()
+    }
+}
+
+fn run_measure_latency_mode(config: Config, settings: Settings) -> Result<RunFailures> {
+    let models_dirs = config.resolved_models_dirs();
+    let mut initial_model = config
+        .model
+        .as_ref()
+        .map(|path| absolute_model_path(path))
+        .transpose()?;
+    if initial_model.is_none() {
+        initial_model = first_available_model(&models_dirs);
+    }
+    let Some(initial_model) = initial_model else {
+        return Err(AppError::cli(measure_latency::NO_MODEL_MESSAGE));
+    };
+    let engine = Arc::new(EngineShared::new());
+    settings.apply_to_controls(&engine.controls);
+    engine.controls.set_interface_dbu(config.interface_dbu);
+    measure_latency::prepare_controls(&engine.controls);
+    *lock(&engine.desired_model) = Some(initial_model.clone());
+    let _alsa_guard = install_error_handler(&engine);
+    let engine_config = EngineConfig {
+        device: config.device.clone(),
+        period: config.period,
+        buffer: config.buffer,
+        rate: config.rate,
+        input_channel: 0,
+        rt_priority: config.rt_priority,
+        no_rt: config.no_rt,
+        rt_hardening: config.rt_hardening,
+        rt_cpu: config.rt_cpu,
+        initial_model: Some(initial_model.clone()),
+    };
+    let (mut ui_queues, audio_queues, loader_queues) = split_queues();
+    let active_ir = load_ir(&engine, &mut ui_queues.cab_requests, &config, &settings);
+    engine.controls.set_cab_enabled(active_ir.is_some());
+    {
+        let stdout = io::stdout();
+        let mut output = stdout.lock();
+        let _ = writeln!(
+            output,
+            "{}",
+            measure_latency::head_line(
+                &config.device,
+                config.period,
+                config.buffer,
+                Some(&initial_model),
+                active_ir.as_deref()
+            )
+        );
+        let _ = writeln!(output, "{}", measure_latency::INSTRUCTION);
+        let _ = output.flush();
+    }
+    if io::stdin().is_terminal() {
+        let stdout = io::stdout();
+        let mut output = stdout.lock();
+        let _ = writeln!(output, "{}", measure_latency::START_PROMPT);
+        let _ = output.flush();
+        let mut line = String::new();
+        let _ = io::stdin().read_line(&mut line);
+    }
+    block_signals().map_err(|error| AppError::io("blocking signals", error))?;
+    install_panic_hook(|| {});
+    let probe = LatencyProbe::new(measure_latency_probe_settings(config.rate));
+    let progress = probe.progress_counter();
+    let done = probe.done_flag();
+    let engine_for_thread = Arc::clone(&engine);
+    let panic_engine = Arc::clone(&engine);
+    let audio_thread = thread::Builder::new()
+        .name("nam-audio".to_string())
+        .stack_size(AUDIO_THREAD_STACK_SIZE)
+        .spawn(move || {
+            let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+                run_audio_thread_with_probe(
+                    engine_for_thread,
+                    engine_config,
+                    audio_queues,
+                    loader_queues,
+                    probe,
+                )
+            }));
+            match result {
+                Ok(probe) => Some(probe),
+                Err(_) => {
+                    panic_engine.loader_running.store(false, Ordering::Release);
+                    panic_engine.telemetry.set_engine_state(EngineState::Error);
+                    panic_engine.set_fatal("the audio thread stopped on a panic");
+                    None
+                }
+            }
+        })
+        .map_err(|error| AppError::Audio(format!("creating the audio thread: {error}")))?;
+    match measure_latency::run(
+        Arc::clone(&engine),
+        ui_queues,
+        config,
+        active_ir.is_some(),
+        progress,
+        done,
+        audio_thread,
+    ) {
+        Ok(()) => Ok(RunFailures::default()),
+        Err(message) => Err(AppError::cli(message)),
+    }
 }
 
 fn main() -> ExitCode {
@@ -321,6 +452,9 @@ fn run() -> Result<RunFailures> {
 
     let mut failures = RunFailures::default();
     let mode = config.mode()?;
+    if mode == Mode::MeasureLatency {
+        return run_measure_latency_mode(config, settings);
+    }
     let headless = is_headless_mode(mode);
     let find_settings = is_find_settings_mode(mode);
     if runs_without_interface(mode) {
@@ -349,7 +483,7 @@ fn run() -> Result<RunFailures> {
         Mode::TraceReport | Mode::TraceExport => {
             unreachable!("the trace-reading modes run before settings are loaded")
         }
-        Mode::Run | Mode::Headless | Mode::FindSettings => {}
+        Mode::Run | Mode::Headless | Mode::FindSettings | Mode::MeasureLatency => {}
     }
 
     let metrics_config = config.clone();
@@ -545,6 +679,8 @@ fn restore_terminal() {
     let _ = stdout.flush();
 }
 
+const AUDIO_THREAD_STACK_SIZE: usize = 2 * 1024 * 1024;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -697,6 +833,39 @@ mod tests {
     }
 
     #[test]
+    fn measure_latency_is_a_mode_without_the_interface() {
+        assert!(is_measure_latency_mode(Mode::MeasureLatency));
+        assert!(runs_without_interface(Mode::MeasureLatency));
+        for mode in [
+            Mode::Run,
+            Mode::Check,
+            Mode::ListDevices,
+            Mode::Bench,
+            Mode::RenderWav,
+            Mode::TraceReport,
+            Mode::TraceExport,
+            Mode::Headless,
+            Mode::FindSettings,
+        ] {
+            assert!(!is_measure_latency_mode(mode), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn measure_latency_probe_settings_use_the_session_rate() {
+        for rate in [48_000, 24_000] {
+            let settings = measure_latency_probe_settings(rate);
+            assert_eq!(settings.sent_channel, 0);
+            assert_eq!(settings.returned_channel, 1);
+            assert_eq!(settings.settle_frames, rate);
+            assert_eq!(settings.interval_frames, rate);
+            assert_eq!(settings.pulses, 40);
+            assert_eq!(settings.pulse_frames, 8);
+            assert_eq!(settings.pulse_level, 0.5);
+        }
+    }
+
+    #[test]
     fn kernel_release_reads_the_osrelease_file() {
         let expected = std::fs::read_to_string("/proc/sys/kernel/osrelease")
             .expect("osrelease")
@@ -831,5 +1000,10 @@ mod tests {
             clear < leave,
             "the screen must be cleared before leaving the alternate screen"
         );
+    }
+
+    #[test]
+    fn the_audio_thread_has_two_mebibytes_of_stack() {
+        assert_eq!(AUDIO_THREAD_STACK_SIZE, 2_097_152);
     }
 }

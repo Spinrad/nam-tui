@@ -11,8 +11,6 @@ use super::*;
 
 const U192K: &str = "hw:CARD=U192k,DEV=0";
 const GENERIC: &str = "hw:CARD=Generic,DEV=0";
-/// Openings of a refused setting allowed before the engine gives up.
-const MAX_REFUSED_OPENINGS: usize = 3;
 /// Wake-ups after which the scripted wait stops a loop that never ends.
 const MAX_WAKE_UPS: u32 = 40;
 
@@ -102,6 +100,9 @@ struct Seen {
     refused: Vec<(String, u32)>,
     /// The notice shown at each entry in the wait.
     notices: Vec<String>,
+    /// Every non-empty notice seen before a session cleared it or a wait
+    /// started.
+    messages: Vec<String>,
     /// For every session that ran, whether the interface was told of a refusal.
     told_refused: Vec<bool>,
     /// The card was never found again.
@@ -147,6 +148,10 @@ fn drive(engine: &EngineShared, start: EngineConfig, script: Script) -> Seen {
     let mut run_session =
         |state: &mut State, config: &EngineConfig, expected_card: &mut String, _resuming: bool| {
             // `run_inner` starts by clearing the notice.
+            let notice = engine.telemetry.notice.read();
+            if !notice.is_empty() {
+                state.seen.messages.push(notice);
+            }
             engine.telemetry.notice.clear();
             if !asound.card_present(&config.device) {
                 return Err(refusal(libc::ENODEV, "No such device"));
@@ -202,7 +207,11 @@ fn drive(engine: &EngineShared, start: EngineConfig, script: Script) -> Seen {
             }
         };
     let mut wait = |state: &mut State, card: &str| {
-        state.seen.notices.push(engine.telemetry.notice.read());
+        let notice = engine.telemetry.notice.read();
+        state.seen.notices.push(notice.clone());
+        if !notice.is_empty() {
+            state.seen.messages.push(notice);
+        }
         loop {
             match state.script.steps.pop_front() {
                 Some(Step::Apply(next)) => {
@@ -404,8 +413,9 @@ fn previous_settings_refused_too_end_in_an_error() {
     let seen = drive(&engine, config(U192K, 128), script);
     assert!(!seen.endless, "refused: {:?}", seen.refused);
     let previous = seen.refused.iter().filter(|(_, period)| *period == 128);
-    assert!(
-        (1..=MAX_REFUSED_OPENINGS).contains(&previous.count()),
+    assert_eq!(
+        usize::try_from(super::MAX_REFUSED_OPENINGS).expect("small"),
+        previous.count(),
         "refused: {:?}",
         seen.refused
     );
@@ -413,6 +423,11 @@ fn previous_settings_refused_too_end_in_an_error() {
         .fatal()
         .is_some_and(|message| message.contains("Invalid argument")));
     assert_eq!(engine.telemetry.engine_state(), EngineState::Error);
+}
+
+#[test]
+fn refused_openings_limit_is_the_documented_three() {
+    assert_eq!(super::MAX_REFUSED_OPENINGS, 3);
 }
 
 // 7. The interface learns that its settings were refused.
@@ -463,24 +478,142 @@ fn applying_a_held_card_in_a_running_session_goes_back_to_the_playing_card() {
 }
 
 #[test]
-fn a_rollback_waits_for_the_playing_card_by_its_name() {
+fn an_apply_during_an_unplug_waits_for_the_playing_card_by_its_name() {
     let engine = EngineShared::new();
-    let mut script = Script::new("rollback-renumber");
+    let mut script = Script::new("apply-unplug-renumber");
     script.ends = VecDeque::from([End::ApplyAndUnplug(config("hw:1,0", 64), None)]);
     script.steps = VecDeque::from([Step::Plug(4, "U192k")]);
     let seen = drive(&engine, config("hw:1,0", 128), script);
     assert!(!seen.lost, "ran: {:?}", seen.ran);
-    assert_eq!(seen.ran, ran(&[(U192K, 128), (U192K, 128)]));
+    assert_eq!(seen.ran, ran(&[(U192K, 128), (U192K, 64)]));
+    assert!(
+        seen.ran.iter().all(|(card, _)| card == U192K),
+        "ran: {:?}",
+        seen.ran
+    );
+    assert!(!engine.rollback.load(Ordering::Acquire));
+    assert!(
+        seen.messages
+            .iter()
+            .any(|message| message == "audio device disconnected; waiting for hw:CARD=U192k,DEV=0"),
+        "messages: {:?}",
+        seen.messages
+    );
+    assert!(
+        seen.messages
+            .iter()
+            .all(|message| !message.contains("Configuration refused")),
+        "messages: {:?}",
+        seen.messages
+    );
 }
 
 #[test]
-fn a_rollback_does_not_open_the_card_on_the_old_number() {
+fn an_apply_during_an_unplug_does_not_open_the_card_on_the_old_number() {
     let engine = EngineShared::new();
-    let mut script = Script::new("rollback-other");
+    let mut script = Script::new("apply-unplug-other");
     script.ends = VecDeque::from([End::ApplyAndUnplug(config("hw:1,0", 64), Some("Generic"))]);
     script.steps = VecDeque::from([Step::Plug(4, "U192k")]);
     let seen = drive(&engine, config("hw:1,0", 128), script);
+    assert_eq!(seen.ran, ran(&[(U192K, 128), (U192K, 64)]));
+    assert!(
+        seen.ran.iter().all(|(card, _)| card == U192K),
+        "ran: {:?}",
+        seen.ran
+    );
+    assert!(!engine.rollback.load(Ordering::Acquire));
+    assert!(
+        seen.messages
+            .iter()
+            .any(|message| message == "audio device disconnected; waiting for hw:CARD=U192k,DEV=0"),
+        "messages: {:?}",
+        seen.messages
+    );
+    assert!(
+        seen.messages
+            .iter()
+            .all(|message| !message.contains("Configuration refused")),
+        "messages: {:?}",
+        seen.messages
+    );
+}
+
+#[test]
+fn an_apply_during_an_unplug_refused_on_return_restores_the_previous_settings() {
+    let engine = EngineShared::new();
+    let mut script = Script::new("apply-unplug-refused");
+    script.refused = vec![("U192k", 64)];
+    script.ends = VecDeque::from([End::ApplyAndUnplug(config(U192K, 64), None)]);
+    script.steps = VecDeque::from([Step::Plug(4, "U192k")]);
+    let seen = drive(&engine, config(U192K, 128), script);
     assert_eq!(seen.ran, ran(&[(U192K, 128), (U192K, 128)]));
+    assert!(engine.rollback.load(Ordering::Acquire));
+    assert!(
+        seen.messages
+            .iter()
+            .any(|message| message.contains("the card refused the new settings")),
+        "messages: {:?}",
+        seen.messages
+    );
+    assert!(
+        seen.messages
+            .iter()
+            .all(|message| !message.contains("Configuration refused")),
+        "messages: {:?}",
+        seen.messages
+    );
+}
+
+#[test]
+fn an_apply_to_another_absent_card_goes_back_to_the_playing_settings_at_once() {
+    let engine = EngineShared::new();
+    let mut script = Script::new("other-card-absent");
+    script.ends = VecDeque::from([End::Apply(config(GENERIC, 64))]);
+    let seen = drive(&engine, config(U192K, 128), script);
+    assert_eq!(seen.ran, ran(&[(U192K, 128), (U192K, 128)]));
+    assert!(engine.rollback.load(Ordering::Acquire));
+    assert!(seen.notices.is_empty(), "notices: {:?}", seen.notices);
+    assert!(
+        seen.messages
+            .iter()
+            .any(|message| message.contains("Configuration refused")),
+        "messages: {:?}",
+        seen.messages
+    );
+}
+
+#[test]
+fn a_refusal_on_another_card_while_the_playing_card_is_unplugged_restores_it_by_name() {
+    let mut absent = Script::new("refusal-unplug-absent");
+    absent.ends = VecDeque::from([End::ApplyAndUnplug(config(GENERIC, 64), None)]);
+    absent.steps = VecDeque::from([Step::Plug(1, "Generic"), Step::Plug(4, "U192k")]);
+    let mut busy = Script::new("refusal-unplug-busy");
+    busy.held = Some("Generic");
+    busy.ends = VecDeque::from([End::ApplyAndUnplug(config(GENERIC, 64), Some("Generic"))]);
+    busy.steps = VecDeque::from([Step::Plug(4, "U192k")]);
+    for (label, script) in [("absent", absent), ("busy", busy)] {
+        let engine = EngineShared::new();
+        let seen = drive(&engine, config("hw:1,0", 128), script);
+        assert_eq!(
+            seen.ran,
+            ran(&[(U192K, 128), (U192K, 128)]),
+            "{label}: ran: {:?}",
+            seen.ran
+        );
+        assert!(
+            seen.ran.iter().all(|(card, _)| card == U192K),
+            "{label}: ran: {:?}",
+            seen.ran
+        );
+        assert!(engine.rollback.load(Ordering::Acquire), "{label}");
+        assert!(
+            seen.messages
+                .iter()
+                .any(|message| message.contains("Configuration refused")),
+            "{label}: messages: {:?}",
+            seen.messages
+        );
+    }
 }
 
 // 9. Two quick `a` send two commands for one set of settings: the second

@@ -113,11 +113,10 @@ Completing the engine's options and the tuning helpers move to 0.4, so that
 - **The rate the card really runs at**: done, measured during every
   session. Some USB interfaces accept a small period they cannot keep,
   with no xrun reported.
+- `--measure-latency`: the real latency with two cables, chain bypassed then
+  through the model and IR, beside the header's estimate
+  ([results](hardware-testing.md#measured-latency)).
 - Still to come:
-  - **`--measure-latency`**: real round-trip latency with two loopback cables,
-    through the whole chain (model, IR, oversampling). nam-tui will show the
-    estimate and the measurement side by side; the gap is what the converters
-    and USB add, and it has a name instead of a shrug.
   - **Kernel events next to ours**: bpftrace scripts that record interrupts,
     wake-ups and USB completions on the same clock as `--trace`, merged after
     the session. nam-tui itself gets no probe and no privilege.
@@ -135,8 +134,8 @@ song.
   done, the engine waits for the card and resumes the same session; checked
   on a Behringer UMC202HD.
 - A WAV-to-WAV mode: done, `--render-wav` runs a WAV file through the whole
-  chain, for tests and reamping. Still to come: a short DI recording of a real
-  guitar in the repository, so that the tests run on one.
+  chain, for tests and reamping. The tests render a short DI recording of a real
+  guitar.
 - Loopback (`snd-aloop`) tests that carry a signal through the whole chain,
   with forced xruns and session restarts, in CI if the runners allow it.
   Today three tests run by hand: one opens the streams, recovers them and

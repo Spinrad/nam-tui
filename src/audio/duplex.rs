@@ -27,11 +27,30 @@ impl Duplex {
         buffer: u32,
         input_channel: u32,
     ) -> Result<Self> {
+        Self::open_with_capture_channels(
+            device,
+            rate,
+            period,
+            buffer,
+            input_channel,
+            input_channel.saturating_add(1),
+        )
+    }
+
+    pub fn open_with_capture_channels(
+        device: &str,
+        rate: u32,
+        period: u32,
+        buffer: u32,
+        input_channel: u32,
+        min_capture_channels: u32,
+    ) -> Result<Self> {
         let request = Request {
             rate,
             period,
             buffer,
             input_channel,
+            min_capture_channels,
             max_period: MAX_BLOCK,
         };
         let capture = Pcm::open_hw(device, Stream::Capture, &request).map_err(AppError::from)?;

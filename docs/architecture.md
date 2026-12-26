@@ -247,6 +247,12 @@ restart) in a shared cell, once per change and never per block; the interface
 reads it for the badge in the title. `NoTrace` and `StageStats` have no such
 cell.
 
+The audio loop is also generic over a `Probe` (`src/audio/probe.rs`), like the
+trace: normal sessions carry `NoProbe`, a zero-sized type whose hooks compile
+away. `LatencyProbe` records two inputs and plays a pulse on output 2 for
+`--measure-latency`, leaving output 1 alone; its buffers are reserved by
+the main thread before the audio thread starts.
+
 The summary, `--trace-report` and `--trace-export` all start from the same
 rows: the slots handed back after the session, or a TSV file parsed and
 checked line by line, so a trace recorded on another machine gives the same
@@ -552,7 +558,9 @@ telemetry shows it.
   back to, a refused setting is tried at most three times in a row before a
   fatal error; an unavailable card in between does not count as a refusal.
   Settings applied in a running session go back to the previous ones on any
-  opening error, a busy card included, on the card by its name. A second
+  opening error, a busy card included, on the card by its name. If the card
+  of those settings is the one that was playing and it is gone, nam-tui waits
+  for it instead, and tries the new settings when it is back. A second
   command for settings already taken keeps the wait, or reopens the same
   session when one is running.
   `--headless` prints the waiting and back lines on stderr.
@@ -624,6 +632,8 @@ telemetry shows it.
   name in `/proc/asound`, since its number can change.
 - `src/audio/rate_check.rs`: the rate the card really runs at, measured
   outside real time.
+- `src/audio/probe.rs`: the latency probe for `--measure-latency`, and the
+  zero-sized `NoProbe` of normal sessions.
 - `src/audio/{gate,dsp,cab,convert,buffers}.rs`: gate, gain smoothing and
   bypass, cabinet slot and IR builder, sample conversion, preallocated
   buffers.
@@ -655,6 +665,7 @@ telemetry shows it.
 - `src/headless.rs`: `--headless`, a session without the interface, and its
   signal handling.
 - `src/find_settings.rs`: `--find-settings`, the search and its report.
+- `src/measure_latency.rs`: `--measure-latency`, two passes and the report.
 - `src/wav.rs`, `src/render.rs`, `src/render_cli.rs`: WAV files, the offline
   render and `--render-wav`.
 - `src/alloc_audit.rs`: allocation detector for the audio thread.

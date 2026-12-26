@@ -301,6 +301,91 @@ fn find_settings_reports_a_session_that_did_not_start() {
 }
 
 #[test]
+fn measure_latency_without_a_model_refuses_before_opening_the_card() {
+    let root = temporary_directory("measure-latency-no-model");
+    let output = Command::new(env!("CARGO_BIN_EXE_nam-tui"))
+        .arg("--measure-latency")
+        .arg("--device")
+        .arg("hw:CARD=__nam_tui_missing__,DEV=0")
+        .env("HOME", &root)
+        .env("XDG_CONFIG_HOME", &root)
+        .env("XDG_DATA_HOME", &root)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run nam-tui");
+    assert_eq!(output.status.code(), Some(1), "{:?}", output.status);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "measure-latency: no model to test: give --model or put one in the model folders\n"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("Pass 1"), "{stdout}");
+    assert!(
+        !root.join("nam-tui/settings.json").exists(),
+        "--measure-latency created a settings file"
+    );
+    fs::remove_dir_all(root).expect("remove temporary directory");
+}
+
+#[test]
+fn measure_latency_on_a_missing_device_prints_its_head_and_stops() {
+    let root = temporary_directory("measure-latency-missing-device");
+    let model = fixture_model("wavenet_small.nam");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nam-tui"))
+        .arg("--measure-latency")
+        .arg("--device")
+        .arg("hw:CARD=__nam_tui_missing__,DEV=0")
+        .arg("--model")
+        .arg(&model)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("HOME", &root)
+        .env("XDG_CONFIG_HOME", &root)
+        .env("XDG_DATA_HOME", &root)
+        .spawn()
+        .expect("run nam-tui");
+    let started = Instant::now();
+    loop {
+        if child.try_wait().expect("wait for nam-tui").is_some() {
+            break;
+        }
+        if started.elapsed() >= Duration::from_secs(10) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("nam-tui did not exit");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let run = child.wait_with_output().expect("collect nam-tui output");
+    assert_eq!(run.status.code(), Some(1), "{:?}", run.status);
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.starts_with(
+            "measure-latency: hw:CARD=__nam_tui_missing__,DEV=0, period 128, buffer 256, model wavenet_small.nam, IR none\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "Wire output 2 to input 1 and output 1 to input 2. Inputs at line level, Direct Monitor off, headphones and speakers unplugged: output 2 plays loud clicks. It takes about a minute. Ctrl-C stops.\n"
+        ),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Pass 1 of 2: chain bypassed\n"), "{stdout}");
+    assert!(!stdout.contains("Press Enter"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    let stopped = "The session stopped before the end of the measurement: ";
+    assert!(stderr.starts_with(stopped), "{stderr}");
+    assert!(!stderr[stopped.len()..].trim().is_empty(), "{stderr}");
+    assert!(
+        !root.join("nam-tui/settings.json").exists(),
+        "--measure-latency created a settings file"
+    );
+    fs::remove_dir_all(root).expect("remove temporary directory");
+}
+
+#[test]
 fn trace_export_on_a_missing_file_fails_without_creating_settings() {
     let root = temporary_directory("trace-export");
     let missing = root.join("missing.tsv");
@@ -1173,4 +1258,145 @@ fn render_wav_is_deterministic_between_two_processes_with_cabinet_and_oversampli
     assert!(!first.is_empty());
     assert_eq!(first, second, "two processes wrote different bytes");
     fs::remove_dir_all(root).expect("remove temporary directory");
+}
+
+const GUITAR_DI_FRAMES: usize = 749_760;
+const GUITAR_DI_SECONDS: usize = 15;
+const GUITAR_DI_FRAMES_PER_SECOND: usize = 48_000;
+
+// The table comes from the current output: it shows the sound has not changed, not that it is right.
+const GUITAR_DI_REFERENCE_RMS_DBFS: [(&str, [f64; GUITAR_DI_SECONDS]); 2] = [
+    (
+        "wavenet_small.nam",
+        [
+            -62.65, -47.58, -44.56, -41.06, -45.63, -54.21, -35.83, -34.66, -35.30, -34.46, -35.14,
+            -32.94, -38.93, -44.59, -52.98,
+        ],
+    ),
+    (
+        "lstm_small.nam",
+        [
+            -60.46, -58.08, -57.92, -55.36, -56.55, -59.05, -51.04, -50.75, -51.56, -50.51, -51.06,
+            -50.02, -53.81, -56.72, -58.78,
+        ],
+    ),
+];
+
+fn guitar_di_fixture() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio/guitar_di.wav")
+}
+
+fn render_guitar_di(
+    root: &std::path::Path,
+    model_name: &str,
+    output_name: &str,
+) -> std::path::PathBuf {
+    let input = guitar_di_fixture();
+    let output = root.join(output_name);
+    let model = fixture_model(model_name);
+    let model_text = model.to_string_lossy().into_owned();
+    let run = render_command(
+        root,
+        &input,
+        &output,
+        &["--model", &model_text, "--raw-model-gains"],
+    );
+    assert!(
+        run.status.success(),
+        "{model_name}: {:?}, stderr {}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("0 clipped samples"),
+        "{model_name}: {stdout}"
+    );
+    output
+}
+
+fn remove_guitar_di_root(root: std::path::PathBuf) {
+    fs::remove_dir_all(root).expect("remove temporary directory");
+}
+
+#[test]
+fn render_wav_linear_model_keeps_a_real_guitar_di_bit_for_bit() {
+    let root = temporary_directory("guitar-di-identity");
+    let input = guitar_di_fixture();
+    let input_data = wav::read_wav(&input, 0).expect("read the guitar DI fixture");
+    assert_eq!(input_data.samples.len(), GUITAR_DI_FRAMES);
+    let output = render_guitar_di(&root, "linear.nam", "identity.wav");
+    let rendered = wav::read_wav(&output, 0).expect("read the rendered guitar DI");
+    assert_eq!(rendered.sample_rate, 48_000);
+    assert_eq!(rendered.channels, 1);
+    assert_eq!(rendered.samples.len(), GUITAR_DI_FRAMES);
+    let mut differences = Vec::new();
+    for (index, (rendered_sample, input_sample)) in
+        rendered.samples.iter().zip(&input_data.samples).enumerate()
+    {
+        if rendered_sample.to_bits() != input_sample.to_bits() {
+            differences.push((index, rendered_sample.to_bits(), input_sample.to_bits()));
+            if differences.len() == 10 {
+                break;
+            }
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "the identity render differs from the input (index, rendered bits, input bits): {differences:?}"
+    );
+    remove_guitar_di_root(root);
+}
+
+#[test]
+fn render_wav_reference_models_match_the_guitar_di_levels() {
+    let root = temporary_directory("guitar-di-reference");
+    for (model_name, expected_seconds) in GUITAR_DI_REFERENCE_RMS_DBFS {
+        let output = render_guitar_di(&root, model_name, &format!("{model_name}.wav"));
+        let rendered = wav::read_wav(&output, 0).expect("read the rendered guitar DI");
+        assert_eq!(rendered.sample_rate, 48_000);
+        assert_eq!(rendered.channels, 1);
+        assert_eq!(rendered.samples.len(), GUITAR_DI_FRAMES, "{model_name}");
+        assert!(
+            rendered.samples.iter().all(|sample| sample.is_finite()),
+            "{model_name}: non-finite sample"
+        );
+        assert!(
+            rendered.samples.iter().all(|sample| sample.abs() < 1.0),
+            "{model_name}: clipped sample"
+        );
+        for (second, expected_dbfs) in expected_seconds.iter().enumerate() {
+            let start = second * GUITAR_DI_FRAMES_PER_SECOND;
+            let segment = &rendered.samples[start..start + GUITAR_DI_FRAMES_PER_SECOND];
+            let sum_of_squares = segment
+                .iter()
+                .map(|sample| {
+                    let value = f64::from(*sample);
+                    value * value
+                })
+                .sum::<f64>();
+            let rms = (sum_of_squares / segment.len() as f64).sqrt();
+            let dbfs = 20.0 * rms.log10();
+            assert!(
+                (dbfs - expected_dbfs).abs() <= 0.01,
+                "{model_name}: second {second} RMS {dbfs:.4} dBFS, expected {expected_dbfs:.2} dBFS"
+            );
+        }
+    }
+    remove_guitar_di_root(root);
+}
+
+#[test]
+fn render_wav_wavenet_guitar_di_is_deterministic() {
+    let root = temporary_directory("guitar-di-determinism");
+    let first = render_guitar_di(&root, "wavenet_small.nam", "first.wav");
+    let second = render_guitar_di(&root, "wavenet_small.nam", "second.wav");
+    let first_bytes = fs::read(&first).expect("read the first render");
+    let second_bytes = fs::read(&second).expect("read the second render");
+    assert!(!first_bytes.is_empty());
+    assert_eq!(
+        first_bytes, second_bytes,
+        "two renders of the guitar DI through wavenet_small differ"
+    );
+    remove_guitar_di_root(root);
 }

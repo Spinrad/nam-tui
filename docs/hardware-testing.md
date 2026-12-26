@@ -64,8 +64,8 @@ better without a measurement.
 
 ## Analog round-trip latency
 
-The latency shown by nam-tui is a software estimate. To measure the ADC → DAC
-path:
+The latency shown by nam-tui is a software estimate. `--measure-latency`
+measures the whole path with two cables. To measure it with other tools:
 
 1. Connect an output of the interface to an input with a cable (with suitable
    attenuation if needed).
@@ -142,8 +142,8 @@ Do not derive this value from `snd_pcm_delay()` alone.
 
 | Interface | Kernel | ALSA | Model | Period | Buffer | Avg DSP | p99 | Xruns | Analog latency |
 |---|---|---|---|---|---|---|---|---|---|
-| Behringer UMC202HD (USB 2.0) | 6.8.0 (Ubuntu), `preempt=full`, `threadirqs`, audio core isolated | snd-usb-audio | WaveNet (a Fender Deluxe Reverb capture) | 32 | 64 | 4.7 % | not measured (p99.9: 60 µs) | 0 in 20 min | not run |
-| Behringer UMC202HD (USB 2.0) | same | snd-usb-audio | same | 64 | 128 | 4.5 % | not measured (p99.9: 110 µs) | 0 in 3 min | not run |
+| Behringer UMC202HD (USB 2.0) | 6.8.0 (Ubuntu), `preempt=full`, `threadirqs`, audio core isolated | snd-usb-audio | WaveNet (a Fender Deluxe Reverb capture) | 32 | 64 | 4.7 % | not measured (p99.9: 60 µs) | 0 in 20 min | [below](#measured-latency) |
+| Behringer UMC202HD (USB 2.0) | same | snd-usb-audio | same | 64 | 128 | 4.5 % | not measured (p99.9: 110 µs) | 0 in 3 min | [below](#measured-latency) |
 | Behringer UMC202HD (USB 2.0) | same | snd-usb-audio | same | 16 | 32 | not usable | not usable | 0, but the card runs at 36 kHz | not run |
 
 No cell is filled in without a real measurement. A test that has not been run
@@ -163,3 +163,29 @@ settled on 64 × 2. The build was a development tree between 0.3.0-dev.5 and
 0.3.0-dev.6. The card ran at S32_LE, two channels, 48 kHz; the audio thread
 ran SCHED_FIFO 70 with memory locked. The interface's firmware and the ALSA
 library version were not recorded.
+
+## Measured latency
+
+| Interface | Period | Buffer | Chain bypassed | Whole chain | Header estimate | `alsa_delay` |
+|---|---|---|---|---|---|---|
+| Behringer UMC202HD | 64 | 128 | 11.85 to 12.10 ms (6 sessions) | 11.81 to 12.08 ms | 10.00 ms | 11.85 ms |
+| Behringer UMC202HD | 32 | 64 | 7.52 ms (1 session) | 7.58 ms | 5.00 ms | 7.54 ms |
+
+Measured with `--measure-latency` and two jack cables on 26 December 2026, on
+the same laptop, with a high-gain amp capture, no IR and no oversampling. Every
+session found its 40 pulses; inside a session, the pulses agreed within
+0.12 ms. The build was a development tree between 0.3.0-dev.6 and 0.3.0-dev.7.
+
+- `alsa_delay` (package `zita-alsa-pcmi-utils`) measures the same loop, from
+  output 1 to input 2, with its own code and without nam-tui. The two agree, so
+  this latency comes from the interface and its driver.
+- The estimate is 7.5 periods at both settings, more than the period and the
+  buffer alone would give. What it leaves out is 1.8 to 2.6 ms here.
+- From one session to the next, the result at 64 frames moved in steps of 6
+  frames, which is the length of one USB microframe (125 µs) at 48 kHz.
+- The whole chain and the bypass differ by less than 0.1 ms. That is within
+  what the detection can tell on a distorted pulse: do not read the model's own
+  delay from it.
+
+One interface on one laptop: another card or another machine will give other
+numbers.

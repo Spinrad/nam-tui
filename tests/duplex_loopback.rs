@@ -1182,3 +1182,77 @@ fn loopback_headless_session_carries_a_tone() {
     );
     std::fs::remove_dir_all(root).expect("remove temporary directory");
 }
+
+#[test]
+#[ignore = "needs snd-aloop"]
+fn loopback_measure_latency_finds_no_pulse_on_input_one() {
+    if !loopback_available() {
+        panic!("snd-aloop is not loaded: run `sudo modprobe snd-aloop` first");
+    }
+    let root = temporary_directory("measure-latency");
+    let model = fixture_model("wavenet_small.nam");
+    let started = Instant::now();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nam-tui"))
+        .arg("--measure-latency")
+        .arg("--device")
+        .arg("hw:Loopback,0")
+        .arg("--model")
+        .arg(&model)
+        .arg("--period")
+        .arg(LOOPBACK_PERIOD.to_string())
+        .arg("--periods")
+        .arg("2")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("HOME", &root)
+        .env("XDG_CONFIG_HOME", &root)
+        .spawn()
+        .expect("start the measurement");
+    loop {
+        if child.try_wait().expect("wait for nam-tui").is_some() {
+            break;
+        }
+        if started.elapsed() >= Duration::from_secs(90) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the measurement took more than 90 seconds");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let run = child.wait_with_output().expect("collect nam-tui output");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(90),
+        "the measurement took {elapsed:?}"
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{:?}: {stderr}", run.status);
+    assert!(
+        stdout.starts_with(
+            "measure-latency: hw:CARD=Loopback,DEV=0, period 512, buffer 1024, model wavenet_small.nam, IR none\n"
+        ),
+        "{stdout}{stderr}"
+    );
+    assert!(
+        stdout.contains("Pass 1 of 2: chain bypassed\n"),
+        "{stdout}{stderr}"
+    );
+    assert!(
+        stdout.contains("Pass 2 of 2: whole chain\n"),
+        "{stdout}{stderr}"
+    );
+    let no_pulse = "No pulse on input 1: is output 2 wired to input 1?\n";
+    if stderr != no_pulse {
+        let count = stderr.split_whitespace().next();
+        let is_xruns = count.and_then(|value| value.parse::<u64>().ok()).is_some()
+            && stderr.ends_with(" xruns during the measurement: try a larger period.\n");
+        assert!(is_xruns, "unexpected stderr: {stderr}");
+    }
+    assert!(
+        !root.join("nam-tui/settings.json").exists(),
+        "--measure-latency created a settings file"
+    );
+    std::fs::remove_dir_all(root).expect("remove temporary directory");
+}

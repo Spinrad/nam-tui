@@ -104,7 +104,7 @@ pub(crate) fn info(app: &App, data: &PageData) -> Vec<Line<'static>> {
                 if controls.gate_enabled() { "ON" } else { "OFF" }
             )
         }),
-        Line::from("Activation Standard = NAM Core parity; Fast = lower CPU."),
+        Line::from("Activation Standard = exact functions; Fast = lower CPU."),
         Line::from(format!(
             "Adaptive quality: {}  •  lock: {}",
             adaptive_label(controls.adaptive_mode()),

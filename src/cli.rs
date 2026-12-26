@@ -70,6 +70,7 @@ pub struct Config {
     pub bench_cpu: Option<usize>,
     pub headless: bool,
     pub find_settings: bool,
+    pub measure_latency: bool,
     pub duration: Option<u32>,
     pub render_wav: Option<(PathBuf, PathBuf)>,
     pub preset: Option<String>,
@@ -115,6 +116,7 @@ impl Default for Config {
             bench_cpu: None,
             headless: false,
             find_settings: false,
+            measure_latency: false,
             duration: None,
             render_wav: None,
             preset: None,
@@ -160,18 +162,22 @@ impl Config {
             self.render_wav.is_some(),
             self.headless,
             self.find_settings,
+            self.measure_latency,
         ) {
-            (false, false, false, false, false, false, false, false) => Ok(Mode::Run),
-            (true, false, false, false, false, false, false, false) => Ok(Mode::Check),
-            (false, true, false, false, false, false, false, false) => Ok(Mode::ListDevices),
-            (false, false, true, false, false, false, false, false) => Ok(Mode::Bench),
-            (false, false, false, true, false, false, false, false) => Ok(Mode::TraceReport),
-            (false, false, false, false, true, false, false, false) => Ok(Mode::TraceExport),
-            (false, false, false, false, false, true, false, false) => Ok(Mode::RenderWav),
-            (false, false, false, false, false, false, true, false) => Ok(Mode::Headless),
-            (false, false, false, false, false, false, false, true) => Ok(Mode::FindSettings),
+            (false, false, false, false, false, false, false, false, false) => Ok(Mode::Run),
+            (true, false, false, false, false, false, false, false, false) => Ok(Mode::Check),
+            (false, true, false, false, false, false, false, false, false) => Ok(Mode::ListDevices),
+            (false, false, true, false, false, false, false, false, false) => Ok(Mode::Bench),
+            (false, false, false, true, false, false, false, false, false) => Ok(Mode::TraceReport),
+            (false, false, false, false, true, false, false, false, false) => Ok(Mode::TraceExport),
+            (false, false, false, false, false, true, false, false, false) => Ok(Mode::RenderWav),
+            (false, false, false, false, false, false, true, false, false) => Ok(Mode::Headless),
+            (false, false, false, false, false, false, false, true, false) => Ok(Mode::FindSettings),
+            (false, false, false, false, false, false, false, false, true) => {
+                Ok(Mode::MeasureLatency)
+            }
             _ => Err(AppError::usage(
-                "choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --headless and --find-settings",
+                "choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --headless, --find-settings and --measure-latency",
             )),
         }
     }
@@ -262,11 +268,12 @@ impl Config {
                 || self.list_devices
                 || self.bench
                 || self.find_settings
+                || self.measure_latency
                 || self.trace_report.is_some()
                 || self.trace_export.is_some()
             {
                 return Err(AppError::cli(
-                    "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export or --find-settings",
+                    "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export, --find-settings or --measure-latency",
                 ));
             }
             let capacity = trace_capacity(self.trace_seconds, self.rate, self.period);
@@ -285,6 +292,18 @@ impl Config {
                     "--trace: {} seconds at period {} need {} MiB; the limit is 64 MiB, so use at most {} seconds",
                     self.trace_seconds, self.period, mib, max_seconds
                 )));
+            }
+        }
+        if self.measure_latency {
+            for option in &self.given_options {
+                if matches!(
+                    option.as_str(),
+                    "--metrics" | "--metrics-json" | "--input-channel"
+                ) {
+                    return Err(AppError::cli(format!(
+                        "{option} has no effect with --measure-latency"
+                    )));
+                }
             }
         }
         if let Some(path) = &self.model {
@@ -328,6 +347,7 @@ pub enum Mode {
     TraceExport,
     Headless,
     FindSettings,
+    MeasureLatency,
 }
 
 #[derive(Debug, Clone)]
@@ -391,6 +411,7 @@ where
                 | "--bench"
                 | "--headless"
                 | "--find-settings"
+                | "--measure-latency"
                 | "--raw-model-gains"
         );
         if takes_no_value && inline_value.is_some() {
@@ -535,6 +556,9 @@ where
             }
             "--find-settings" => {
                 config.find_settings = true;
+            }
+            "--measure-latency" => {
+                config.measure_latency = true;
             }
             "--duration" => {
                 let value = take_value("--duration")?;
@@ -706,6 +730,8 @@ OPTIONS:
   --duration N        With --headless, stop after N seconds (1-86400)
   --find-settings     Find the smallest period your card keeps, then offer to
                       save it (needs the card, 5 to 15 minutes)
+  --measure-latency   Measure the latency from input 1 to output 1, with two
+                      cables (needs the card, about a minute)
   --rt-priority N     SCHED_FIFO priority (1-99, default: {priority})
   --metrics           Enable per-stage timers
   --metrics-json PATH Enable timers and write a JSON snapshot
@@ -991,7 +1017,7 @@ mod tests {
             let error = parse(arguments).expect_err("combined modes");
             assert_eq!(
                 error.to_string(),
-                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --headless and --find-settings"
+                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --headless, --find-settings and --measure-latency"
             );
         }
     }
@@ -1015,7 +1041,7 @@ mod tests {
             let error = parse(arguments).expect_err("combined modes");
             assert_eq!(
                 error.to_string(),
-                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --headless and --find-settings"
+                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --headless, --find-settings and --measure-latency"
             );
         }
         let error = parse(&["--headless", "--render-wav", "in.wav", "out.wav"])
@@ -1065,6 +1091,8 @@ mod tests {
             "  --duration N        With --headless, stop after N seconds (1-86400)\n",
             "  --find-settings     Find the smallest period your card keeps, then offer to\n",
             "                      save it (needs the card, 5 to 15 minutes)\n",
+            "  --measure-latency   Measure the latency from input 1 to output 1, with two\n",
+            "                      cables (needs the card, about a minute)\n",
         );
         assert!(help.contains(expected), "{help}");
         let position = help.find(expected).expect("headless help block");
@@ -1098,7 +1126,7 @@ mod tests {
             let error = parse(arguments).expect_err("combined modes");
             assert_eq!(
                 error.to_string(),
-                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --headless and --find-settings"
+                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --headless, --find-settings and --measure-latency"
             );
         }
     }
@@ -1108,7 +1136,7 @@ mod tests {
         let error = parse(&["--find-settings", "--trace", "t.tsv"]).expect_err("trace");
         assert_eq!(
             error.to_string(),
-            "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export or --find-settings"
+            "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export, --find-settings or --measure-latency"
         );
     }
 
@@ -1140,10 +1168,118 @@ mod tests {
     }
 
     #[test]
+    fn measure_latency_is_a_mode_of_its_own() {
+        let config = parse(&["--measure-latency"]).expect("measure latency");
+        assert!(config.measure_latency);
+        assert_eq!(
+            format!("{:?}", config.mode().expect("mode")),
+            "MeasureLatency"
+        );
+    }
+
+    #[test]
+    fn measure_latency_excludes_every_other_mode() {
+        for arguments in [
+            &["--measure-latency", "--check"][..],
+            &["--measure-latency", "--list-devices"][..],
+            &["--measure-latency", "--bench"][..],
+            &["--measure-latency", "--trace-report", "t.tsv"][..],
+            &["--measure-latency", "--trace-export", "t.tsv"][..],
+            &["--measure-latency", "--headless"][..],
+            &["--measure-latency", "--find-settings"][..],
+            &["--check", "--measure-latency"][..],
+        ] {
+            let error = parse(arguments).expect_err("combined modes");
+            assert_eq!(
+                error.to_string(),
+                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --headless, --find-settings and --measure-latency"
+            );
+        }
+        let error = parse(&["--measure-latency", "--render-wav", "in.wav", "out.wav"])
+            .expect_err("measure latency with render");
+        assert_eq!(
+            error.to_string(),
+            "--measure-latency has no effect with --render-wav"
+        );
+    }
+
+    #[test]
+    fn measure_latency_refuses_trace_with_the_existing_message() {
+        let error = parse(&["--measure-latency", "--trace", "t.tsv"]).expect_err("trace");
+        assert_eq!(
+            error.to_string(),
+            "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export, --find-settings or --measure-latency"
+        );
+    }
+
+    #[test]
+    fn measure_latency_refuses_options_it_ignores() {
+        for (arguments, option) in [
+            (&["--measure-latency", "--metrics"][..], "--metrics"),
+            (
+                &["--measure-latency", "--metrics-json", "m.json"][..],
+                "--metrics-json",
+            ),
+            (
+                &["--measure-latency", "--input-channel", "1"][..],
+                "--input-channel",
+            ),
+        ] {
+            let error = parse(arguments).expect_err(option);
+            assert_eq!(
+                error.to_string(),
+                format!("{option} has no effect with --measure-latency")
+            );
+        }
+    }
+
+    #[test]
+    fn measure_latency_accepts_a_saved_input_channel() {
+        let base = Config {
+            input_channel: 1,
+            ..Config::default()
+        };
+        let config = match parse_from_with_base([OsString::from("--measure-latency")], base)
+            .expect("measure latency with a saved input channel")
+        {
+            ParseOutcome::Run(config) => config,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!(config.measure_latency);
+        assert_eq!(config.input_channel, 1);
+    }
+
+    #[test]
+    fn measure_latency_takes_no_inline_value() {
+        let error = parse(&["--measure-latency=1"]).expect_err("inline value");
+        assert_eq!(
+            error.to_string(),
+            "Invalid option: --measure-latency takes no value"
+        );
+    }
+
+    #[test]
+    fn help_documents_measure_latency_after_find_settings() {
+        let help = help_text();
+        let expected = concat!(
+            "  --find-settings     Find the smallest period your card keeps, then offer to\n",
+            "                      save it (needs the card, 5 to 15 minutes)\n",
+            "  --measure-latency   Measure the latency from input 1 to output 1, with two\n",
+            "                      cables (needs the card, about a minute)\n",
+        );
+        assert!(help.contains(expected), "{help}");
+        let position = help.find(expected).expect("measure latency help block");
+        assert!(
+            help[position + expected.len()..].starts_with("  --rt-priority N"),
+            "{help}"
+        );
+    }
+
+    #[test]
     fn help_documents_find_settings_between_duration_and_rt_priority() {
         let help = help_text();
         assert!(help.contains(
-            "  --duration N        With --headless, stop after N seconds (1-86400)\n  --find-settings     Find the smallest period your card keeps, then offer to\n                      save it (needs the card, 5 to 15 minutes)\n  --rt-priority N"
+            "  --duration N        With --headless, stop after N seconds (1-86400)\n  --find-settings     Find the smallest period your card keeps, then offer to\n                      save it (needs the card, 5 to 15 minutes)\n  --measure-latency   Measure the latency from input 1 to output 1, with two\n                      cables (needs the card, about a minute)\n  --rt-priority N"
         ), "{help}");
     }
 
@@ -1243,14 +1379,14 @@ mod tests {
             let error = parse(&["--trace", "t.tsv", argument]).expect_err(argument);
             assert_eq!(
                 error.to_string(),
-                "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export or --find-settings"
+                "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export, --find-settings or --measure-latency"
             );
         }
         for argument in ["--trace-report", "--trace-export"] {
             let error = parse(&["--trace", "t.tsv", argument, "t.tsv"]).expect_err(argument);
             assert_eq!(
                 error.to_string(),
-                "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export or --find-settings"
+                "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export, --find-settings or --measure-latency"
             );
         }
         let error = parse(&[
