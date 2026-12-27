@@ -210,10 +210,6 @@ which have their own part below:
   previous and next IR in the folder, `--ir` for a session (it exists for
   `--render-wav`). An active IR never lets the bare amp through when it changes
   or fails to load.
-- **Stereo output**: one guitar in, two outputs or more, for impulse responses
-  recorded with two microphones, models with several output channels and
-  stereo effects. It touches the whole audio path (buffers, the dry signal,
-  the cabinet, the meters), so a study of its real size comes first.
 - **The gain chain, adjustable**: today nam-tui applies the model's calibration
   for your interface's level (12 dBu unless you enter yours), with normalized
   output; the Model page shows it, and the two 0.3 switches only turn each part
@@ -251,16 +247,24 @@ which have their own part below:
   restart.
 - **MIDI and a pedal**: preset changes over MIDI (program change) or a
   footswitch, then bypass and the main settings.
+
+## 0.5 — effects and stereo
+
+Two big pieces that need the 0.4 sound path to be settled first.
+
 - **Effects through CLAP**, hosted by nam-tui itself on the audio thread, no
-  plugin host app in between. The target is a small board of LSP plugins,
-  mono first, then stereo with the stereo output: three-band EQ, delay,
-  chorus, flanger, phaser, compressor, limiter,
-  convolution reverb. No distortion: that is what the models are for. A
-  generic parameter editor built from what each plugin declares, plugin
-  latency counted in the measurements, and first an offline prototype outside
-  nam-tui that loads one plugin, logs everything it asks of its host and
-  measures its cost per block. VST3: not planned. LV2: maybe
-  [someday](#calf-plugins).
+  plugin host app in between. The target is a small board of LSP plugins, mono
+  first, then stereo with the stereo output: three-band EQ, delay, chorus,
+  flanger, phaser, compressor, limiter, convolution reverb. No distortion: that
+  is what the models are for. A generic parameter editor built from what each
+  plugin declares, plugin latency counted in the measurements, and first an
+  offline prototype outside nam-tui that loads one plugin, logs everything it
+  asks of its host and measures its cost per block. VST3: not planned. LV2:
+  maybe [someday](#calf-plugins).
+- **Stereo output**: one guitar in, two outputs or more, for impulse responses
+  recorded with two microphones, models with several output channels and stereo
+  effects. It touches the whole audio path (buffers, the dry signal, the
+  cabinet, the meters), so a study of its real size comes first.
 
 ## Someday
 
