@@ -69,27 +69,23 @@ locking memory and says so in its log too.
 
 ## Install from a release
 
-For 0.3.0-rc.2. Replace `<CARD>` with your card's name, the one in brackets in
-the output of `--list-devices`, for example `U192k` for a Behringer UMC202HD.
-For 0.2.1, replace every `0.3.0-rc.2` below with `0.2.1`, and give `--device`
-the full name, such as `hw:CARD=U192k,DEV=0`: 0.2.1 does not take short names.
+Replace `<CARD>` with your card's name, the one in brackets in the output of
+`--list-devices`, for example `U192k` for a Behringer UMC202HD.
 
 ```sh
-curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.2/nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz
-curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.2/nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz.sha256
-sha256sum -c nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz.sha256
-tar -xzf nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz
-cd nam-tui-0.3.0-rc.2-linux-x86_64
+curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0/nam-tui-0.3.0-linux-x86_64.tar.gz
+curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0/nam-tui-0.3.0-linux-x86_64.tar.gz.sha256
+sha256sum -c nam-tui-0.3.0-linux-x86_64.tar.gz.sha256
+tar -xzf nam-tui-0.3.0-linux-x86_64.tar.gz
+cd nam-tui-0.3.0-linux-x86_64
 ./nam-tui --list-devices
 ./nam-tui --check --device <CARD>
-mkdir -p ~/.local/share/nam/models
-cp /path/to/your/models/*.nam* ~/.local/share/nam/models/
 ./run.sh --device <CARD>
 ```
 
-nam-tui comes without models: the `cp` line puts yours in place (unzip them
-first if they came as `.zip` files). See [Using nam-tui](usage.md#first-start),
-step 3, for IRs and other folders.
+nam-tui comes without models: once it runs, press `m`, then `Ctrl-O`, to open
+yours from any folder. [First start](usage.md#first-start) has the details, IRs
+included.
 
 `run.sh` checks the CPU flags that x86-64-v3 adds (AVX2, FMA and the others),
 runs `--check`, then starts nam-tui with `--rt-hardening`, even if the check
@@ -134,7 +130,7 @@ Check out its tag, then build as above. Each tag carries its own README and
 toolchain file.
 
 ```sh
-git checkout v0.2.1      # or v0.3.0-rc.2
+git checkout v0.3.0
 cargo build --release
 ```
 
@@ -147,7 +143,7 @@ another distribution, it may differ:
 
 ```sh
 scripts/build-release.sh --list     # releases you can build
-scripts/build-release.sh v0.2.1     # build one; the archive lands in dist/
+scripts/build-release.sh v0.3.0     # build one; the archive lands in dist/
 ```
 
 The script takes the tag from the public repository, so you build the published

@@ -76,11 +76,10 @@ delay; it may show the peak later, as a property of the capture.
 
 ## 0.3 "Finländaren" — see, measure, harden
 
-The big one. It ships as a single 0.3.0, with `0.3.0-dev.N` pre-releases at
-each step, then release candidates (`0.3.0-rc.N`) that take fixes only. It is
-taking longer than planned, on purpose.
+The big one, released as 0.3.0 after seven `dev` pre-releases and two release
+candidates. It took longer than planned, on purpose.
 
-Completing the engine's options and the tuning helpers move to 0.4, so that
+Completing the engine's options and the tuning helpers moved to 0.4, so that
 0.3 ships measured, tested through ALSA and robust.
 
 ### See — done
@@ -136,13 +135,6 @@ song.
   them and opens them again; one checks that a tone comes back at the right
   pitch and level; one checks that the output matches `--render-wav` bit for
   bit; one checks that `--measure-latency` says so when no pulse comes back.
-
-### Before 0.3.0
-
-Fresh eyes have read the whole code and documentation, and the defects they
-found are fixed. What is left: a few days of playing on the release candidate,
-and the quick start followed once, by hand, on a real machine. A bug found on
-the way means another release candidate.
 
 ## 0.4 — the sound path, redone, and a new interface
 

@@ -6,7 +6,6 @@
 [![CI](https://github.com/Spinrad/nam-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/Spinrad/nam-tui/actions/workflows/ci.yml)
 [![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
 [![Stable](https://img.shields.io/github/v/release/Spinrad/nam-tui?label=stable)](https://github.com/Spinrad/nam-tui/releases/latest)
-[![Pre-release](https://img.shields.io/github/v/release/Spinrad/nam-tui?include_prereleases&label=pre-release)](https://github.com/Spinrad/nam-tui/releases)
 
 nam-tui plays [Neural Amp
 Modeler](https://github.com/sdatkinson/neural-amp-modeler) models in a Linux
@@ -35,14 +34,12 @@ What is checked, and how to check it again: [How we know it works](docs/engineer
 
 | Version | Channel | What's in it | Files |
 |---|---|---|---|
-| [**0.3.0-rc.2**](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0-rc.2) "Finländaren" | Release candidate | What 0.3.0 will be, unless a bug turns up: only fixes go in from here. This one no longer forgets a saved model or IR that is missing at start-up, says when a preset's model is gone, and comes with reviewed documentation. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.2/nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.2/nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz.sha256) |
-| [**0.2.1**](https://github.com/Spinrad/nam-tui/releases/tag/v0.2.1) "El Finlandés" | Stable | Settled, but it still clicks when you change the cabinet IR. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.2.1/nam-tui-0.2.1-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.2.1/nam-tui-0.2.1-linux-x86_64.tar.gz.sha256) |
+| [**0.3.0**](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0) "Finländaren" | Stable | No more clicks when you change the cabinet IR, sessions that survive an unplugged card, a file browser, a System page that reads your kernel, and latency measured instead of guessed. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0/nam-tui-0.3.0-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0/nam-tui-0.3.0-linux-x86_64.tar.gz.sha256) |
 
-**0.3.0-rc.2** is the version this README describes, and the quickest way to
-find out what your kernel really thinks of you. **0.2.1** is the one to take if
-you want something settled; its own README is
-[here](https://github.com/Spinrad/nam-tui/blob/v0.2.1/README.md). Older
-pre-releases are on the [releases page](https://github.com/Spinrad/nam-tui/releases).
+This README describes **0.3.0**, the quickest way to find out what your kernel
+really thinks of you. What changed since 0.2.1 is in the
+[changelog](CHANGELOG.md). Older versions are on the [releases
+page](https://github.com/Spinrad/nam-tui/releases).
 
 ## Screenshots
 
@@ -72,7 +69,9 @@ actually got.
 **System**: what the kernel and the hardware have to say about real-time audio,
 here on a machine set up for it.
 
-![The System page](docs/screenshots/system.png)
+![The System page, top](docs/screenshots/system.png)
+
+![The System page, scrolled down](docs/screenshots/system-2.png)
 
 **File browser** (`Ctrl-O`): open a model or an IR from any folder.
 
@@ -130,11 +129,11 @@ details, see [Installing](docs/install.md)), with your interface plugged in:
 
 ```sh
 sudo apt install libasound2t64 curl
-curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.2/nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz
-curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.2/nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz.sha256
-sha256sum -c nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz.sha256
-tar -xzf nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz
-cd nam-tui-0.3.0-rc.2-linux-x86_64
+curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0/nam-tui-0.3.0-linux-x86_64.tar.gz
+curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0/nam-tui-0.3.0-linux-x86_64.tar.gz.sha256
+sha256sum -c nam-tui-0.3.0-linux-x86_64.tar.gz.sha256
+tar -xzf nam-tui-0.3.0-linux-x86_64.tar.gz
+cd nam-tui-0.3.0-linux-x86_64
 ./nam-tui --list-devices
 ```
 
@@ -147,25 +146,26 @@ printf '@audio - rtprio 95\n@audio - memlock unlimited\n' |
   sudo tee /etc/security/limits.d/audio.conf
 ```
 
-Then go back to the folder you extracted, put your models in place and start.
-Replace `/path/to/your/models` with the folder that holds your `.nam` files
-(unzip them first if they came as `.zip` files), and `<CARD>` with your card's
-name, the one in brackets in the output of `--list-devices`, such as `U192k`:
+Then go back to the folder you extracted and start. Replace `<CARD>` with your
+card's name, the one in brackets in the output of `--list-devices`, such as
+`U192k`:
 
 ```sh
-cd nam-tui-0.3.0-rc.2-linux-x86_64
-mkdir -p ~/.local/share/nam/models
-cp /path/to/your/models/*.nam* ~/.local/share/nam/models/
+cd nam-tui-0.3.0-linux-x86_64
 ./run.sh --device <CARD>
 ```
 
-`Tab` changes page, the arrows select and adjust, `m` opens the model list, `?`
-shows the help and `q` quits. The guitar goes in the first input; [the second
+Press `m`, then `Ctrl-O`, and open a `.nam` file from any folder (unzip it first
+if it came as a `.zip` file). nam-tui remembers it for the next start.
+
+`Tab` changes page, the arrows select and adjust, `?` shows the help and `q`
+quits. The guitar goes in the first input; [the second
 one](docs/usage.md#first-start) works too. The sound comes out of the interface,
 not of the computer's speakers. A model of an amp alone also needs a cabinet IR
-(a short `.wav` file), or it sounds harsh; a "full rig" model does not. [First
-start](docs/usage.md#first-start) says where to put IRs. If the card is busy or
-you hear nothing, see [Troubleshooting](docs/troubleshooting.md).
+(a short `.wav` file), or it sounds harsh; a "full rig" model does not. To open
+an IR, press `Enter` on the IR line of the Cabinet page, then `Ctrl-O`. If the
+card is busy or you hear nothing, see
+[Troubleshooting](docs/troubleshooting.md).
 
 To build it yourself, see [Build from source](docs/install.md#build-from-source).
 

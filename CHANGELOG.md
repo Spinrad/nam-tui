@@ -4,6 +4,30 @@ All dates are UTC. Format: Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27 "Finländaren"
+
+The first stable version since 0.2.1. The program is the one of 0.3.0-rc.2: only the version number and the documentation change. This is what is new since 0.2.1; the sections of the pre-releases, below, have the details.
+
+### Added
+
+- See: a System page and `--check` that read the kernel, the hardware and the real-time settings, and say what to improve; a Model page; the log of the session (`l`).
+- Measure: `--find-settings` finds the smallest period your card keeps, `--measure-latency` times the whole path with two cables, `--trace` records when each stage of each block ends, and nam-tui checks the rate the card really runs at.
+- Play: when an unplugged card comes back, the session resumes. `Ctrl-O` opens a model or an IR from any folder. Calibrate input, Normalise output and Interface level set the gains nam-tui takes from each model's metadata.
+- Without the interface, or without a sound card: `--headless` and `--render-wav`.
+- `--rt-cpu` chooses the audio core, and `--device` takes a card's short name.
+
+### Changed
+
+- Options given on the command line apply to the session only, except the device: 0.2.1 saved them in the settings.
+- `--check` has a new layout, and exits with 1 when it finds a blocking problem, such as a card held by another program.
+- The documentation is split into short pages in `docs/`, and the first start opens models with the file browser instead of copying them into a folder.
+
+### Fixed
+
+- Changing the cabinet IR, the oversampling or the bypass no longer clicks or replays old audio.
+- A saved model or IR that is missing is no longer forgotten, and a card that cannot be opened no longer replaces the saved one.
+- Memory is locked only when the memlock limit is unlimited: with a lower one, loading a large model could abort nam-tui.
+
 ## [0.3.0-rc.2] - 2026-12-27 "Finländaren" (release candidate)
 
 ### Changed
@@ -371,7 +395,8 @@ Pre-release of 0.3 "Finländaren": it works on our machine, it is not finished. 
 
 - First version (unpublished).
 
-[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-rc.2...HEAD
+[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Spinrad/nam-tui/compare/v0.2.1...v0.3.0
 [0.3.0-rc.2]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-rc.1...v0.3.0-rc.2
 [0.3.0-rc.1]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.7...v0.3.0-rc.1
 [0.3.0-dev.7]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.6...v0.3.0-dev.7

@@ -34,23 +34,7 @@ in the [glossary](glossary.md).
    nam-tui --check --device <CARD> --rt-hardening
    ```
 
-3. Put your models in `~/.local/share/nam/models` and your IRs in
-   `$XDG_DATA_HOME/nam/irs` (by default `~/.local/share/nam/irs`). To use other
-   folders, give `--models-dir` and `--ir-dir`: they replace these ones, and can
-   be repeated. Subfolders are searched too, but symbolic links inside these
-   folders are ignored: give the real folder instead. Create them first:
-
-   ```sh
-   mkdir -p ~/.local/share/nam/models \
-     "${XDG_DATA_HOME:-$HOME/.local/share}/nam/irs"
-   ```
-
-   nam-tui ships no models. Captures are shared on
-   [TONE3000](https://www.tone3000.com), among others; check each one's license.
-   They often come as `.zip` files: unzip them, as nam-tui reads only `.nam`
-   and `.namb` files.
-
-4. Start nam-tui:
+3. Start nam-tui:
 
    ```sh
    nam-tui --device <CARD> --rt-hardening
@@ -61,6 +45,21 @@ in the [glossary](glossary.md).
    page (`Channel`) and press `a`. If nam-tui says that this channel is invalid,
    start it with `--input-channel 1`. The header shows the channel in use
    (`ch0`, or `channel 0` in a small terminal).
+
+4. Open a model: press `m`, then `Ctrl-O`, and pick a `.nam` or `.namb` file in
+   any folder. For an IR, go to the Cabinet page, press `Enter` on the IR line,
+   then `Ctrl-O`. nam-tui remembers both for the next start.
+
+   nam-tui ships no models. Captures are shared on
+   [TONE3000](https://www.tone3000.com), among others; check each one's license.
+   They often come as `.zip` files: unzip them first.
+
+   To have a collection listed as soon as you press `m`, keep it in
+   `~/.local/share/nam/models`, and your IRs in `$XDG_DATA_HOME/nam/irs` (by
+   default `~/.local/share/nam/irs`). To use other folders, give `--models-dir`
+   and `--ir-dir`: they replace these ones, and can be repeated. Subfolders are
+   searched too, but symbolic links inside these folders are ignored: give the
+   real folder instead.
 
 ## Settings
 
