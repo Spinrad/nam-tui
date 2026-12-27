@@ -6,7 +6,8 @@ nam-tui is developed in a private repository and published to
 1. Start from a clean `main`, with no other process using the repository.
 2. Bump the version in `Cargo.toml` and the codename in `src/version.rs`, build
    once so that `Cargo.lock` follows, then update `CHANGELOG.md` and the
-   documentation. Regenerate the text screenshots and commit them in this step:
+   documentation, with the version badges and the Download table of the README.
+   Regenerate the text screenshots and commit them in this step:
 
    ```sh
    cargo test --locked ui::tests::write_screen_captures -- --ignored --exact
