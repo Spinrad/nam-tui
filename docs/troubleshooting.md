@@ -1,10 +1,20 @@
 # Troubleshooting
 
-Start with `nam-tui --check`: several of the cases below show up there first.
+Start with `nam-tui --check --device <CARD>`: several of the cases below show up
+there first. From the extracted archive, type `./nam-tui` instead of `nam-tui`,
+in that folder. Replace `<CARD>` with your card's name, the one in brackets in
+the output of `nam-tui --list-devices`.
+
+**No sound, and no error**: the sound comes out of the interface, so plug your
+headphones or speakers into it, not into the computer. Then check its gain and
+output knobs, and the input channel: `ch0` in the header is the first input,
+`ch1` the second (`Channel`, on the Audio page). Without a model loaded, the
+input meter stays at zero even when the guitar is heard.
 
 **`Device or resource busy`**: another program holds the card, often PipeWire or
-PulseAudio. `--check` names it. Stop it or use a dedicated interface; nam-tui
-only opens hardware PCMs. PipeWire restarts on demand, so stop its sockets too:
+PulseAudio. `--check --device <CARD>` names it. Stop it or use a dedicated
+interface; nam-tui only opens hardware PCMs. PipeWire restarts on demand, so
+stop its sockets too:
 
 ```sh
 systemctl --user stop pipewire.socket pipewire-pulse.socket \
@@ -27,7 +37,12 @@ seconds and plug it back in.
 
 **Real-time priority or memory locking refused**: set up the
 [permissions](install.md#real-time-permissions), then check with `nam-tui
---check`. `--no-rt` works in the meantime, for one session at a time.
+--check`. In the meantime nam-tui runs with normal scheduling, with a higher
+risk of xruns.
+
+**`failed: PM QoS`** on the Audio page: `run.sh` asks the CPU not to sleep
+deeply, which needs one more [permission](install.md#real-time-permissions), the
+udev rule. nam-tui runs without it.
 
 **`Memory not locked: the memlock limit is …`** in the log (`l`): set `memlock`
 to `unlimited` (see the [permissions](install.md#real-time-permissions)).

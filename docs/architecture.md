@@ -145,8 +145,10 @@ block takes (model, no model, bypass, crossfade).
 The buffer size is passed explicitly to
 `snd_pcm_hw_params_set_buffer_size_near`. The period is negotiated separately;
 ALSA may adjust both values and requires the buffer to be a multiple of the
-period. nam-tui requires `2 × period ≤ buffer ≤ 8 × period` and shows the
-negotiated values (period, buffer, resulting number of periods) in the header.
+period. nam-tui asks for a buffer of 2 to 8 periods; it refuses a negotiated
+buffer under two periods, but accepts one above eight if the driver imposes it.
+The header shows the negotiated values (period, buffer, resulting number of
+periods).
 
 The UI keeps a target period and buffer. Changing the period adjusts the buffer
 to stay within bounds; changing the buffer moves in steps of one period.

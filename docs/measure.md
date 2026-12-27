@@ -34,15 +34,15 @@ nam-tui --device <CARD> --rt-hardening --find-settings
 
 `--find-settings` looks for the smallest period your card keeps, with your model
 and, if one is active, your IR. It plays silence: no need to play or to turn the
-volume down. From 256 frames down to 16, it tries each period for 30 seconds
-with a buffer of 2 periods, then of 3 if 2 fails, and stops going down when both
-fail. It confirms the best setting for three minutes; if that fails, it tries
-the same period with 3 periods, then the next larger period. Then it offers to
-save the period and the buffer, nothing else. A setting fails on any xrun, late
-cycle, playback timeout or dropped frame, on a block that takes 70% of its time
-budget or more, when the card strays more than 1% from 48 kHz (some USB
-interfaces accept a small period they cannot keep, with no xrun reported), or
-when the session stops or the card refuses the setting. Run it on an idle
+volume down. It tries 256, 128, 64, 32 and 16 frames, in that order, each for 30
+seconds with a buffer of 2 periods, then of 3 if 2 fails, and stops going down
+when both fail. It confirms the best setting for three minutes; if that fails,
+it tries the same period with 3 periods, then the next larger period. Then it
+offers to save the period and the buffer, nothing else. A setting fails on any
+xrun, late cycle, playback timeout or dropped frame, on a block that takes 70%
+of its time budget or more, when the card strays more than 1% from 48 kHz (some
+USB interfaces accept a small period they cannot keep, with no xrun reported),
+or when the session stops or the card refuses the setting. Run it on an idle
 machine; it usually takes 5 to 15 minutes, twice as long with an IR, and at
 worst about half an hour without an IR or about an hour with one. If nothing
 holds with your IR, it offers nothing.
@@ -62,9 +62,11 @@ converters included, with two jack cables: output 2 to input 1, and output 1 to
 input 2, inputs at line level, Direct Monitor off, headphones and speakers
 unplugged. Output 2 plays 40 short clicks, one a second; they go into input 1
 like a guitar, through the chain, and come back on input 2. The first 20 run
-with the chain bypassed, the last 20 through your model and IR. It prints both
-medians, their spread, and the estimate the header shows, which leaves out the
-converters, the USB transfer and the model's own delay.
+with the chain bypassed, the last 20 through your model and IR, with the Input
+and Output settings at 0 dB. It prints both medians, their spread, and the
+estimate the header shows, which leaves out the converters, the USB transfer and
+the model's own delay. It gives no result if xruns happen, or if the card runs
+more than 1% below 48 kHz.
 
 Unplug the cable between output 2 and input 1 before you play: outside this
 measurement, nam-tui plays on both outputs, and that cable would make a loop.

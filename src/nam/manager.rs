@@ -842,7 +842,7 @@ impl<'a> ModelManager<'a> {
             LoadKind::User | LoadKind::GainSwitches => "loading in progress…".as_bytes(),
             LoadKind::Quality => "applying quality…".as_bytes(),
         });
-        engine.telemetry.model_loads.fetch_add(1, Ordering::Relaxed);
+        engine.telemetry.model_loads.fetch_add(1, Ordering::Release);
         true
     }
 

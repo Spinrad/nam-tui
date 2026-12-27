@@ -12,8 +12,9 @@ in the [glossary](glossary.md).
 
 ## First start
 
-1. Find your interface. Card names are stable across reboots and replugging,
-   unlike card numbers:
+1. Plug in your interface and find its name (from the extracted archive, type
+   `./nam-tui` instead of `nam-tui`, here and below). Card names are stable
+   across reboots and replugging, unlike card numbers:
 
    ```sh
    nam-tui --list-devices

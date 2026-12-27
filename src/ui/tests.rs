@@ -1601,7 +1601,61 @@ fn load_preset_with_a_missing_ir_says_so() {
         app.status,
         "Preset loaded: broken, without its IR: IR loading: missing.wav: No such file or directory (os error 2) (press a to apply the audio settings)"
     );
-    assert!(audio.cab_requests.pop().is_none());
+    assert!(matches!(audio.cab_requests.pop(), Some(CabCommand::Clear)));
+}
+
+#[test]
+fn load_preset_keeps_the_cabinet_on_or_off_as_saved() {
+    let ir_dir = TempDir::new("preset-cab-state-ir");
+    let wav = ir_dir.path().join("cab.wav");
+    write_test_wav(&wav);
+    for saved in [false, true] {
+        let preset_dir = TempDir::new("preset-cab-state");
+        Settings {
+            ir: Some(wav.clone()),
+            cab_enabled: saved,
+            ..Settings::default()
+        }
+        .save_preset(Some(preset_dir.path()), "cab")
+        .expect("save preset");
+
+        let (mut app, mut audio, _ir_dir) = app_with_presets(preset_dir.path());
+        app.engine.controls.set_cab_enabled(!saved);
+        app.load_preset(0);
+
+        assert!(matches!(
+            audio.cab_requests.pop(),
+            Some(CabCommand::Set { .. })
+        ));
+        assert_eq!(app.engine.controls.cab_enabled(), saved);
+    }
+}
+
+#[test]
+fn load_preset_with_a_missing_ir_removes_the_previous_one() {
+    let ir_dir = TempDir::new("preset-previous-ir");
+    let wav = ir_dir.path().join("cab.wav");
+    write_test_wav(&wav);
+    let preset_dir = TempDir::new("preset-missing-ir");
+    Settings {
+        ir: Some(ir_dir.path().join("missing.wav")),
+        cab_enabled: true,
+        ..Settings::default()
+    }
+    .save_preset(Some(preset_dir.path()), "broken")
+    .expect("save preset");
+
+    let (mut app, mut audio, _ir_dir) = app_with_presets(preset_dir.path());
+    assert!(app.load_ir_path(wav, false));
+    assert!(matches!(
+        audio.cab_requests.pop(),
+        Some(CabCommand::Set { .. })
+    ));
+    app.load_preset(0);
+
+    assert!(matches!(audio.cab_requests.pop(), Some(CabCommand::Clear)));
+    assert!(app.cab_path.is_none());
+    assert!(app.status.contains("without its IR"), "{}", app.status);
 }
 
 #[test]
@@ -6324,6 +6378,35 @@ fn a_coalesced_change_is_not_retried_after_a_failed_reload() {
 
     app.selected_control = 6;
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    render_size(&mut app, 120, 40);
+    assert!(matches!(
+        audio.commands.pop(),
+        Some(AudioCommand::ReloadModel)
+    ));
+    assert!(audio.commands.pop().is_none());
+}
+
+/// A small model can load between two refreshes: the interface then never
+/// sees `Loading`, only the load counter.
+#[test]
+fn a_reload_too_fast_to_be_seen_does_not_block_the_next_one() {
+    let (mut app, mut audio) = test_app_with_queues();
+    set_applied_gain_switches(&app, true, true);
+    set_applied_interface_level(&app, 12.0);
+    set_declared_input_level(&app, 18.3);
+    app.engine.controls.set_interface_dbu(13.0);
+    render_size(&mut app, 120, 40);
+    assert!(matches!(
+        audio.commands.pop(),
+        Some(AudioCommand::ReloadModel)
+    ));
+
+    app.engine
+        .telemetry
+        .model_loads
+        .fetch_add(1, Ordering::Relaxed);
+    set_applied_interface_level(&app, 13.0);
+    app.engine.controls.set_interface_dbu(14.0);
     render_size(&mut app, 120, 40);
     assert!(matches!(
         audio.commands.pop(),

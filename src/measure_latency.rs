@@ -5,11 +5,12 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use neural_amp_modeler_rs::common::params::AdaptiveComputeMode;
 
 use crate::audio::probe::LatencyProbe;
+use crate::audio::rate_check::RateMonitor;
 use crate::cli::Config;
 use crate::headless::wait_for_signal;
 use crate::ipc::AudioCommand;
@@ -92,8 +93,11 @@ fn file_name(path: Option<&Path>) -> String {
 }
 
 /// Puts the controls in the state the measurement needs before the audio
-/// thread starts: no adaptive governor, no gate, bypass on, output unmuted.
+/// thread starts: no adaptive governor, no gate, bypass on, and the user's gains
+/// at 0 dB, since low ones would hide the pulses from the detector.
 pub fn prepare_controls(controls: &Controls) {
+    controls.set_input_db(0.0);
+    controls.set_output_db(0.0);
     controls.set_adaptive_mode(AdaptiveComputeMode::Off);
     controls.set_gate_enabled(false);
     controls.set_bypass(true);
@@ -392,6 +396,8 @@ pub fn run(
 ) -> Result<(), String> {
     let stdout = std::io::stdout();
     let mut output = stdout.lock();
+    let mut monitor = RateMonitor::new();
+    let observed = Arc::clone(&engine);
     run_with_output(
         engine,
         queues,
@@ -401,7 +407,10 @@ pub fn run(
         done,
         audio_thread,
         &mut output,
-        || wait_for_signal(Duration::from_millis(10)),
+        || {
+            monitor.observe(&observed.telemetry, Instant::now());
+            wait_for_signal(Duration::from_millis(10))
+        },
     )
 }
 
@@ -495,6 +504,12 @@ fn run_with_output<W: Write, S: FnMut() -> bool>(
     if xruns > 0 {
         return Err(format!(
             "{xruns} xruns during the measurement: try a larger period."
+        ));
+    }
+    let measured_hz = engine.telemetry.rate_warning_hz.load(Ordering::Relaxed);
+    if measured_hz > 0 {
+        return Err(format!(
+            "The card runs at {measured_hz} Hz instead of {rate} Hz at this period, so the times would be wrong: use a larger period."
         ));
     }
     let measurement = analyze(
@@ -1071,12 +1086,14 @@ mod tests {
         controls.set_adaptive_mode(AdaptiveComputeMode::Conservative);
         controls.set_gate_enabled(true);
         controls.set_bypass(false);
-        controls.set_output_db(-3.0);
+        controls.set_input_db(-20.0);
+        controls.set_output_db(-20.0);
         prepare_controls(&controls);
         assert_eq!(controls.adaptive_mode(), AdaptiveComputeMode::Off);
         assert!(!controls.gate_enabled());
         assert!(controls.bypass());
-        assert_eq!(controls.output_db(), -3.0);
+        assert_eq!(controls.input_db(), 0.0);
+        assert_eq!(controls.output_db(), 0.0);
     }
 
     #[test]
@@ -1258,6 +1275,38 @@ mod tests {
         assert_eq!(
             String::from_utf8(output).expect("utf8"),
             format!("{PASS1_LINE}\n{PASS2_LINE}\n{STOPPED_LINE}\n")
+        );
+    }
+
+    #[test]
+    fn run_refuses_a_card_that_does_not_keep_the_rate() {
+        let engine = running_engine();
+        engine
+            .telemetry
+            .rate_warning_hz
+            .store(750, Ordering::Relaxed);
+        let probe = make_probe(&uniform(5, 25), &[]);
+        let progress = probe.progress_counter();
+        let done = probe.done_flag();
+        let thread = spawn_probe(probe);
+        let mut output = Vec::new();
+        let result = run_with_output(
+            Arc::clone(&engine),
+            run_queues(),
+            run_config(),
+            false,
+            progress,
+            done,
+            thread,
+            &mut output,
+            bounded_signal(),
+        );
+        assert_eq!(
+            result,
+            Err(
+                "The card runs at 750 Hz instead of 1000 Hz at this period, so the times would be wrong: use a larger period."
+                    .to_string()
+            )
         );
     }
 

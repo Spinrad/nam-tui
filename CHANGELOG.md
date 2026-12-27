@@ -4,6 +4,19 @@ All dates are UTC. Format: Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.3.0-rc.1] - 2026-12-27 "Finländaren" (release candidate)
+
+### Changed
+
+- The quick start, the installation, first start, measuring and troubleshooting pages fill the gaps a first install runs into: the folder to go back to, zipped models, where the sound comes out, no sound without an error, and what happens without real-time permissions.
+
+### Fixed
+
+- Loading a preset saved with the cabinet off no longer turns it on, and a preset whose IR is missing no longer leaves the previous IR in place.
+- `--measure-latency` sets the Input and Output settings to 0 dB while it measures: with low ones, it missed the pulses and blamed the cables. It also refuses to give a result when the card runs more than 1% below the requested rate, instead of printing wrong times.
+- When the model reloads faster than the screen refreshes, a change of Calibrate input, Normalise output or Interface level made meanwhile is applied, instead of waiting for the next model.
+- A card unplugged while nam-tui tries its formats is always waited for, even if it had refused a format just before.
+
 ## [0.3.0-dev.7] - 2026-12-26 "Finländaren" (pre-release)
 
 ### Added
@@ -347,7 +360,8 @@ Pre-release of 0.3 "Finländaren": it works on our machine, it is not finished. 
 
 - First version (unpublished).
 
-[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.7...HEAD
+[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-rc.1...HEAD
+[0.3.0-rc.1]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.7...v0.3.0-rc.1
 [0.3.0-dev.7]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.6...v0.3.0-dev.7
 [0.3.0-dev.6]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.5...v0.3.0-dev.6
 [0.3.0-dev.5]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.4...v0.3.0-dev.5

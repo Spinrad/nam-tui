@@ -105,9 +105,13 @@ impl App {
         }
         let ir_error = if let Some(ir) = settings.ir.clone() {
             if self.load_ir_path(ir, settings.ir_normalize) {
+                // Loading an IR turns the cabinet on; the preset decides.
+                self.engine.controls.set_cab_enabled(settings.cab_enabled);
                 None
             } else {
-                Some(self.status.clone())
+                let message = self.status.clone();
+                self.clear_cab();
+                Some(message)
             }
         } else {
             self.clear_cab();

@@ -791,8 +791,12 @@ fn error_rank(operation: &str) -> u8 {
     }
 }
 
+/// Keeps the error of the attempt that got the furthest.  A card that is gone
+/// wins over any refusal: the engine then waits for it.
 fn keep_error(kept: Option<PcmError>, candidate: PcmError) -> Option<PcmError> {
     match kept {
+        Some(current) if current.is_disconnected() => Some(current),
+        _ if candidate.is_disconnected() => Some(candidate),
         Some(current) if error_rank(candidate.operation) <= error_rank(current.operation) => {
             Some(current)
         }
@@ -1052,6 +1056,16 @@ mod tests {
         let error = kept.expect("an error");
         assert_eq!(error.code, -19);
         assert!(error.is_disconnected());
+    }
+
+    #[test]
+    fn a_disconnected_card_is_kept_whatever_failed_before_or_after() {
+        let kept = keep_error(None, PcmError::new("sample format selection", -22));
+        let kept = keep_error(kept, PcmError::new("sample format selection", -19));
+        let kept = keep_error(kept, PcmError::new("applying hardware parameters", -22));
+        let error = kept.expect("an error");
+        assert_eq!(error.code, -19);
+        assert_eq!(error.operation, "sample format selection");
     }
 
     #[test]

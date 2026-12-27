@@ -34,10 +34,10 @@ What is checked, and how to check it again: [How we know it works](docs/engineer
 
 | Version | Channel | What's in it | Files |
 |---|---|---|---|
-| [**0.3.0-dev.7**](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0-dev.7) "Finländaren" | Pre-release (beta) | `--measure-latency`, which times the whole path with two cables; clearer errors when the card refuses to open; a shorter README, with the details in `docs/`; a real guitar recording to try `--render-wav`, in the source tree. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev.7/nam-tui-0.3.0-dev.7-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev.7/nam-tui-0.3.0-dev.7-linux-x86_64.tar.gz.sha256) |
+| [**0.3.0-rc.1**](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0-rc.1) "Finländaren" | Release candidate | What 0.3.0 will be, unless a bug turns up: only fixes go in from here. This one fixes presets that turned the cabinet back on, `--measure-latency` with low gains, and the gaps in the installation guide. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.1/nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.1/nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz.sha256) |
 | [**0.2.1**](https://github.com/Spinrad/nam-tui/releases/tag/v0.2.1) "El Finlandés" | Stable | Settled, but it still clicks when you change the cabinet IR. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.2.1/nam-tui-0.2.1-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.2.1/nam-tui-0.2.1-linux-x86_64.tar.gz.sha256) |
 
-**0.3.0-dev.7** is the version this README describes, and the quickest way to
+**0.3.0-rc.1** is the version this README describes, and the quickest way to
 find out what your kernel really thinks of you. **0.2.1** is the one to take if
 you want something settled; its own README is
 [here](https://github.com/Spinrad/nam-tui/blob/v0.2.1/README.md). Older
@@ -126,16 +126,16 @@ cost, without an IR or oversampling:
 
 ## Quick start
 
-On Ubuntu 24.04 or Debian 13 (for Fedora and the details, see
-[Installing](docs/install.md)):
+On Ubuntu 24.04 or Debian 13 (for Fedora, a Debian without `sudo` and the
+details, see [Installing](docs/install.md)), with your interface plugged in:
 
 ```sh
 sudo apt install libasound2t64 curl
-curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev.7/nam-tui-0.3.0-dev.7-linux-x86_64.tar.gz
-curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev.7/nam-tui-0.3.0-dev.7-linux-x86_64.tar.gz.sha256
-sha256sum -c nam-tui-0.3.0-dev.7-linux-x86_64.tar.gz.sha256
-tar -xzf nam-tui-0.3.0-dev.7-linux-x86_64.tar.gz
-cd nam-tui-0.3.0-dev.7-linux-x86_64
+curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.1/nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz
+curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.1/nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz.sha256
+sha256sum -c nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz.sha256
+tar -xzf nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz
+cd nam-tui-0.3.0-rc.1-linux-x86_64
 ./nam-tui --list-devices
 ```
 
@@ -148,11 +148,13 @@ printf '@audio - rtprio 95\n@audio - memlock unlimited\n' |
   sudo tee /etc/security/limits.d/audio.conf
 ```
 
-Then, back in the same folder, put your models in place and start. Replace
-`<CARD>` with your card's name, the one in brackets in the output of
-`--list-devices`, such as `U192k`:
+Then go back to the folder you extracted, put your models in place and start.
+Replace `/path/to/your/models` with the folder that holds your `.nam` files
+(unzip them first if they came as `.zip` files), and `<CARD>` with your card's
+name, the one in brackets in the output of `--list-devices`, such as `U192k`:
 
 ```sh
+cd nam-tui-0.3.0-rc.1-linux-x86_64
 mkdir -p ~/.local/share/nam/models
 cp /path/to/your/models/*.nam* ~/.local/share/nam/models/
 ./run.sh --device <CARD>
@@ -160,8 +162,11 @@ cp /path/to/your/models/*.nam* ~/.local/share/nam/models/
 
 `Tab` changes page, the arrows select and adjust, `m` opens the model list, `?`
 shows the help and `q` quits. The guitar goes in the first input;
-[the second one](docs/usage.md#first-start) works too. If the card is busy,
-PipeWire probably holds it: see [Troubleshooting](docs/troubleshooting.md).
+[the second one](docs/usage.md#first-start) works too. The sound comes out of
+the interface, not of the computer's speakers. A model of an amp alone also
+needs a cabinet IR, a short `.wav` file, or it sounds harsh; a "full rig" model
+does not. If the card is busy or you hear nothing, see
+[Troubleshooting](docs/troubleshooting.md).
 
 To build it yourself, see [Build from source](docs/install.md#build-from-source).
 

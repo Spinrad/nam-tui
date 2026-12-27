@@ -53,29 +53,33 @@ sudo udevadm control --reload &&
 The CPU uses a little more power while nam-tui runs, and none once it stops.
 
 On a Debian installed with a root password, your user may not be allowed to use
-`sudo`: run the two commands as root instead (`su -`), without `sudo`, and with
-your user name in place of `"$USER"`.
+`sudo`. Become root with `su -`, then run the commands of this page that start
+with `sudo` or contain `| sudo tee`, without the word `sudo` and with your user
+name in place of `"$USER"`. Type `exit` before anything else: the models and
+nam-tui itself belong to your own user.
 
 Log out and back in (if `ulimit -r` still shows 0, reboot), then check: `ulimit
 -r` should print `95`, and `ulimit -l` `unlimited`. Without these permissions,
-start nam-tui with `--no-rt`: it runs, with a higher risk of xruns. Like every
-command-line option except `--device`, `--no-rt` applies to that session only.
+nam-tui still runs: it falls back to normal scheduling, with a higher risk of
+xruns, and says so in its log (`l`). `--no-rt` asks for normal scheduling from
+the start. Like every command-line option except `--device`, it applies to that
+session only.
 With a memlock limit other than `unlimited`, it runs without locking memory and
 says so in its log (`l`).
 
 ## Install from a release
 
-For 0.3.0-dev.7. Replace `<CARD>` with your card's name, the one in brackets in
+For 0.3.0-rc.1. Replace `<CARD>` with your card's name, the one in brackets in
 the output of `--list-devices`, for example `U192k` for a Behringer UMC202HD.
-For 0.2.1, replace every `0.3.0-dev.7` below with `0.2.1`, and give `--device`
+For 0.2.1, replace every `0.3.0-rc.1` below with `0.2.1`, and give `--device`
 the full name, such as `hw:CARD=U192k,DEV=0`: 0.2.1 does not take short names.
 
 ```sh
-curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev.7/nam-tui-0.3.0-dev.7-linux-x86_64.tar.gz
-curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-dev.7/nam-tui-0.3.0-dev.7-linux-x86_64.tar.gz.sha256
-sha256sum -c nam-tui-0.3.0-dev.7-linux-x86_64.tar.gz.sha256
-tar -xzf nam-tui-0.3.0-dev.7-linux-x86_64.tar.gz
-cd nam-tui-0.3.0-dev.7-linux-x86_64
+curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.1/nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz
+curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.1/nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz.sha256
+sha256sum -c nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz.sha256
+tar -xzf nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz
+cd nam-tui-0.3.0-rc.1-linux-x86_64
 ./nam-tui --list-devices
 ./nam-tui --check --device <CARD>
 mkdir -p ~/.local/share/nam/models
@@ -129,7 +133,7 @@ Check out its tag, then build as above. Each tag carries its own README and
 toolchain file.
 
 ```sh
-git checkout v0.2.1      # or v0.3.0-dev.7
+git checkout v0.2.1      # or v0.3.0-rc.1
 cargo build --release
 ```
 

@@ -136,6 +136,9 @@ struct CalibrationControls {
 #[derive(Clone, Copy)]
 struct GainReloadRequest {
     target: CalibrationControls,
+    /// The load counter when the request was sent.
+    loads_before: u64,
+    /// Whether a load started since then.
     saw_loading: bool,
 }
 
@@ -498,7 +501,13 @@ impl App {
             normalise_output: self.engine.controls.normalise_output(),
             interface_dbu_bits: self.engine.controls.interface_dbu().to_bits(),
         };
+        // A small model can load between two refreshes, so the counter tells
+        // what `Loading` may not show.  It is read before the state.
+        let loads = self.engine.telemetry.model_loads.load(Ordering::Acquire);
         let state = self.engine.telemetry.model_state();
+        if let Some(request) = self.model_gain_reload_request.as_mut() {
+            request.saw_loading |= loads != request.loads_before;
+        }
         if state == ModelState::Loading {
             if let Some(request) = self.model_gain_reload_request.as_mut() {
                 request.saw_loading = true;
@@ -548,7 +557,7 @@ impl App {
                 if !request.saw_loading {
                     self.model_gain_reload_request = Some(GainReloadRequest {
                         target: controls,
-                        saw_loading: false,
+                        ..request
                     });
                 }
                 return;
@@ -557,6 +566,7 @@ impl App {
         if self.commands.push(AudioCommand::ReloadModel).is_ok() {
             self.model_gain_reload_request = Some(GainReloadRequest {
                 target: controls,
+                loads_before: loads,
                 saw_loading: false,
             });
         }
