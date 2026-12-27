@@ -1,9 +1,10 @@
 # Hardware test protocol
 
-Basic tests have been run on a Behringer **UMC202HD** (48 kHz, periods from 16
-to 256 frames, buffers of 2 to 4 periods). The rest of this protocol is still
-to be run on real hardware. Results are only recorded from actual
-measurements.
+Basic tests, unplugging the card and the latency measurement have been run on a
+Behringer **UMC202HD** (48 kHz, periods from 16 to 256 frames, buffers of 2 to 4
+periods). The rest of this protocol is still to be run on real hardware. Results
+are only recorded from actual measurements. In the commands, replace `<CARD>`
+with your card's name.
 
 ## What to record
 
@@ -24,13 +25,13 @@ measurements.
 
    ```sh
    nam-tui --list-devices
-   nam-tui --check --device hw:CARD=U192k,DEV=0
+   nam-tui --check --device <CARD>
    ```
 
 2. Start conservatively with 128 frames and 2 periods:
 
    ```sh
-   nam-tui --device hw:CARD=U192k,DEV=0 --period 128 --periods 2 \
+   nam-tui --device <CARD> --period 128 --periods 2 \
      --model /path/to/model-A2.nam
    ```
 
@@ -91,7 +92,7 @@ Do not derive this value from `snd_pcm_delay()` alone.
   the absence of clicks. Oversampling must be disabled while the model is
   resampled.
 - Test the gate (threshold, hysteresis, hold, release): no click when it opens
-  or closes, and correct behaviour in bypass.
+  or closes, and correct behavior in bypass.
 - Load several `.wav` IRs, toggle the cabinet on and off and check that the
   tone actually changes. Check the latency, the bypass alignment and the
   absence of clicks when an IR is replaced or removed, including its tail.
@@ -142,8 +143,8 @@ Do not derive this value from `snd_pcm_delay()` alone.
 
 | Interface | Kernel | ALSA | Model | Period | Buffer | Avg DSP | p99 | Xruns | Analog latency |
 |---|---|---|---|---|---|---|---|---|---|
-| Behringer UMC202HD (USB 2.0) | 6.8.0 (Ubuntu), `preempt=full`, `threadirqs`, audio core isolated | snd-usb-audio | WaveNet (a Fender Deluxe Reverb capture) | 32 | 64 | 4.7 % | not measured (p99.9: 60 µs) | 0 in 20 min | [below](#measured-latency) |
-| Behringer UMC202HD (USB 2.0) | same | snd-usb-audio | same | 64 | 128 | 4.5 % | not measured (p99.9: 110 µs) | 0 in 3 min | [below](#measured-latency) |
+| Behringer UMC202HD (USB 2.0) | 6.8.0 (Ubuntu), `preempt=full`, `threadirqs`, audio core isolated | snd-usb-audio | WaveNet (a Fender Deluxe Reverb capture) | 32 | 64 | 4.7% | not measured (p99.9: 60 µs) | 0 in 20 min | [below](#measured-latency) |
+| Behringer UMC202HD (USB 2.0) | same | snd-usb-audio | same | 64 | 128 | 4.5% | not measured (p99.9: 110 µs) | 0 in 3 min | [below](#measured-latency) |
 | Behringer UMC202HD (USB 2.0) | same | snd-usb-audio | same | 16 | 32 | not usable | not usable | 0, but the card runs at 36 kHz | not run |
 
 No cell is filled in without a real measurement. A test that has not been run

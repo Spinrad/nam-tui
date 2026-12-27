@@ -115,6 +115,14 @@ impl App {
         }
     }
 
+    /// The model standing in for a missing one, chosen on purpose, is saved
+    /// like any other.
+    pub(super) fn note_model_chosen(&mut self, path: &Path) {
+        if self.missing_at_start.fallback_model.as_deref() == Some(path) {
+            self.missing_at_start.model = false;
+        }
+    }
+
     /// Asks the loader for `path` under `name`.  The status carries the reason
     /// on failure and "Load requested" on success.
     pub(super) fn request_model_load(&mut self, path: &Path, name: &str) -> bool {
@@ -130,6 +138,7 @@ impl App {
             return false;
         };
         if self.commands.push(AudioCommand::LoadModel(model)).is_ok() {
+            self.note_model_chosen(&path);
             self.status = format!("Load requested: {}", clean_text(name, usize::MAX));
             true
         } else {

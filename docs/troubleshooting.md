@@ -7,14 +7,14 @@ the output of `nam-tui --list-devices`.
 
 **No sound, and no error**: the sound comes out of the interface, so plug your
 headphones or speakers into it, not into the computer. Then check its gain and
-output knobs, and the input channel: `ch0` in the header is the first input,
-`ch1` the second (`Channel`, on the Audio page). Without a model loaded, the
-input meter stays at zero even when the guitar is heard.
+output knobs, and the input channel: `ch0` (or `channel 0`) in the header is the
+first input, `ch1` the second (`Channel`, on the Audio page). Without a model
+loaded, the input meter stays at zero even when the guitar is heard.
 
 **`Device or resource busy`**: another program holds the card, often PipeWire or
-PulseAudio. `--check --device <CARD>` names it. Stop it or use a dedicated
-interface; nam-tui only opens hardware PCMs. PipeWire restarts on demand, so
-stop its sockets too:
+PulseAudio. `--check --device <CARD>` names it. Stop it, then start nam-tui
+again, or use a dedicated interface; nam-tui only opens hardware PCMs. PipeWire
+restarts on demand, so stop its sockets too:
 
 ```sh
 systemctl --user stop pipewire.socket pipewire-pulse.socket \
@@ -24,11 +24,11 @@ systemctl --user stop pipewire.socket pipewire-pulse.socket \
 
 **`ALSA error during "sample rate": Invalid argument`**, right after another
 audio device appeared (a Bluetooth adapter, an HDMI screen…): the card numbers
-moved and nam-tui opened another card. Start it with the card name, for example
-`--device U192k` (see `--list-devices`), or pick the interface on the Audio
-page: it is then saved by name. The same error appears when the card cannot run
-at 48 kHz. When a card cannot be opened, the log (`l`) lists the cards that can
-play and record.
+moved and nam-tui opened another card. Quit, then start nam-tui with the card
+name, for example `--device U192k` (see `--list-devices`): once the card has
+run, it is saved by name. After a failed start, the Audio page cannot switch
+cards. The same error appears when the card cannot run at 48 kHz. When a card
+cannot be opened, the log (`l`) lists the cards that can play and record.
 
 **The card stops opening although no other program holds it**: look at the
 kernel's log with `journalctl -k`. Lines such as `cannot set freq 48000` with

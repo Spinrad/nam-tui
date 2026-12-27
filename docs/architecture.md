@@ -2,7 +2,8 @@
 
 ## Overview
 
-nam-tui runs three threads:
+nam-tui runs three threads around its engine, NeuralAmpModeler-rs (nam-rs
+below):
 
 1. **UI** (main thread): Ratatui/Crossterm. Reads telemetry, writes atomic
    controls and sends commands to the audio thread.
@@ -34,12 +35,13 @@ compiler.
 
 ## Model loading
 
-- `LoadRequest { path, quality, kind }` is a `Copy` message sent from the audio
-  thread to the loader through a single `Producer`/`Consumer` pair.
+- `LoadRequest` (path, quality, kind of load, the two gain switches and the
+  interface level) is a `Copy` message sent from the audio thread to the loader
+  through a single `Producer`/`Consumer` pair.
 - The loader calls `load_and_build_model()` with a `SystemSnapshot` captured
   once, `dual_mono = false` and the initial prewarm deferred
   (`LoadOptions::with_prewarm(Some(false))`).
-- Models with a native rate between 8 000 and 176 400 Hz are accepted and
+- Models with a native rate between 8,000 and 176,400 Hz are accepted and
   resampled with `NamResampler`. Models that are not mono, or whose calibration
   multipliers are not finite, are rejected.
 - The loader calls `set_max_buffer_size(4096)` and resets the model for a
@@ -71,11 +73,11 @@ The audio thread owns a `ModelManager` (`src/nam/manager.rs`) and its
 - `rendered_without_model` and `fade_from_dry`: when blocks have already been
   rendered without a model, the first model to arrive fades in from the dry
   signal over the same 10 ms, as there is no previous model to fade from. The
-  dry signal is the undelayed input that was playing, so the sound does not
-  jump back; during the fade, the model is late on it by the latency of its
-  chain (resampler, oversampling). The dry signal then goes through the same
-  output gain, cabinet and bypass as without a model. A model installed
-  before the first block starts at once;
+  dry signal is the undelayed input that was playing, so the sound does not jump
+  back; during the fade, the model lags behind it by the latency of its chain
+  (resampler, oversampling). The dry signal then goes through the same output
+  gain, cabinet and bypass as without a model. A model installed before the
+  first block starts at once;
 - `parking`: two fixed slots for retired models when the retirement queue is
   full;
 - `retired`: the producer end of the retirement queue.
@@ -127,7 +129,17 @@ global allocation detector covers Rust allocations, including those of the
 linked engine; it does not cover native calls made by external libraries such
 as libasound.
 
-Functions that run on the audio thread carry `#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]`, and so do the functions called between the start of the streams and the loop (the promotion to `SCHED_FIFO` and the publication of its result); that stretch itself is a few lines of `run_inner`, checked by review. `clippy.toml` lists the calls they must not make: allocation, formatting, locks and blocking I/O. The lint checks every path at compile time, but only for the calls it can name: it cannot see `Clone::clone` on a `String` or `Vec`, conversions such as `to_vec` or `String::from`, or code inside NeuralAmpModeler-rs and libasound. The allocation audit checks at run time, on the paths the tests and sessions exercise, every Rust allocation on the audio thread, dependencies included.
+Functions that run on the audio thread carry `#[deny(clippy::disallowed_methods,
+clippy::disallowed_macros)]`, and so do the functions called between the start
+of the streams and the loop (the promotion to `SCHED_FIFO` and the publication
+of its result); that stretch itself is a few lines of `run_inner`, checked by
+review. `clippy.toml` lists the calls they must not make: allocation,
+formatting, locks and blocking I/O. The lint checks every path at compile time,
+but only for the calls it can name: it cannot see `Clone::clone` on a `String`
+or `Vec`, conversions such as `to_vec` or `String::from`, or code inside
+NeuralAmpModeler-rs and libasound. The allocation audit checks at run time, on
+the paths the tests and sessions exercise, every Rust allocation on the audio
+thread, dependencies included.
 
 ### Gain smoothing
 
@@ -150,9 +162,9 @@ buffer under two periods, but accepts one above eight if the driver imposes it.
 The header shows the negotiated values (period, buffer, resulting number of
 periods).
 
-The UI keeps a target period and buffer. Changing the period adjusts the buffer
-to stay within bounds; changing the buffer moves in steps of one period.
-Nothing is applied until `a` is pressed.
+The UI keeps a target period and buffer. Changing the period keeps the number of
+periods, so the buffer follows; changing the buffer moves in steps of one
+period. Nothing is applied until `a` is pressed.
 
 ## Gate and activation precision
 
@@ -199,18 +211,18 @@ real time.
 
 The dry delay matches the latency of the processed chain, so the bypass
 crossfade mixes aligned signals. The oversampling latency is exact. The
-resampler and the IR have no single delay: the resampler's depends on
-frequency, and an IR may start with silence or be resampled. Their delays are
-measured when they load, off the audio thread: noise in the guitar band
-(80 Hz to 5 kHz) goes through them, and the delay is the lag of the
-correlation peak. When the peak is unclear, nam-tui uses the partition latency
-alone for the IR and NeuralAmpModeler-rs's figure for the resampler, and logs
-it. The model's own latency is not counted yet. A new delay
-is applied only when the dry weight is zero at the start of a block, or on the
-first block of a session: while the dry signal can be heard, a change of chain
-latency is held, and the bypassed signal never jumps. The oversampling
-transition gain applies to the processed signal only, so changing oversampling
-while bypassed is silent.
+resampler and the IR have no single delay: the resampler's depends on frequency,
+and an IR may start with silence or be resampled. Their delays are measured when
+they load, off the audio thread: noise in the guitar band (80 Hz to 5 kHz) goes
+through them, and the delay is the lag of the correlation peak. When the peak is
+unclear, nam-tui uses the partition latency alone for the IR and
+NeuralAmpModeler-rs's figure for the resampler, and logs it. The model's own
+delay is left out on purpose: it has no single value (see the
+[roadmap](ROADMAP.md#questions-we-are-exploring)). A new delay is applied only
+when the dry weight is zero at the start of a block, or on the first block of a
+session: while the dry signal can be heard, a change of chain latency is held,
+and the bypassed signal never jumps. The oversampling transition gain applies to
+the processed signal only, so changing oversampling while bypassed is silent.
 
 `RtStatusFlags` are shared with oversampling and the cabinet. Contract
 violations, non-finite input and sub-block errors are read once per block and
@@ -228,14 +240,14 @@ bit-exact tests (`to_bits`) against an independent reference.
 Per-stage timers are off by default, and then cost nothing in release builds:
 the audio loop is generic over a `Tracer` (`src/audio/trace.rs`), and the
 default `NoTrace` is empty, so the compiler removes every call;
-`scripts/check-zero-cost.sh` checks it on the release binary, in CI.
-With `--metrics`, the audio thread runs the `StageStats` variant instead,
-chosen once when it starts. It reads `CLOCK_MONOTONIC` five times per block
-and keeps the sum, count and maximum of the input, inference, cabinet and
+`scripts/check-zero-cost.sh` checks it for the block processing, on the release
+binary, in CI. With `--metrics`, the audio thread runs the `StageStats` variant
+instead, chosen once when it starts. It reads `CLOCK_MONOTONIC` five times per
+block and keeps the sum, count and maximum of the input, inference, cabinet and
 output stages in plain fields owned by the audio thread, with no allocation,
-atomic or I/O. The audio thread hands it back when it ends, and the main
-thread then writes the JSON snapshot. All three variants are compiled in;
-only the one chosen at start runs.
+atomic or I/O. The audio thread hands it back when it ends, and the main thread
+then writes the JSON snapshot. All three variants are compiled in; only the one
+chosen at start runs.
 
 `--trace` runs a third variant, `RingTrace`. Before the audio thread starts,
 the main thread reserves one 16-byte slot per stage and per block for the
@@ -347,8 +359,8 @@ published; if `SCHED_FIFO` could not be restored, a notice says so. After a
 playback timeout, the streams are recovered but the policy is not read back
 yet.
 
-THP, PM QoS and affinity settings are opt-in and documented as process-wide or
-system-wide.
+THP, PM QoS and affinity settings are opt-in. THP and affinity change nam-tui
+only; PM QoS affects the whole machine while it is held.
 
 ## Oversampling
 
@@ -360,8 +372,8 @@ relevant filter without allocating. The filter latency reported by the engine
 (`latency_samples`) is added to the software latency estimate shown in the
 header and in the Signal panel.
 
-Oversampling changes the sound of the model (it is not more faithful to the
-original capture), so it is presented as an optional high-quality mode.
+Oversampling changes the sound of the model and is not more faithful to the
+original capture, so it is off by default.
 
 Changing the factor fades the processed signal out, holds it at zero while the
 new filters start from silence, then fades it back in. Each phase lasts 10 ms
@@ -392,11 +404,11 @@ matter for real-time audio. The model selector is a table with a scrollbar.
 Below 100 columns or 28 rows, the Signal panel is dropped, the header takes its
 lines and the page uses the full width. Below 60 × 18, a "terminal too small"
 screen is shown. Level bars and the DSP sparkline are ASCII, the Signal gauges
-use block characters and borders use box-drawing characters; colours are
+use block characters and borders use box-drawing characters; colors are
 standard ANSI, and every state is also given as text (`ON`/`OFF`, clip
 counters), so the interface works on a plain TTY, with one exception: below 78
-columns the clip counters are left out, and a clip shows only as the colour of
-the level. The pages and the popups that do not depend on the machine are
+columns the clip counters are left out, and a clip shows only as a level of +0.0
+dB or more. The pages and the popups that do not depend on the machine are
 covered by full-screen snapshot tests (text only, 120 × 40 and 80 × 24, in
 `tests/fixtures/ui/`).
 
@@ -406,34 +418,35 @@ Presets are JSON files in `$XDG_CONFIG_HOME/nam-tui/presets/` (default
 `~/.config/nam-tui/presets/`). They use the same schema as `Settings`: model and
 portable hash, IR, gains, gate, quality, adaptive modes, period and buffer,
 device, RT priority and hardening. The Presets page loads a preset or saves the
-current state under a validated name (at most 64 characters, no path
-separator). A preset holds what plays, values given on the command line
-included. `settings.json` keeps those values out, except the device, until
-another value has been applied during the session.
+current state under a validated name (at most 64 characters, no path separator).
+A preset holds what plays, values given on the command line included; Real-time
+and Hardening are saved as shown, applied or not. `settings.json` keeps those
+values out, except the device, until another value has been applied during the
+session.
 
 ## Persistence and rollback
 
 At startup, `settings.json` (`$XDG_CONFIG_HOME/nam-tui/`) provides the base
-configuration and command-line options are applied on top. The file only
-contains serializable values. It is written atomically (temporary file, then
-rename) when the UI exits. The audio thread publishes the device it actually
-opened, so a failed restart does not save an invalid target. Settings files
-written by 0.2.0 load unchanged.
+configuration and command-line options are applied on top. It is written
+atomically (temporary file, then rename) when the UI exits. The audio thread
+publishes the device it actually opened, so a failed restart does not save an
+invalid target. Settings files written by 0.2.0 load unchanged.
 
 The session wrapper keeps the last valid configuration. If opening a new
 configuration fails during setup, it reopens the previous one and publishes a
-message instead of failing. A runtime error after startup is fatal, and so is a
-second setup failure after a rollback.
+message instead of failing. Once a session runs, xruns are recovered and an
+unplugged card is waited for (see [Recovery](#recovery)); any other runtime
+error is fatal, and so is a refusal right after a rollback; a busy or absent
+card is waited for.
 
 ## Startup check
 
-`nam-tui --check` runs a static check without starting the audio engine:
-kernel version (≥ 6.3 required), architecture and instruction set
-(x86-64-v3), `/dev/snd`, cards and duplex PCMs, `RLIMIT_RTPRIO` against the
-requested priority, `RLIMIT_MEMLOCK`, and the model and IR directories. Each
-item is reported as `OK`, `INFO`, `TIP`, `WARN`, `FAIL` or `??` (unknown); the
-exit status is non-zero when at least one item fails. It does not replace a full
-real-time audit.
+`nam-tui --check` runs a static check without starting the audio engine: kernel
+version (≥ 6.3 required), architecture and instruction set (x86-64-v3),
+`/dev/snd`, cards and duplex PCMs, `RLIMIT_RTPRIO` against the requested
+priority, `RLIMIT_MEMLOCK`, and the model and IR directories. Each item is
+reported as `OK`, `INFO`, `TIP`, `WARN`, `FAIL` or `??` (unknown); the exit
+status is non-zero when at least one item fails.
 
 The loader thread is created before the audio thread switches to `SCHED_FIFO`
 and forces `SCHED_OTHER` when it starts, so it stays safe if its lifecycle
@@ -457,8 +470,8 @@ keeps a draft (`period`, `buffer`, `input_channel`, device, RT priority), and
    oversampling engines, gains, bypass and quality target. No model or IR file
    is read again for a period or buffer change.
 
-An open error during setup restores the last valid session; a runtime error
-after startup is fatal. Parameters stay drafts until `a` is pressed.
+An open error during setup restores the last valid session. Parameters stay
+drafts until `a` is pressed.
 
 ## Initial model
 
@@ -481,10 +494,10 @@ The quality target is an atomic value between 0 and 1 set by the UI.
   started.
 - The nam-rs `AdaptiveCompute` state machine runs in the manager:
   - `Off`: no adaptation;
-  - `Conservative`: `Full → Reduced` above 70 % load, `Reduced → Minimal`
-    above 85 %, recovery below 35 % and 42.5 %;
-  - `Aggressive`: `Full → Reduced` above 55 %, `Reduced → Minimal` above 70 %,
-    recovery below 27.5 % and 35 %.
+  - `Conservative`: `Full → Reduced` above 70% load, `Reduced → Minimal`
+    above 85%, recovery below 35% and 42.5%;
+  - `Aggressive`: `Full → Reduced` above 55%, `Reduced → Minimal` above 70%,
+    recovery below 27.5% and 35%.
 
   Three consecutive blocks confirm a degradation, five a recovery. nam-tui
   never skips layers: `set_effective_layers` is not used, and LSTM layers are
@@ -512,13 +525,13 @@ The quality target is an atomic value between 0 and 1 set by the UI.
 - Formats are tried in order: `FLOAT_LE`, `S32_LE`, `S16_LE`.
 - Capture: from `input_channel + 1` channels up to the PCM maximum.
 - Playback: two channels first, then one, then more.
-- The host runs at 48 000 Hz; models at other rates are resampled
+- The host runs at 48,000 Hz; models at other rates are resampled
   (`NamResampler`).
 - Integer period, buffer a multiple of the period, at least two periods.
 - If capture and playback end up with different periods, the smaller block is
   used and `avail_min` is set on both streams.
-- If the actual period or buffer differs from the request, the difference is
-  shown and logged; no configuration above 1024 frames is accepted.
+- If the actual period differs from the request, it is shown and logged; no
+  period above 1024 frames is accepted.
 
 ## Startup and synchronization
 
@@ -541,31 +554,31 @@ telemetry shows it.
   matching counter, unlinks if needed, drops the state, prepares, relinks if
   possible, primes and restarts.
 - `ESTRPIPE`: full rebuild through `recover_rt()`, without an immediate resume
-  attempt that would be cancelled.
+  attempt that would be canceled.
 - `EAGAIN`: wait and retry, never busy-spin.
 - Partial transfers: loops with a time budget.
 - `ENODEV` (device unplugged): the session ends, the engine enters
-  `EngineState::Waiting` and probes `/proc/asound` every 500 ms for the card
-  id, since the card number can change. When the card is back it resumes the
-  same session with the same model, IR and settings; a card held by another
-  program is waited for too, and `Quit` or `Reconfigure` leaves the wait.
-  Opening errors are sorted by code: ENODEV, ENXIO, ENOENT, EBUSY, EAGAIN,
-  EACCES and EPERM keep waiting with the settings being tried; anything else,
-  `AppError::Audio` included, is a refusal. A refusal restores only the last
-  session that got past set-up, on its own card, waiting for it when absent.
-  A card number seen when a session ran keeps meaning that card by name, as
-  long as no other card plays; once another card plays, the numbers seen for
-  the first one are forgotten, and a number means the card that has it now.
-  A device given by name is never rewritten. With no previous setting to go
-  back to, a refused setting is tried at most three times in a row before a
-  fatal error; an unavailable card in between does not count as a refusal.
-  Settings applied in a running session go back to the previous ones on any
-  opening error, a busy card included, on the card by its name. If the card
-  of those settings is the one that was playing and it is gone, nam-tui waits
-  for it instead, and tries the new settings when it is back. A second
-  command for settings already taken keeps the wait, or reopens the same
-  session when one is running.
-  `--headless` prints the waiting and back lines on stderr.
+  `EngineState::Waiting` and probes `/proc/asound` every 500 ms for the card id,
+  since the card number can change. When the card is back it resumes the same
+  session with the same model, IR and settings; a card held by another program
+  is waited for too, and `Quit` or `Reconfigure` leaves the wait. Opening errors
+  are sorted by code: ENODEV, ENXIO, ENOENT, EBUSY, EAGAIN, EACCES and EPERM
+  keep waiting with the settings being tried; anything else, `AppError::Audio`
+  included, is a refusal. A refusal restores only the last session that got past
+  set-up, on its own card, waiting for it when absent. A card number seen when a
+  session ran keeps meaning that card by name, as long as no other card plays;
+  once another card plays, the numbers seen for the first one are forgotten, and
+  a number means the card that has it now. A device given by name is never
+  rewritten. The first opening gets one try: any error is fatal, an absent or
+  busy card included. Later, the last good settings are tried at most three
+  times in a row before a fatal error; an unavailable card in between does not
+  count as a refusal. Settings applied in a running session go back to the
+  previous ones on any opening error, a busy card included, on the card by its
+  name. If the card of those settings is the one that was playing and it is
+  gone, nam-tui waits for it instead, and tries the new settings when it is
+  back. A second command for settings already taken keeps the wait, or reopens
+  the same session when one is running. `--headless` prints the waiting and back
+  lines on stderr.
 - Late playback: the block is dropped, `playback_timeouts` is incremented and
   recovery goes through `recover_rt()`.
 - Every ALSA recovery goes through `Duplex::recover_rt()`, which suspends
@@ -624,6 +637,7 @@ telemetry shows it.
 - `src/text.rs`: cleaning text read from files before it is displayed.
 - `src/shared.rs`: state shared between threads, including the log ring.
 - `src/error.rs`, `src/version.rs`: error types, version and codename.
+- `src/panic_hook.rs`: what a panic does to the terminal, thread by thread.
 - `src/check.rs`: `--check`.
 - `src/system/`: the System page and the `--check` report: collectors, parsers,
   rules and the texts shown.
@@ -634,6 +648,9 @@ telemetry shows it.
   name in `/proc/asound`, since its number can change.
 - `src/audio/rate_check.rs`: the rate the card really runs at, measured
   outside real time.
+- `src/audio/trace.rs`: per-stage timers and `--trace`.
+- `src/audio/align.rs`: the delay that lines the bypass up with the processed
+  signal.
 - `src/audio/probe.rs`: the latency probe for `--measure-latency`, and the
   zero-sized `NoProbe` of normal sessions.
 - `src/audio/{gate,dsp,cab,convert,buffers}.rs`: gate, gain smoothing and
@@ -644,6 +661,7 @@ telemetry shows it.
   `build.rs`.
 - `src/nam/loader.rs`: loading outside real time, on the loader thread or,
   for `--render-wav`, directly.
+- `src/nam/model.rs`: model messages shared by the loader and the audio thread.
 - `src/nam/manager.rs`: model ownership, retirement queues, quality.
 - `src/ipc.rs`: SPSC queues split into single `Producer`/`Consumer` ends;
   UI/audio commands.

@@ -5,7 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::cli::Config;
 use crate::ipc::{AudioCommand, ModelPath};
 use crate::settings::Settings;
-use crate::ui::App;
+use crate::ui::{display_name, App};
 
 impl App {
     pub(super) fn open_preset_save(&mut self) {
@@ -95,12 +95,17 @@ impl App {
         self.rt_hardening = settings.rt_hardening;
         self.device = config.device.clone();
         self.audio_dirty = true;
+        let missing_model = match (&config.model, &settings.model) {
+            (None, Some(path)) => Some(display_name(path)),
+            _ => None,
+        };
         if let Some(path) = config.model {
             if let Some(model) = ModelPath::from_path(&path) {
                 if self.commands.push(AudioCommand::LoadModel(model)).is_err() {
                     self.status = "Command queue full: try again.".to_string();
                     return;
                 }
+                self.note_model_chosen(&path);
             }
         }
         let ir_error = if let Some(ir) = settings.ir.clone() {
@@ -117,11 +122,14 @@ impl App {
             self.clear_cab();
             None
         };
-        self.status = match ir_error {
-            Some(message) => format!(
-                "Preset loaded: {name}, without its IR: {message} (press a to apply the audio settings)"
-            ),
-            None => format!("Preset loaded: {name} (press a to apply the audio settings)"),
-        };
+        let mut status = format!("Preset loaded: {name}");
+        if let Some(model) = missing_model {
+            status.push_str(&format!(", without its model: {model} not found"));
+        }
+        if let Some(message) = ir_error {
+            status.push_str(&format!(", without its IR: {message}"));
+        }
+        status.push_str(" (press a to apply the audio settings)");
+        self.status = status;
     }
 }

@@ -54,7 +54,7 @@ the same file, bit for bit. Only the noise gate depends on `--period`: it
 measures the input once per block, so the period changes when it opens and
 closes.
 
-The model's input calibration and output normalisation are on or off as in the
+The model's input calibration and output normalization are on or off as in the
 settings or the preset; `--raw-model-gains` leaves both out. Samples beyond ±1.0
 are clipped, as the sound card would clip them, and counted in a warning. The
 output is not shifted back: the latency of the chain (resampler or oversampling,

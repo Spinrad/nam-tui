@@ -4,6 +4,17 @@ All dates are UTC. Format: Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.3.0-rc.2] - 2026-12-27 "Finländaren" (release candidate)
+
+### Changed
+
+- The documentation is brought up to date with what 0.3 contains: what a preset holds and when settings are saved, the roadmap, the architecture notes, and the latency figures of the README. The reconnection proposal, now implemented, is removed.
+
+### Fixed
+
+- A saved model or IR that is missing at start-up, for example on a drive that is not mounted, is no longer forgotten: nam-tui says that it is missing, starts without it and keeps it in the settings until another one is chosen.
+- Loading a preset whose model is gone says so, instead of reporting the preset as loaded while the previous model keeps playing.
+
 ## [0.3.0-rc.1] - 2026-12-27 "Finländaren" (release candidate)
 
 ### Changed
@@ -15,7 +26,7 @@ All dates are UTC. Format: Keep a Changelog.
 - Loading a preset saved with the cabinet off no longer turns it on, and a preset whose IR is missing no longer leaves the previous IR in place.
 - `--measure-latency` sets the Input and Output settings to 0 dB while it measures: with low ones, it missed the pulses and blamed the cables. It also refuses to give a result when the card runs more than 1% below the requested rate, instead of printing wrong times.
 - When the model reloads faster than the screen refreshes, a change of Calibrate input, Normalise output or Interface level made meanwhile is applied, instead of waiting for the next model.
-- A card unplugged while nam-tui tries its formats is always waited for, even if it had refused a format just before.
+- During a session, a card unplugged while nam-tui tries its formats is waited for, even if it had refused a format just before.
 
 ## [0.3.0-dev.7] - 2026-12-26 "Finländaren" (pre-release)
 
@@ -360,7 +371,8 @@ Pre-release of 0.3 "Finländaren": it works on our machine, it is not finished. 
 
 - First version (unpublished).
 
-[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-rc.1...HEAD
+[Unreleased]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-rc.2...HEAD
+[0.3.0-rc.2]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-rc.1...v0.3.0-rc.2
 [0.3.0-rc.1]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.7...v0.3.0-rc.1
 [0.3.0-dev.7]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.6...v0.3.0-dev.7
 [0.3.0-dev.6]: https://github.com/Spinrad/nam-tui/compare/v0.3.0-dev.5...v0.3.0-dev.6

@@ -15,8 +15,8 @@ To run the release binary:
 - libasound: `sudo apt install libasound2t64` on Ubuntu 24.04 and Debian 13,
   `sudo dnf install alsa-lib` on Fedora;
 - `curl` to download a release: `sudo apt install curl` on Ubuntu and Debian;
-- a hardware ALSA device, and a user allowed to use real-time scheduling and to
-  lock memory (see [below](#real-time-permissions)).
+- a hardware ALSA device; the right to use real-time scheduling and to lock
+  memory is recommended, not required (see [below](#real-time-permissions)).
 
 Quick check:
 
@@ -50,7 +50,8 @@ sudo udevadm control --reload &&
   sudo udevadm trigger --name-match=cpu_dma_latency
 ```
 
-The CPU uses a little more power while nam-tui runs, and none once it stops.
+The CPU uses a little more power while nam-tui runs, and goes back to normal
+once it stops.
 
 On a Debian installed with a root password, your user may not be allowed to use
 `sudo`. Become root with `su -`, then run the commands of this page that start
@@ -63,23 +64,22 @@ Log out and back in (if `ulimit -r` still shows 0, reboot), then check: `ulimit
 nam-tui still runs: it falls back to normal scheduling, with a higher risk of
 xruns, and says so in its log (`l`). `--no-rt` asks for normal scheduling from
 the start. Like every command-line option except `--device`, it applies to that
-session only.
-With a memlock limit other than `unlimited`, it runs without locking memory and
-says so in its log (`l`).
+session only. With a memlock limit other than `unlimited`, nam-tui runs without
+locking memory and says so in its log too.
 
 ## Install from a release
 
-For 0.3.0-rc.1. Replace `<CARD>` with your card's name, the one in brackets in
+For 0.3.0-rc.2. Replace `<CARD>` with your card's name, the one in brackets in
 the output of `--list-devices`, for example `U192k` for a Behringer UMC202HD.
-For 0.2.1, replace every `0.3.0-rc.1` below with `0.2.1`, and give `--device`
+For 0.2.1, replace every `0.3.0-rc.2` below with `0.2.1`, and give `--device`
 the full name, such as `hw:CARD=U192k,DEV=0`: 0.2.1 does not take short names.
 
 ```sh
-curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.1/nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz
-curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.1/nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz.sha256
-sha256sum -c nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz.sha256
-tar -xzf nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz
-cd nam-tui-0.3.0-rc.1-linux-x86_64
+curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.2/nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz
+curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.2/nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz.sha256
+sha256sum -c nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz.sha256
+tar -xzf nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz
+cd nam-tui-0.3.0-rc.2-linux-x86_64
 ./nam-tui --list-devices
 ./nam-tui --check --device <CARD>
 mkdir -p ~/.local/share/nam/models
@@ -93,7 +93,8 @@ step 3, for IRs and other folders.
 
 `run.sh` checks the CPU flags that x86-64-v3 adds (AVX2, FMA and the others),
 runs `--check`, then starts nam-tui with `--rt-hardening`, even if the check
-reported a problem. The PM QoS request of `--rt-hardening` needs write access to
+reported a problem. It runs from its own folder, so give `--model` a full path.
+The PM QoS request of `--rt-hardening` needs write access to
 `/dev/cpu_dma_latency`, usually reserved to root (see the [real-time
 permissions](#real-time-permissions)): without it, the Audio page shows `failed:
 PM QoS` and nam-tui runs on. Published archives also contain `SHA256SUMS` for
@@ -133,15 +134,16 @@ Check out its tag, then build as above. Each tag carries its own README and
 toolchain file.
 
 ```sh
-git checkout v0.2.1      # or v0.3.0-rc.1
+git checkout v0.2.1      # or v0.3.0-rc.2
 cargo build --release
 ```
 
 ### Rebuilding a release
 
 Each published release can be rebuilt from its tag. Release binaries are built
-twice and must match to the last byte, so your build should give the same
-binary:
+twice on the same system and must match to the last byte. On Ubuntu 24.04 with
+the same GCC (13.3.0 for the current releases), your build should match too; on
+another distribution, it may differ:
 
 ```sh
 scripts/build-release.sh --list     # releases you can build

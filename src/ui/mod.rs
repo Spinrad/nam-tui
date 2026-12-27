@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -124,6 +124,16 @@ struct ReplacedFields {
     rt_hardening: bool,
     model: bool,
     model_search_paths: bool,
+}
+
+/// What the saved settings named and this session started without.  The
+/// settings keep it until the user chooses something else.
+#[derive(Default)]
+struct MissingAtStart {
+    model: bool,
+    /// The model playing in its place.
+    fallback_model: Option<PathBuf>,
+    ir: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -295,6 +305,13 @@ pub(crate) struct App {
     housekeeping_attempts: u8,
     dsp_history: VecDeque<u64>,
     model_gain_reload_request: Option<GainReloadRequest>,
+    missing_at_start: MissingAtStart,
+}
+
+/// A file name from the settings, made safe to show.
+fn display_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    clean_text(&name.to_string_lossy(), usize::MAX)
 }
 
 impl App {
@@ -412,6 +429,7 @@ impl App {
             housekeeping_attempts: 0,
             dsp_history: VecDeque::with_capacity(120),
             model_gain_reload_request: None,
+            missing_at_start: MissingAtStart::default(),
         };
         app.reload_models(false);
         app.status = if app.models.is_empty() {
@@ -429,7 +447,46 @@ impl App {
             app.load_ir_path(path, ir_normalize);
             app.engine.controls.set_cab_enabled(enabled);
         }
+        app.note_missing_at_start();
         app
+    }
+
+    /// Says which saved model or IR this session starts without, and marks
+    /// them so that the settings keep them.
+    fn note_missing_at_start(&mut self) {
+        let mut kinds = Vec::new();
+        let mut names = Vec::new();
+        if let Some(path) = &self.stored_settings.model {
+            if !self.cli_overrides.model && self.config.model.is_none() {
+                self.missing_at_start.model = true;
+                self.missing_at_start.fallback_model = lock(&self.engine.desired_model).clone();
+                kinds.push("model");
+                names.push(display_name(path));
+                self.engine
+                    .log(format!("Saved model not found: {}", path.display()));
+            }
+        }
+        if let Some(path) = &self.stored_settings.ir {
+            self.missing_at_start.ir = self.cab_path.is_none();
+            if self.config.initial_ir.is_none() {
+                kinds.push("IR");
+                names.push(display_name(path));
+                self.engine
+                    .log(format!("Saved IR not found: {}", path.display()));
+            }
+        }
+        if !kinds.is_empty() {
+            self.status = format!(
+                "Saved {} not found: {}; the {} kept.",
+                kinds.join(" and "),
+                names.join(", "),
+                if kinds.len() == 1 {
+                    "setting is"
+                } else {
+                    "settings are"
+                }
+            );
+        }
     }
 
     /// Logs a card that came back, once, from the reconnect counter.
@@ -716,6 +773,16 @@ impl App {
             settings.model = stored.model;
             settings.model_basename = stored.model_basename;
             settings.model_hash = stored.model_hash;
+        }
+        if self.missing_at_start.model
+            && *lock(&self.engine.desired_model) == self.missing_at_start.fallback_model
+        {
+            settings.model = self.stored_settings.model.clone();
+            settings.model_basename = self.stored_settings.model_basename.clone();
+            settings.model_hash = self.stored_settings.model_hash.clone();
+        }
+        if self.missing_at_start.ir {
+            settings.ir = stored.ir;
         }
         settings.model_search_paths = Self::saved_value(
             settings.model_search_paths,

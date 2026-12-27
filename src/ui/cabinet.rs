@@ -89,6 +89,7 @@ impl App {
             .is_ok()
         {
             self.cab_path = Some(path);
+            self.missing_at_start.ir = false;
             self.cab_normalize = normalize;
             self.cab_latency = latency;
             self.cab_clearing = false;
@@ -104,6 +105,7 @@ impl App {
     pub(super) fn clear_cab(&mut self) {
         if self.cab_requests.push(CabCommand::Clear).is_ok() {
             self.cab_path = None;
+            self.missing_at_start.ir = false;
             self.cab_latency = 0;
             self.cab_clearing = true;
             self.status = "Cabinet: fading out…".to_string();

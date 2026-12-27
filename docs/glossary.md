@@ -19,7 +19,7 @@ also called a capture. nam-tui plays models; it does not train them.
 IR.
 
 **IR, cabinet.** An impulse response: a short WAV file that captures how a
-speaker cabinet and its microphone colour the sound. nam-tui's cabinet
+speaker cabinet and its microphone color the sound. nam-tui's cabinet
 applies it after the model.
 
 **DI, reamping.** A DI track is a recording of the guitar alone, before any
@@ -61,8 +61,9 @@ some CPUs. Giving one of them to the audio thread (`--rt-cpu`) leaves it alone
 with the audio.
 
 **Governor.** The kernel's policy for the CPU frequency. `performance` keeps it
-high; `schedutil` and `powersave` lower it when the CPU is idle, and raising it
-again takes time.
+high; `schedutil` lowers it when the CPU is idle, and raising it again takes
+time; `powersave` does the same with some drivers and stays at the lowest
+frequency with the others.
 
 **C-states, PM QoS.** C-states are the CPU's sleep states: the deeper, the
 longer it takes to wake up. A PM QoS request (`/dev/cpu_dma_latency`) asks the
@@ -85,20 +86,21 @@ xrun being reported.
 **dBFS.** Decibels relative to full scale: 0 dBFS is the loudest level a
 digital signal can carry, and every other level is negative.
 
-**dBu.** A unit of analogue voltage level. The dBu of an interface at
+**dBu.** A unit of analog voltage level. The dBu of an interface at
 0 dBFS says which voltage its full digital scale stands for.
 
-**Input calibration, output normalisation.** Two gains computed from a
+**Input calibration, output normalization.** Two gains computed from a
 model's metadata: the first depends on your interface's level in dBu (12 dBu
 unless you set Interface level on the Amp page), the second brings the model
 to a loudness of −18 dB. Both can be turned off on the Amp page.
 
-**Oversampling.** Running the model at two or four times the sample rate,
-to reduce aliasing, at a higher CPU cost and a little more latency.
+**Oversampling.** Running the model at two or four times its sample rate. It
+reduces aliasing, but it can also change the sound and the level of the model;
+it costs more CPU and adds a little latency.
 
 **Slimmable model, quality.** Some models can run a smaller version of
 themselves. The quality setting chooses how small, and adaptive compute can
-lower it when the CPU is short.
+lower it when the CPU cannot keep up.
 
 **Noise gate.** Silences the input below a threshold, to cut hum and hiss
 between notes.
@@ -106,5 +108,5 @@ between notes.
 **Bypass.** Lets the dry guitar through, without the model and the cabinet,
 delayed so that it stays in time.
 
-**Preset.** A saved set of settings (model, IR, gains, gate and the rest),
-saved on the Presets page.
+**Preset.** A saved copy of all the settings (model, IR, gains, gate, card,
+latency and the rest), made on the Presets page.

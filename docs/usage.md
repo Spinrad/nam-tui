@@ -35,9 +35,10 @@ in the [glossary](glossary.md).
    ```
 
 3. Put your models in `~/.local/share/nam/models` and your IRs in
-   `$XDG_DATA_HOME/nam/irs` (by default `~/.local/share/nam/irs`). To use
-   other folders, give `--models-dir` and `--ir-dir`: they replace these ones,
-   and can be repeated. Create them first:
+   `$XDG_DATA_HOME/nam/irs` (by default `~/.local/share/nam/irs`). To use other
+   folders, give `--models-dir` and `--ir-dir`: they replace these ones, and can
+   be repeated. Subfolders are searched too, but symbolic links inside these
+   folders are ignored: give the real folder instead. Create them first:
 
    ```sh
    mkdir -p ~/.local/share/nam/models \
@@ -57,19 +58,30 @@ in the [glossary](glossary.md).
 
    nam-tui listens to channel 0, the first input of the interface. Channels
    count from 0: if your guitar is in the second input, choose 1 on the Audio
-   page (`Channel`), or start with `--input-channel 1`. The header shows the
-   channel in use (`ch0`, `ch1`…).
+   page (`Channel`) and press `a`. If nam-tui says that this channel is invalid,
+   start it with `--input-channel 1`. The header shows the channel in use
+   (`ch0`, or `channel 0` in a small terminal).
 
 ## Settings
 
 Settings are saved in `~/.config/nam-tui/settings.json` and presets in
 `~/.config/nam-tui/presets/` (or under `$XDG_CONFIG_HOME`). What you change in
-the interface is saved; options given on the command line apply to that session
-only, except the device. To start again from the defaults, delete
+the interface is saved when you quit (on the Audio page, press `a` first, or the
+change is lost); options given on the command line apply to that session only,
+except the device. To start again from the defaults, quit nam-tui, then delete
 `settings.json`.
 
-Presets hold the model, the IR, the gains, the gate, and the real-time and
-latency settings.
+If the saved model or IR is missing at start-up (on a drive that is not mounted,
+for example), nam-tui says so and starts with the first model of its folders, in
+name order, and no IR. Your settings keep the missing file until you choose
+another one.
+
+A preset holds all these settings: the model, the IR, the sound settings, but
+also the card, the period, the buffer and the real-time settings. Loading one
+changes the sound at once; the card, the input channel, the latency and the
+real-time settings wait until you press `a`. If the model file of a preset is
+gone, nam-tui looks for one with the same name in the model folders; if there is
+none, it says so and the current model keeps playing.
 
 ## Interface
 
@@ -92,7 +104,7 @@ The help (`?`) explains each pair of numbers.
 | `b` or `Space` | Toggle bypass |
 | `m` | Choose a model |
 | `Ctrl-O` | In the model or IR list: open a file from any folder |
-| `s` | Save a preset (Presets page) |
+| `s` | Save a preset (Presets page); an existing preset with the same name is replaced without asking |
 | `r` or `F5` | Rescan the model directories; on the System page, `r` refreshes the report |
 | `l` | Read the log |
 | `?` | Help |
@@ -114,7 +126,7 @@ the next start, like one from the list.
 The minimum terminal size is 60 × 18. Every state is also written as text, so
 the interface works on the Linux console and with `NO_COLOR` set, with one
 exception: below 78 columns the clip counters are left out, and a clip shows
-only as the colour of the level.
+only as a level of +0.0 dB or more.
 
 ### The Model page
 
@@ -133,9 +145,8 @@ field cannot scramble your terminal.
 
 - **DSP page**: the noise gate; Standard or Fast activations (Standard uses the
   exact activation functions, Fast cheaper approximations); 2× or 4×
-  oversampling; and, for slimmable models, the quality, which adaptive compute
-  can lower when the CPU is short, under the ceiling you set, unless you lock
-  it.
+  oversampling; and, for slimmable models, the quality: you set the ceiling, and
+  adaptive compute can go lower when the CPU cannot keep up, unless you lock it.
 - **Cabinet page**: a `.wav` impulse response, with optional normalization.
 - **Bypass** crossfades in 10 ms with a dry signal aligned on the processed one.
 
@@ -147,7 +158,7 @@ you can make it while you play.
 nam-tui applies two gains read from each model's metadata: an input gain
 computed for the level your interface reaches at 0 dBFS (12 dBu unless you set
 Interface level on the Amp page, or `--interface-dbu`), and an output
-normalisation to a loudness of −18 dB. Both are on by default; Calibrate input
+normalization to a loudness of −18 dB. Both are on by default; Calibrate input
 and Normalise output, on the same page, turn them off. The Model page shows what
 is applied; the Input and Output settings of the Amp page come on top. On one
 collection of 136 recent `.nam` files, measured in December 2026 (the files are
@@ -158,26 +169,24 @@ the sound, not only the volume. Other NAM hosts may apply different gains, or
 none, so the same model can sound different there.
 
 Interface level, on the Amp page (or `--interface-dbu`), is the level in dBu
-that your interface reaches at 0 dBFS, from −60 to 60. It sets how hard the
-model is driven, so it changes the sound, not only the volume. An interface's
-manual may give it as the maximum input level, for one position of the gain
-knob: it changes when you turn that knob. At 12 dBu, the default, nothing
-changes.
+that your interface reaches at 0 dBFS, from −60 to 60. An interface's manual may
+give it as the maximum input level, for one position of the gain knob: it
+changes when you turn that knob. 12 dBu is the level nam-tui assumes by default.
 
 ## Real time
 
 With the [permissions](install.md#real-time-permissions) in place, the audio
 thread runs under SCHED_FIFO with its memory locked. `--rt-hardening` adds more
-through nam-rs: audio core selection and pinning, PM QoS, transparent huge pages
-off. The Audio page shows which of these steps the session actually got.
-`--rt-cpu N` chooses the audio core yourself.
+through NeuralAmpModeler-rs (nam-rs): audio core selection and pinning, PM QoS,
+transparent huge pages off. The Audio page shows which of these steps the
+session actually got. `--rt-cpu N` chooses the audio core yourself.
 
 Once the audio thread runs in real time, it does not allocate, lock, log or
-touch the disk; the one exception is a refused `SCHED_FIFO`, logged after the
-thread has fallen back to normal scheduling. The `Audio alloc` counter in the
-header shows any Rust allocation at run time, because nobody here takes a bot's
-word for it. How this is checked, and what the checks cannot see: [How we know
-it works](engineering.md).
+touch the disk. If `SCHED_FIFO` is refused, the thread stays in normal
+scheduling and logs it once. The `Audio alloc` counter in the header shows any
+Rust allocation at run time, because nobody here takes a bot's word for it. How
+this is checked, and what the checks cannot see: [How we know it
+works](engineering.md).
 
 Unless `--no-rt` is given, memory is locked when the memlock limit is unlimited.
 With a lower limit, nam-tui does not lock it and says why in its log (`l`),
@@ -192,7 +201,8 @@ The main options:
 
 ```text
 --device <CARD>      Sound card: name, number or hw: PCM (see --list-devices)
---period N           Period in frames (8-1024, default: 128)
+--period N           Period in frames (8-1024, default: 128); the buffer keeps
+                     its number of periods
 --buffer N           Buffer in frames (default: 256, 2-8 periods)
 --periods N          Instead of --buffer: buffer = period × N (2-8)
 --model PATH         Initial model
@@ -239,8 +249,10 @@ lists every option.
 ## Good to know
 
 - If the card is unplugged during a session, nam-tui waits and resumes the same
-  session when it comes back, with the same model and IR. A card that comes
-  back held by another program (a sound server, for example) is waited for too.
+  session when it comes back, with the same model and IR. A card that comes back
+  held by another program (a sound server, for example) is waited for too. At
+  start-up, nam-tui does not wait: if the card is missing, busy or refused,
+  quit, fix the cause and start again.
 - Only a card that really ran is saved. The card picker on the Audio page saves
   it by name, so plugging in another audio device does not send nam-tui to the
   wrong card.

@@ -8,13 +8,14 @@
 [![Stable](https://img.shields.io/github/v/release/Spinrad/nam-tui?label=stable)](https://github.com/Spinrad/nam-tui/releases/latest)
 [![Pre-release](https://img.shields.io/github/v/release/Spinrad/nam-tui?include_prereleases&label=pre-release)](https://github.com/Spinrad/nam-tui/releases)
 
-nam-tui plays [Neural Amp Modeler](https://github.com/sdatkinson/neural-amp-modeler)
-models in a Linux terminal. It runs the
-[NeuralAmpModeler-rs](https://github.com/fabiohl/NeuralAmpModeler-rs) engine on a
-real-time thread and talks to the sound card directly through ALSA (`hw:`), with
-no JACK, PipeWire or PulseAudio in between. The goal is a small, measurable
-guitar processor that exposes the engine's options and the Linux real-time
-settings around it.
+nam-tui plays [Neural Amp
+Modeler](https://github.com/sdatkinson/neural-amp-modeler) models in a Linux
+terminal. It runs the
+[NeuralAmpModeler-rs](https://github.com/fabiohl/NeuralAmpModeler-rs) engine
+(nam-rs for short) on a real-time thread and talks to the sound card directly
+through ALSA (`hw:`), with no JACK, PipeWire or PulseAudio in between. The goal
+is a small, measurable guitar processor that exposes the engine's options and
+the Linux real-time settings around it.
 
 nam-tui is a learning project: a way to understand real-time audio, Linux
 scheduling, Neural Amp Modeler and Rust by building a guitar processor that aims
@@ -34,10 +35,10 @@ What is checked, and how to check it again: [How we know it works](docs/engineer
 
 | Version | Channel | What's in it | Files |
 |---|---|---|---|
-| [**0.3.0-rc.1**](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0-rc.1) "Finländaren" | Release candidate | What 0.3.0 will be, unless a bug turns up: only fixes go in from here. This one fixes presets that turned the cabinet back on, `--measure-latency` with low gains, and the gaps in the installation guide. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.1/nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.1/nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz.sha256) |
+| [**0.3.0-rc.2**](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0-rc.2) "Finländaren" | Release candidate | What 0.3.0 will be, unless a bug turns up: only fixes go in from here. This one no longer forgets a saved model or IR that is missing at start-up, says when a preset's model is gone, and comes with reviewed documentation. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.2/nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.2/nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz.sha256) |
 | [**0.2.1**](https://github.com/Spinrad/nam-tui/releases/tag/v0.2.1) "El Finlandés" | Stable | Settled, but it still clicks when you change the cabinet IR. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.2.1/nam-tui-0.2.1-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.2.1/nam-tui-0.2.1-linux-x86_64.tar.gz.sha256) |
 
-**0.3.0-rc.1** is the version this README describes, and the quickest way to
+**0.3.0-rc.2** is the version this README describes, and the quickest way to
 find out what your kernel really thinks of you. **0.2.1** is the one to take if
 you want something settled; its own README is
 [here](https://github.com/Spinrad/nam-tui/blob/v0.2.1/README.md). Older
@@ -86,12 +87,12 @@ Every page is also available as plain text in
 
 - Plays `.nam` and `.namb` models (WaveNet, LSTM, slimmable containers…), with a
   cabinet IR, a noise gate, and optional 2× or 4× oversampling.
-- Changes model, IR, oversampling and bypass while you play, with crossfades
-  tested for jumps and replayed audio.
+- Changes model, IR and bypass while you play, with crossfades tested for jumps
+  and replayed audio; an oversampling change goes through a very short silence.
 - Shows what a model declares, what it costs, and the gains applied to it, and
   says so when the file declares nothing.
 - Keeps your settings and presets, remembers the card, and resumes the session
-  when it is unplugged and back.
+  when an unplugged card comes back.
 - Runs its audio thread in real time, with no allocation, lock or disk access in
   its loop; a counter in the header shows any Rust allocation.
 - Reads your kernel and hardware (`--check`, System page) and says what stands
@@ -101,21 +102,19 @@ Every page is also available as plain text in
   two cables, `--trace` shows where each block's time goes.
 - [Renders a WAV file](docs/render.md) through the same chain, without a sound
   card.
-- Works in a desktop terminal and on the Linux console, from 60 × 18, and honors
-  `NO_COLOR`.
+- Works in a desktop terminal and on the Linux console, from 60 × 18, and
+  respects `NO_COLOR`.
 
 How fast is it? On the one interface we own, a UMC202HD, about 12 ms from the
 guitar input to the output with a period of 64 frames, converters included, and
-7.6 ms with 32.
-The model adds less than 0.1 ms to what the interface, its driver and the period
-cost, without an IR or oversampling:
-[the measurement](docs/hardware-testing.md#measured-latency).
+7.6 ms with 32. Bypassed or through the model, without an IR or oversampling,
+the result is the same within 0.1 ms: [the
+measurement](docs/hardware-testing.md#measured-latency).
 
 ## Before you install
 
 - Release binaries are for Linux on x86_64 only: kernel 6.3 or later, glibc 2.39
-  and an x86-64-v3 CPU (AVX2, FMA…). An aarch64 build, for the Raspberry Pi, is
-  planned.
+  or later and an x86-64-v3 CPU (AVX2, FMA…). There is no aarch64 build yet.
 - A sound card nam-tui can have to itself: it opens the hardware directly.
 - 48 kHz, one input. Models at other sample rates (8 kHz to 176.4 kHz) are
   resampled.
@@ -131,11 +130,11 @@ details, see [Installing](docs/install.md)), with your interface plugged in:
 
 ```sh
 sudo apt install libasound2t64 curl
-curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.1/nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz
-curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.1/nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz.sha256
-sha256sum -c nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz.sha256
-tar -xzf nam-tui-0.3.0-rc.1-linux-x86_64.tar.gz
-cd nam-tui-0.3.0-rc.1-linux-x86_64
+curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.2/nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz
+curl -LO https://github.com/Spinrad/nam-tui/releases/download/v0.3.0-rc.2/nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz.sha256
+sha256sum -c nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz.sha256
+tar -xzf nam-tui-0.3.0-rc.2-linux-x86_64.tar.gz
+cd nam-tui-0.3.0-rc.2-linux-x86_64
 ./nam-tui --list-devices
 ```
 
@@ -154,19 +153,19 @@ Replace `/path/to/your/models` with the folder that holds your `.nam` files
 name, the one in brackets in the output of `--list-devices`, such as `U192k`:
 
 ```sh
-cd nam-tui-0.3.0-rc.1-linux-x86_64
+cd nam-tui-0.3.0-rc.2-linux-x86_64
 mkdir -p ~/.local/share/nam/models
 cp /path/to/your/models/*.nam* ~/.local/share/nam/models/
 ./run.sh --device <CARD>
 ```
 
 `Tab` changes page, the arrows select and adjust, `m` opens the model list, `?`
-shows the help and `q` quits. The guitar goes in the first input;
-[the second one](docs/usage.md#first-start) works too. The sound comes out of
-the interface, not of the computer's speakers. A model of an amp alone also
-needs a cabinet IR, a short `.wav` file, or it sounds harsh; a "full rig" model
-does not. If the card is busy or you hear nothing, see
-[Troubleshooting](docs/troubleshooting.md).
+shows the help and `q` quits. The guitar goes in the first input; [the second
+one](docs/usage.md#first-start) works too. The sound comes out of the interface,
+not of the computer's speakers. A model of an amp alone also needs a cabinet IR
+(a short `.wav` file), or it sounds harsh; a "full rig" model does not. [First
+start](docs/usage.md#first-start) says where to put IRs. If the card is busy or
+you hear nothing, see [Troubleshooting](docs/troubleshooting.md).
 
 To build it yourself, see [Build from source](docs/install.md#build-from-source).
 
@@ -189,7 +188,7 @@ To build it yourself, see [Build from source](docs/install.md#build-from-source)
 - [How we know it works](docs/engineering.md)
 - [Architecture](docs/architecture.md)
 - [Hardware test protocol](docs/hardware-testing.md) and results
-- [Every screen as text](docs/screenshot.txt)
+- [Every page as text](docs/screenshot.txt)
 - [Technical references](docs/references.md)
 - [Licensing](docs/licensing.md)
 - [Roadmap](docs/ROADMAP.md)
@@ -211,9 +210,8 @@ checks the diffs and says no a lot. What keeps it honest is not trust:
 - audio output is checked against golden files at 1e-6, and nobody may
   regenerate them because the numbers looked inconvenient;
 - before a release goes out, a reviewer that has never seen how it was made
-  reads it blind, and another one audits the documentation. For 0.3.0-dev.3,
-  the blind reviews found five bugs over three rounds, all fixed before
-  release;
+  reads it blind, and another one audits the documentation. The blind review of
+  0.3.0-dev.7 led to the fixes listed under 0.3.0-rc.1 in the changelog;
 - releases are built twice and must match to the last byte. Faith is not a
   build system.
 
@@ -245,8 +243,8 @@ nam-tui is distributed under the **BSD 3-Clause** license (see `LICENSE`).
   nam-tui.
 - libasound is linked dynamically (LGPL-2.1-or-later).
 
-Direct dependencies are listed in `THIRD_PARTY_NOTICES.md`. The license texts
-of the Rust dependencies, transitive ones included and build-only or test-only
-ones excluded, are in `THIRD_PARTY_LICENSES.md`, with the NOTICE files they
-ship. Every Rust dependency is in `Cargo.lock` and in the SBOM of the
-published archive.
+Direct dependencies are listed in `THIRD_PARTY_NOTICES.md`. The license texts of
+the Rust dependencies, transitive ones included and build-only or test-only ones
+excluded, are in `THIRD_PARTY_LICENSES.md`, with the NOTICE files they ship.
+`Cargo.lock` lists every Rust dependency; the SBOM of the published archive
+lists the ones used to build it.

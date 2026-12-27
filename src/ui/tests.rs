@@ -1685,6 +1685,177 @@ fn load_preset_with_a_valid_ir_keeps_the_loaded_status() {
 }
 
 #[test]
+fn load_preset_with_a_missing_model_says_so() {
+    let preset_dir = TempDir::new("preset-missing-model");
+    let model_dir = TempDir::new("preset-missing-model-files");
+    Settings {
+        model: Some(model_dir.path().join("gone.nam")),
+        model_basename: Some("gone.nam".to_string()),
+        ..Settings::default()
+    }
+    .save_preset(Some(preset_dir.path()), "gone")
+    .expect("save preset");
+
+    let (mut app, mut audio, _ir_dir) = app_with_presets(preset_dir.path());
+    app.load_preset(0);
+
+    assert_eq!(
+        app.status,
+        "Preset loaded: gone, without its model: gone.nam not found (press a to apply the audio settings)"
+    );
+    assert!(audio.commands.pop().is_none());
+}
+
+/// An app started from settings whose model and IR are on a drive that is not
+/// mounted, with `fallback` playing instead.
+fn app_with_missing_files(dir: &Path, fallback: &Path) -> (App, AudioQueues, Settings) {
+    let stored = Settings {
+        model: Some(dir.join("unmounted/amp.nam")),
+        model_basename: Some("amp.nam".to_string()),
+        model_hash: Some("0123".to_string()),
+        ir: Some(dir.join("unmounted/cab.wav")),
+        cab_enabled: true,
+        ..Settings::default()
+    };
+    let engine = Arc::new(EngineShared::new());
+    engine.telemetry.set_engine_state(EngineState::Running);
+    *lock(&engine.desired_model) = Some(fallback.to_path_buf());
+    stored.apply_to_controls(&engine.controls);
+    let (ui, audio, _) = split_queues();
+    let mut config = Config {
+        models_dirs: vec![dir.join("models")],
+        ir_dirs: isolated_ir_dirs(),
+        ..Config::default()
+    };
+    stored.apply_to_config(&mut config);
+    let app = App::new(engine, ui, config, Vec::new(), None, stored.clone());
+    (app, audio, stored)
+}
+
+#[test]
+fn a_model_and_an_ir_missing_at_start_are_reported_and_kept() {
+    let dir = TempDir::new("missing-at-start");
+    let fallback = dir.path().join("other.nam");
+    std::fs::write(&fallback, b"x").expect("model");
+    let (mut app, _audio, stored) = app_with_missing_files(dir.path(), &fallback);
+
+    assert_eq!(
+        app.status,
+        "Saved model and IR not found: amp.nam, cab.wav; the settings are kept."
+    );
+    let saved = app.current_settings();
+    assert_eq!(saved.model, stored.model);
+    assert_eq!(saved.model_basename, stored.model_basename);
+    assert_eq!(saved.model_hash, stored.model_hash);
+    assert_eq!(saved.ir, stored.ir);
+    assert!(saved.cab_enabled);
+}
+
+#[test]
+fn a_model_that_is_there_or_replaced_by_the_command_line_is_not_reported() {
+    let dir = TempDir::new("not-missing");
+    let present = dir.path().join("present.nam");
+    std::fs::write(&present, b"x").expect("model");
+    let gone = dir.path().join("gone.nam");
+    for (saved, from_command_line) in [(&present, false), (&gone, true)] {
+        let stored = Settings {
+            model: Some(saved.clone()),
+            ..Settings::default()
+        };
+        let engine = Arc::new(EngineShared::new());
+        *lock(&engine.desired_model) = Some(present.clone());
+        let (ui, _audio, _) = split_queues();
+        let config = Config {
+            model: Some(present.clone()),
+            ir_dirs: isolated_ir_dirs(),
+            cli_overrides: CliOverrides {
+                model: from_command_line,
+                ..CliOverrides::default()
+            },
+            ..Config::default()
+        };
+        let app = App::new(engine, ui, config, Vec::new(), None, stored);
+        assert!(!app.missing_at_start.model);
+        assert!(!app.status.contains("not found"), "{}", app.status);
+    }
+}
+
+#[test]
+fn a_model_chosen_after_a_missing_one_is_saved() {
+    let dir = TempDir::new("missing-then-chosen");
+    let fallback = dir.path().join("other.nam");
+    let chosen = dir.path().join("chosen.nam");
+    std::fs::write(&fallback, b"x").expect("model");
+    std::fs::write(&chosen, b"y").expect("model");
+    let (mut app, _audio, _) = app_with_missing_files(dir.path(), &fallback);
+    // The loader accepted another model.
+    *lock(&app.engine.desired_model) = Some(chosen.clone());
+    assert_eq!(app.current_settings().model, Some(chosen));
+
+    // The one already playing, chosen on purpose.
+    let (mut app, _audio, _) = app_with_missing_files(dir.path(), &fallback);
+    assert!(app.request_model_load(&fallback, "other"));
+    assert_eq!(app.current_settings().model, Some(fallback.clone()));
+
+    // The one already playing, called by a preset.
+    let presets = dir.path().join("presets");
+    Settings {
+        model: Some(fallback.clone()),
+        ..Settings::default()
+    }
+    .save_preset(Some(&presets), "other")
+    .expect("save preset");
+    let (mut app, _audio, _) = app_with_missing_files(dir.path(), &fallback);
+    app.preset_dir = Some(presets);
+    app.presets = vec!["other".to_string()];
+    app.load_preset(0);
+    assert_eq!(app.current_settings().model, Some(fallback));
+}
+
+#[test]
+fn an_ir_chosen_or_removed_after_a_missing_one_is_saved() {
+    let dir = TempDir::new("missing-ir-then-chosen");
+    let fallback = dir.path().join("other.nam");
+    std::fs::write(&fallback, b"x").expect("model");
+    let wav = dir.path().join("new.wav");
+    write_test_wav(&wav);
+    let (mut app, _audio, _) = app_with_missing_files(dir.path(), &fallback);
+    assert!(app.load_ir_path(wav, false));
+    let saved = app.current_settings().ir.expect("an IR");
+    assert!(saved.ends_with("new.wav"));
+
+    let (mut app, _audio, _) = app_with_missing_files(dir.path(), &fallback);
+    app.clear_cab();
+    assert_eq!(app.current_settings().ir, None);
+}
+
+#[test]
+fn an_unreadable_ir_at_start_is_kept_in_the_settings() {
+    let dir = TempDir::new("unreadable-ir");
+    let wav = dir.path().join("broken.wav");
+    std::fs::write(&wav, b"not a wav").expect("file");
+    let stored = Settings {
+        ir: Some(wav.clone()),
+        ..Settings::default()
+    };
+    let (ui, _audio, _) = split_queues();
+    let mut config = Config {
+        ir_dirs: isolated_ir_dirs(),
+        ..Config::default()
+    };
+    stored.apply_to_config(&mut config);
+    let mut app = App::new(
+        Arc::new(EngineShared::new()),
+        ui,
+        config,
+        Vec::new(),
+        None,
+        stored,
+    );
+    assert_eq!(app.current_settings().ir, Some(wav));
+}
+
+#[test]
 fn missing_preset_sets_the_not_found_status() {
     let preset_dir = TempDir::new("missing-preset");
     let (mut app, _audio, _ir_dir) = app_with_presets(preset_dir.path());

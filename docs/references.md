@@ -55,7 +55,8 @@ What shaped nam-tui:
 - `snd_pcm_link()` synchronizes state transitions; on its own it does not prove
   a shared clock. nam-tui tries to link the streams and also works without it.
 - `snd_pcm_delay()` is the delay inside the ALSA buffer, not the ADC → DAC
-  latency. The interface shows it as a software estimate.
+  latency. The interface adds it to the block and the processing delays, and
+  shows the sum as a software estimate.
 - Interleaved read/write access (`snd_pcm_readi`/`snd_pcm_writei`) is used for
   now: one copy per direction, simple and verifiable code. MMAP access remains
   an experiment to measure.
@@ -94,12 +95,12 @@ the principles were kept.
 - [ALSA low latency howto](https://www.alsa-project.org/wiki/Low_latency_howto)
   (from the Linux 2.6 era; still useful for the concepts)
 
-Takeaways: SCHED_FIFO is requested with a configurable priority (70 by default,
-not a hard-coded 90) and PREEMPT_RT is not required. `mlockall()` is called only
-when real time is requested and the memlock limit is unlimited; otherwise the
-log says why memory was not locked. CPU latency PM QoS, CPU affinity and
-transparent huge pages are only changed with `--rt-hardening`. IRQ priorities,
-the CPU governor and kernel parameters are never changed by nam-tui.
+Takeaways: SCHED_FIFO is requested with a configurable priority (70 by default)
+and PREEMPT_RT is not required. `mlockall()` is called only when real time is
+requested and the memlock limit is unlimited; otherwise the log says why memory
+was not locked. CPU latency PM QoS, CPU affinity and transparent huge pages are
+only changed with `--rt-hardening`. IRQ priorities, the CPU governor and kernel
+parameters are never changed by nam-tui.
 
 - [A Preliminary Assessment of the Real-Time Capabilities of Real-Time Linux on Raspberry Pi 5](https://antonio.paolillo.be/publications/workshops/ecrtsOspert2024_dewit_rtlinux_paper.pdf)
   (Dewit, Paolillo, Goossens, OSPERT 2024) and its
@@ -108,11 +109,11 @@ the CPU governor and kernel parameters are never changed by nam-tui.
 On a Raspberry Pi 5 under full load for one hour (stress-ng and iperf3,
 cyclictest at a 100 µs interval and priority 99), the worst scheduling latency
 was 36.8 ms with the stock 6.6 kernel and 124 µs with PREEMPT_RT, neither of
-them tuned. 36.8 ms would underrun any buffer shorter than about 1,770 frames
-at 48 kHz; 124 µs is about a tenth of a 64-frame period. For an embedded
-target, PREEMPT_RT is a requirement. On any machine, a cyclictest run at
-nam-tui's own priority, idle and under load, gives the scheduling floor that
-nam-tui's worst block times are compared against.
+them tuned. 36.8 ms would underrun any buffer shorter than about 1,770 frames at
+48 kHz; 124 µs is about a tenth of a 64-frame period. On that board, only
+PREEMPT_RT kept the worst case within a small buffer. On any machine, a
+cyclictest run at nam-tui's own priority, idle and under load, gives the
+scheduling floor that nam-tui's worst block times are compared against.
 
 ## Terminal interface
 

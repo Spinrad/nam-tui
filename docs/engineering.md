@@ -12,7 +12,7 @@ repository that has no line here is a description, not a guarantee.
 | Changes to the sound do not go unnoticed. | Frozen audio references, compared sample by sample at 1e-6. | `cargo test --locked` |
 | The processed and the dry signal line up. | Models with a known delay (`Linear` fixtures) and Dirac impulse responses at 48 and 44.1 kHz: the announced latency equals the measured delay, for every oversampling mode and through the resampler. | `cargo test --locked` |
 | `--render-wav` runs the chain of a session. | It drives the same block processing as the audio thread. A test compares its output, bit for bit, with the chain the engine tests drive, for three models, with and without an IR and 2× oversampling; another renders the same file twice and compares the two. | `cargo test --locked` |
-| Through ALSA, a session's output matches `--render-wav` bit for bit. | A test run by hand starts a headless session on the `snd-aloop` virtual card, plays a sweep and impulses at the other end, records what comes back and compares it with the render of the same file: the test requires the same samples and the same delay at the start and at the end, from the end of the first second (the first model fades in), for a linear model and a WaveNet. It needs `snd-aloop` and real-time limits; a session with xruns (the virtual card's timer is not representative) is run again, up to three times. Checked on 22 December 2026: identical in every clean session. | `sudo modprobe snd-aloop`, then `cargo test --locked --test duplex_loopback -- --ignored --exact loopback_matches_render_sample_by_sample` |
+| Through ALSA, a session's output matches `--render-wav` bit for bit. | A test run by hand on the `snd-aloop` virtual card, [described below](#the-loopback-test). | `sudo modprobe snd-aloop`, then `cargo test --locked --test duplex_loopback -- --ignored --exact loopback_matches_render_sample_by_sample` |
 | The lock-free queues, the telemetry seqlock and the trace buffer have no data race that Miri can find. | Miri, 8 seeds, in CI. | `MIRIFLAGS=-Zmiri-many-seeds=0..8 cargo +nightly miri test --lib ipc::`, then `telemetry::` and `audio::trace` |
 | Every `unsafe` block says why it is sound. | `#![deny(clippy::undocumented_unsafe_blocks)]` and `#![deny(unsafe_op_in_unsafe_fn)]`: clippy refuses an `unsafe` block without a `SAFETY:` comment, and the compiler refuses an unsafe call outside an `unsafe` block, even inside an `unsafe fn`. | `cargo clippy --locked --all-targets -- -D warnings` |
 | Tracing costs nothing when it is off. | The audio loop is generic over its tracer, and the default one is empty. A script reads the release binary: the block processing without tracing calls no clock, and the two traced versions do. The loop around it reads the clock for its own deadlines and the DSP load, traced or not. | `scripts/check-zero-cost.sh`, in CI |
@@ -20,6 +20,17 @@ repository that has no line here is a description, not a guarantee.
 | A published release can be rebuilt bit for bit. | `scripts/build-release.sh` builds a tag in a fresh clone; the release procedure builds it twice and compares the two archives. 0.3.0-dev.3 was rebuilt later with the same SHA-256. | [RELEASING.md](../RELEASING.md), step 7 |
 | Dependencies are allowed, audited and credited. | `cargo deny` (licenses, advisories, bans, sources) and `cargo audit` in CI; `THIRD_PARTY_LICENSES.md` is generated from `Cargo.lock` and shipped in the archive. `.cargo/audit.toml` accepts three advisories on indirect dependencies (`paste`, and `lru` through ratatui), each with its reason. | `cargo deny check`, `cargo audit`, `scripts/update-licenses.sh` |
 | Documentation links lead somewhere. | `scripts/check-links.sh`, in CI and on the release archive. | `scripts/check-links.sh .` |
+
+## The loopback test
+
+The test starts a headless session on the `snd-aloop` virtual card, plays a
+sweep and impulses at the other end, records what comes back and compares it
+with the render of the same file: the test requires the same samples and the
+same delay at the start and at the end, from the end of the first second (the
+first model fades in), for a linear model and a WaveNet. It needs `snd-aloop`
+and real-time limits; a session with xruns (the virtual card's timer is not
+representative) is run again, up to three times. Checked on 22 December 2026:
+identical in every clean session.
 
 ## Tests that can fail
 
@@ -34,15 +45,14 @@ check that:
   comment at the mutated line that says why. This is how changes are made
   here; nothing in the CI enforces it.
 
-On the dev.4 code, before its last fixes, a full run over the whole crate
-tried 3,932 mutants: 2,819 caught, 867 missed, 23 timeouts, 223 that did not
-build. That is 76 %
-of the mutants that built, against 69 % on 5 December 2026. Of the missed
-ones, 297 are in code that needs a sound card (`src/alsa/`,
-`src/audio/duplex.rs`, `src/rt.rs`) and 170 in the benchmark; most of the
-others are in the quality governor (`src/nam/manager.rs`), the audio loop
-(`src/audio/engine.rs`) and the key handling (`src/ui/actions.rs`). The
-reports of these runs are not kept in the repository. The command is
+On the dev.4 code, before its last fixes, a full run over the whole crate tried
+3,932 mutants: 2,819 caught, 867 missed, 23 timeouts, 223 that did not build.
+That is 76% of the mutants that built, against 69% on 5 December 2026. Of the
+missed ones, 297 are in code that needs a sound card (`src/alsa/`,
+`src/audio/duplex.rs`, `src/rt.rs`) and 170 in the benchmark; most of the others
+are in the quality governor (`src/nam/manager.rs`), the audio loop
+(`src/audio/engine.rs`) and the key handling (`src/ui/actions.rs`). The reports
+of these runs are not kept in the repository. The command is
 
     cargo mutants --gitignore=true --jobs 2 --timeout 240
 
