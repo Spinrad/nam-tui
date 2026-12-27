@@ -23,7 +23,7 @@ use crate::audio::rate_check::{self, RateMonitor};
 use crate::audio::trace::TraceState;
 use crate::cli::{CliOverrides, Config};
 use crate::ipc::{AudioCommand, Producer};
-use crate::irs;
+use crate::irs::{self, IrNormalize};
 use crate::models::ModelEntry;
 use crate::settings::Settings;
 use crate::shared::{lock, EngineShared, UiQueues};
@@ -124,6 +124,8 @@ struct ReplacedFields {
     rt_hardening: bool,
     model: bool,
     model_search_paths: bool,
+    ir: bool,
+    cab_enabled: bool,
 }
 
 /// What the saved settings named and this session started without.  The
@@ -251,6 +253,9 @@ pub(crate) struct App {
     model_selector_guard: Option<crate::ui::test_support::TempDir>,
     file_browser: Option<file_browser::FileBrowser>,
     last_browse_dirs: [Option<PathBuf>; 2],
+    /// The last file asked for, per kind, even when its loading failed: `←`
+    /// and `→` start from it.
+    last_requested: [Option<PathBuf>; 2],
     page: Page,
     device_open: bool,
     devices: Vec<DeviceInfo>,
@@ -260,7 +265,7 @@ pub(crate) struct App {
     ir_open: bool,
     selected_ir: usize,
     cab_path: Option<PathBuf>,
-    cab_normalize: bool,
+    cab_normalize: IrNormalize,
     cab_latency: u32,
     cab_clearing: bool,
     help_open: bool,
@@ -294,6 +299,8 @@ pub(crate) struct App {
     stored_settings: Settings,
     cli_overrides: CliOverrides,
     command_line_model: Option<PathBuf>,
+    /// The IR of the command line, as loaded.
+    command_line_ir: Option<PathBuf>,
     replaced: ReplacedFields,
     no_color: bool,
     audio_dirty: bool,
@@ -375,6 +382,7 @@ impl App {
             model_selector_guard: None,
             file_browser: None,
             last_browse_dirs: [None, None],
+            last_requested: [None, None],
             page: Page::Amp,
             device_open: false,
             devices: Vec::new(),
@@ -416,6 +424,7 @@ impl App {
             stored_settings,
             cli_overrides,
             command_line_model,
+            command_line_ir: None,
             replaced: ReplacedFields::default(),
             no_color,
             audio_dirty: false,
@@ -446,6 +455,9 @@ impl App {
             let enabled = app.engine.controls.cab_enabled();
             app.load_ir_path(path, ir_normalize);
             app.engine.controls.set_cab_enabled(enabled);
+            if cli_overrides.ir {
+                app.command_line_ir = app.cab_path.clone();
+            }
         }
         app.note_missing_at_start();
         app
@@ -633,6 +645,7 @@ impl App {
     /// them, unlike what `settings.json` keeps.
     fn playing_settings(&mut self) -> Settings {
         self.note_model_in_force();
+        self.note_ir_in_force();
         self.note_interface_in_force();
         self.remember_running_device();
         let telemetry = &self.engine.telemetry;
@@ -688,7 +701,8 @@ impl App {
             model_hash,
             model_search_paths,
             ir: self.cab_path.clone(),
-            ir_normalize: self.cab_normalize,
+            ir_normalize: self.cab_normalize != IrNormalize::Off,
+            ir_normalize_by: self.cab_normalize.into(),
             cab_enabled: controls.cab_enabled(),
             input_db: controls.input_db(),
             output_db: controls.output_db(),
@@ -781,9 +795,15 @@ impl App {
             settings.model_basename = self.stored_settings.model_basename.clone();
             settings.model_hash = self.stored_settings.model_hash.clone();
         }
-        if self.missing_at_start.ir {
+        if self.missing_at_start.ir || (self.cli_overrides.ir && !self.replaced.ir) {
             settings.ir = stored.ir;
         }
+        settings.cab_enabled = Self::saved_value(
+            settings.cab_enabled,
+            self.cli_overrides.ir,
+            self.replaced.ir || self.replaced.cab_enabled,
+            stored.cab_enabled,
+        );
         settings.model_search_paths = Self::saved_value(
             settings.model_search_paths,
             self.cli_overrides.model_search_paths,
@@ -859,6 +879,20 @@ impl App {
         };
         if self.command_line_model.as_deref() != Some(current.as_path()) {
             self.replaced.model = true;
+        }
+    }
+
+    /// Marks the command-line IR as replaced once another IR, or none, is in
+    /// force, and the cabinet it turned on once it is off.
+    fn note_ir_in_force(&mut self) {
+        if !self.cli_overrides.ir {
+            return;
+        }
+        if self.cab_path != self.command_line_ir {
+            self.replaced.ir = true;
+        }
+        if !self.engine.controls.cab_enabled() {
+            self.replaced.cab_enabled = true;
         }
     }
 
@@ -1115,6 +1149,7 @@ impl App {
         self.sync_reconnect_log();
         self.remember_running_device();
         self.note_model_in_force();
+        self.note_ir_in_force();
         self.settle_cab_clear();
         self.sync_trace_state();
         self.sync_model_gain_switches();

@@ -108,7 +108,7 @@ impl<T, const N: usize> Producer<T, N> {
         self.inner.len()
     }
 
-    #[cfg(test)]
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

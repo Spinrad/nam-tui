@@ -1,8 +1,37 @@
-//! WAV cabinet impulse response discovery.
+//! Discovery of cabinet files: `.wav` impulse responses and `.nam` models.
 
 use std::path::{Path, PathBuf};
 
-use crate::models::{MAX_SCAN_DEPTH, MAX_SCAN_ENTRIES};
+use crate::models::{self, MAX_SCAN_DEPTH, MAX_SCAN_ENTRIES};
+
+/// What sets the level of a `.wav` IR when it loads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IrNormalize {
+    /// The level of the file.
+    Off,
+    /// The highest sample of the IR at 1.
+    #[default]
+    Peak,
+    /// Pink noise in the guitar band comes out as loud as it went in.
+    Loudness,
+}
+
+impl IrNormalize {
+    const CYCLE: [Self; 3] = [Self::Off, Self::Peak, Self::Loudness];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "OFF",
+            Self::Peak => "PEAK",
+            Self::Loudness => "LOUDNESS",
+        }
+    }
+
+    pub fn step(self, forward: bool) -> Self {
+        let len = Self::CYCLE.len();
+        Self::CYCLE[(self as usize + if forward { 1 } else { len - 1 }) % len]
+    }
+}
 
 /// Default IR directory: `$XDG_DATA_HOME/nam/irs` or `~/.local/share/nam/irs`.
 pub fn default_irs_dir() -> Option<PathBuf> {
@@ -14,7 +43,7 @@ pub fn default_irs_dir() -> Option<PathBuf> {
     Some(root.join("nam/irs"))
 }
 
-/// Recursively finds `.wav` files, sorted by path, without following directory
+/// Recursively finds cabinet files, sorted by path, without following directory
 /// symlinks.  The scan is bounded to keep the UI responsive on pathological
 /// trees: it stops below `MAX_SCAN_DEPTH` and after `MAX_SCAN_ENTRIES` entries,
 /// the same limits as the model scan.
@@ -43,7 +72,7 @@ pub fn scan_irs(dirs: &[PathBuf]) -> Vec<PathBuf> {
             };
             if file_type.is_dir() {
                 stack.push((path, depth + 1));
-            } else if file_type.is_file() && is_wav(&path) {
+            } else if file_type.is_file() && is_cabinet_file(&path) {
                 found.push(path);
             }
         }
@@ -53,10 +82,13 @@ pub fn scan_irs(dirs: &[PathBuf]) -> Vec<PathBuf> {
     found
 }
 
-pub(crate) fn is_wav(path: &Path) -> bool {
-    path.extension()
-        .and_then(|value| value.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+/// A `.wav` impulse response, or a cabinet in a NAM file.
+pub(crate) fn is_cabinet_file(path: &Path) -> bool {
+    models::is_nam_file(path)
+        || path
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
 }
 
 #[cfg(test)]
@@ -68,6 +100,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("mkdir");
         root
+    }
+
+    #[test]
+    fn normalizations_follow_each_other_both_ways() {
+        use IrNormalize::{Loudness, Off, Peak};
+        assert_eq!(
+            [Off, Peak, Loudness].map(|n| n.step(true)),
+            [Peak, Loudness, Off]
+        );
+        assert_eq!(
+            [Off, Peak, Loudness].map(|n| n.step(false)),
+            [Loudness, Off, Peak]
+        );
+        assert_eq!(
+            [Off, Peak, Loudness].map(IrNormalize::label),
+            ["OFF", "PEAK", "LOUDNESS"]
+        );
     }
 
     #[test]

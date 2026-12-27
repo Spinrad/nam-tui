@@ -4,6 +4,27 @@ All dates are UTC. Format: Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.4.0-dev.1] - 2026-12-27 "Der Finne" (pre-release)
+
+The first step of 0.4: the cabinet, redone.
+
+### Added
+
+- `←` and `→` on the IR line of the Cabinet page, and on Choose on the Model page, load the previous or the next file of the same folder.
+- Cabinet: a `.nam` file works as a cabinet, next to `.wav` IRs. A `Linear` model costs no more than an IR; any other runs as a second model. It plays at the level of its file and must run at 48 kHz.
+- `--ir PATH` works for a session, with or without the interface, and not only with `--render-wav`. It turns the cabinet on, and neither is saved.
+- Cabinet: Normalize has a third choice, `LOUDNESS`, which brings the loudness of `.wav` IRs much closer together, to compare them. `PEAK` is the former `ON`, and stays the default.
+
+### Changed
+
+- Cabinet: an IR no longer adds latency. Its convolution used to be 64 samples late (1.3 ms); it now starts at once, at nearly the same CPU cost. The sound is the same.
+- Presets: when the IR or the model of a preset is missing, the cabinet you hear stays, instead of leaving an amp without a cabinet. The status says so.
+
+### Fixed
+
+- Cabinet: without normalization, the level of an IR no longer depends on the sample rate of its file. An IR at 96 kHz used to play 6 dB too low, one at 44.1 kHz 0.7 dB too loud. If you set your output level around such an IR, set it again.
+- Going from one preset to another no longer lets the bare amp through for a moment, when only one of the two has an IR: the amp comes in after its cabinet, and the cabinet leaves after its amp.
+
 ## [0.3.0] - 2026-12-27 "Finländaren"
 
 The first stable version since 0.2.1. The program is the one of 0.3.0-rc.2: only the version number and the documentation change. This is what is new since 0.2.1; the sections of the pre-releases, below, have the details.

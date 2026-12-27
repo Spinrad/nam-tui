@@ -324,7 +324,7 @@ pub fn ir_align_or_log(engine: &EngineShared, result: Result<u32, BandLagError>)
         Ok(lag) => lag,
         Err(error) => {
             engine.log(format!(
-                "IR alignment not measured ({}); the cabinet delay counts the partition latency only",
+                "IR alignment not measured ({}); the dry signal is not aligned with the IR",
                 error.reason()
             ));
             0
@@ -695,7 +695,7 @@ mod tests {
         assert_eq!(
             engine.last_log().as_deref(),
             Some(
-                "IR alignment not measured (no clear correlation peak); the cabinet delay counts the partition latency only"
+                "IR alignment not measured (no clear correlation peak); the dry signal is not aligned with the IR"
             )
         );
     }

@@ -99,11 +99,10 @@ mod golden_audio_tests {
 mod block_processor_tests {
     use super::*;
     use crate::alsa::pcm::SampleFormat;
+    use crate::audio::cab::CabConvolver;
     use crate::audio::trace::NoTrace;
     use crate::ipc::SpscQueue;
     use crate::nam::{LoadOutcome, LoadRequest};
-    use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
-    use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
     use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
     use neural_amp_modeler_rs::dsp::resampler::NamResampler;
     use neural_amp_modeler_rs::prelude::*;
@@ -181,15 +180,14 @@ mod block_processor_tests {
         )
     }
 
-    fn cabinet() -> Box<CabSimAdapter> {
+    fn cabinet() -> Box<CabConvolver> {
         let ir = CabSimIr {
             samples: vec![1.0, 0.5, 0.25, 0.125],
             sample_rate: RATE,
             original_rate: RATE,
             normalized: false,
         };
-        let conv = ConvEngine::new(&ir.samples, 64).expect("cab conv");
-        Box::new(CabSimAdapter::new(Box::new(conv)).expect("cab adapter"))
+        Box::new(CabConvolver::new(&ir.samples).expect("cab adapter"))
     }
 
     fn linear_model(path: &str, input_mult_adj: f32, output_mult_adj: f32) -> Box<LoadedNam> {
@@ -333,7 +331,7 @@ mod block_processor_tests {
         let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
         let (mut cab_requests_tx, mut cab_requests_rx) = SpscQueue::<CabCommand, 2>::new().split();
         let (mut cab_retired_tx, _cab_retired_rx) =
-            SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
+            SpscQueue::<Box<CabConvolver>, 4>::new().split();
 
         let mut models = ModelManager::new(
             &engine,
@@ -360,13 +358,12 @@ mod block_processor_tests {
         }
         if cab_enabled {
             if cab_active {
-                cab.install_active_for_render(cabinet(), 4, 0);
+                cab.install_active_for_render(cabinet(), 0);
             } else {
                 cab_requests_tx
                     .push(CabCommand::Set {
                         ir_align_samples: 0,
-                        adapter: cabinet(),
-                        ir_len: 4,
+                        convolver: cabinet(),
                     })
                     .unwrap_or_else(|_| panic!("cab command queue full"));
             }
@@ -1001,7 +998,7 @@ mod block_processor_tests {
         let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
         let (_cab_requests_tx, mut cab_requests_rx) = SpscQueue::<CabCommand, 2>::new().split();
         let (mut cab_retired_tx, _cab_retired_rx) =
-            SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
+            SpscQueue::<Box<CabConvolver>, 4>::new().split();
         let mut models = ModelManager::new(
             &engine,
             &mut requests_tx,
@@ -1574,7 +1571,7 @@ mod block_processor_tests {
                 period: block,
                 input_channel: 0,
                 ir: cab.then(|| ir_path.clone()),
-                ir_normalize: false,
+                ir_normalize: crate::irs::IrNormalize::Off,
                 oversample,
                 input_db: -6.0,
                 output_db: 3.0,
@@ -1622,11 +1619,10 @@ mod transitions_tests {
     use super::*;
     use crate::alloc_audit;
     use crate::alsa::pcm::SampleFormat;
+    use crate::audio::cab::CabConvolver;
     use crate::audio::trace::{FakeClock, NoTrace, RingTrace, StopReason, Tracer};
     use crate::ipc::{Producer, SpscQueue};
     use crate::nam::{LoadOutcome, LoadRequest};
-    use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
-    use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
     use neural_amp_modeler_rs::dsp::resampler::NamResampler;
     use neural_amp_modeler_rs::prelude::*;
 
@@ -1655,18 +1651,18 @@ mod transitions_tests {
         )
     }
 
-    fn cabinet_with_partition(partition: usize) -> Box<CabSimAdapter> {
-        let mut ir = vec![0.0f32; 128];
-        ir[0] = 1.0;
-        let conv = ConvEngine::new(&ir, partition).expect("conv");
-        Box::new(CabSimAdapter::new(Box::new(conv)).expect("adapter"))
+    /// A cabinet whose IR starts after `start` samples of silence.
+    fn cabinet_starting_at(start: usize) -> Box<CabConvolver> {
+        let mut ir = vec![0.0f32; (start + 1).max(128)];
+        ir[start] = 1.0;
+        Box::new(CabConvolver::new(&ir).expect("convolver"))
     }
 
-    fn cabinet() -> Box<CabSimAdapter> {
-        cabinet_with_partition(64)
+    fn cabinet() -> Box<CabConvolver> {
+        cabinet_starting_at(64)
     }
 
-    /// Same order as `run_loop`: cab poll and latency, then `process`.
+    /// Same order as `run_loop`: polls and latency, then `process`.
     /// Returns the left playback channel.
     fn run<C, I>(blocks: usize, controls: C, input: I) -> Vec<f32>
     where
@@ -1762,7 +1758,7 @@ mod transitions_tests {
         let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
         let (mut cab_tx, mut cab_rx) = SpscQueue::<CabCommand, 2>::new().split();
         let (mut cab_retired_tx, _cab_retired_rx) =
-            SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
+            SpscQueue::<Box<CabConvolver>, 4>::new().split();
         let mut models = ModelManager::new(
             &engine,
             &mut requests_tx,
@@ -1794,8 +1790,8 @@ mod transitions_tests {
         }
         for index in 0..blocks {
             controls(index, &engine, &mut cab_tx);
-            cab.poll(&mut cab_rx);
-            let cab_enabled = engine.controls.cab_enabled();
+            let cab_enabled =
+                poll_model_and_cab(&engine, &mut models, &mut cab, &mut cab_rx, BLOCK);
             let cab_latency = cab.latency(cab_enabled);
             input(index, &mut buffers.input[..BLOCK as usize]);
             processor.process(
@@ -1830,6 +1826,188 @@ mod transitions_tests {
         }
     }
 
+    fn gain_model(gain: f32) -> Box<LoadedNam> {
+        let mut model = identity();
+        model.output_mult_adj = gain;
+        model
+    }
+
+    fn gain_cabinet(gain: f32) -> CabCommand {
+        let mut ir = vec![0.0f32; 1000];
+        ir[0] = gain;
+        CabCommand::Set {
+            convolver: Box::new(CabConvolver::new(&ir).expect("convolver")),
+            ir_align_samples: 0,
+        }
+    }
+
+    /// Plays a constant 1.0 through `first`, with the cabinet of `before`.  At
+    /// block 40, `change` acts on the cabinet and `second` is asked for; the
+    /// loader delivers it `load_blocks` later.  Returns the output from block 40.
+    fn change_model_and_cabinet(
+        first: f32,
+        before: Option<f32>,
+        second: f32,
+        load_blocks: usize,
+        change: impl Fn(&EngineShared, &mut Producer<CabCommand, 2>),
+    ) -> Vec<f32> {
+        const CHANGE: usize = 40;
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let rt_status = RtStatusFlags::new();
+        let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
+        let (mut outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
+        let (mut cab_tx, mut cab_rx) = SpscQueue::<CabCommand, 2>::new().split();
+        let (mut cab_retired_tx, _cab_retired_rx) =
+            SpscQueue::<Box<CabConvolver>, 4>::new().split();
+        let mut models = ModelManager::new(
+            &engine,
+            &mut requests_tx,
+            &mut outcomes_rx,
+            &mut retired_tx,
+            None,
+            1.0,
+            &rt_status,
+        );
+        let mut cab = CabSlot::new(&mut cab_retired_tx);
+        assert!(outcomes_tx
+            .push(LoadOutcome::Loaded(gain_model(first)))
+            .is_ok());
+        engine.controls.set_cab_enabled(before.is_some());
+        if let Some(gain) = before {
+            assert!(cab_tx.push(gain_cabinet(gain)).is_ok());
+        }
+        let mut processor = BlockProcessor::new(&engine, RATE);
+        let mut buffers = Buffers::new();
+        let mut dry_delay = DelayLine::with_capacity(4096, 0);
+        let playback = StreamConfig {
+            rate: RATE,
+            channels: 1,
+            format: SampleFormat::FloatLe,
+            period: BLOCK,
+            buffer: BLOCK * 2,
+            periods: 2,
+        };
+        let mut out = Vec::new();
+        for index in 0..CHANGE + 120 {
+            if index == CHANGE {
+                let path = crate::ipc::ModelPath::from_path(std::path::Path::new("/tmp/b.nam"))
+                    .expect("path");
+                models.request_user_load(&engine, path);
+                change(&engine, &mut cab_tx);
+            }
+            if index == CHANGE + load_blocks {
+                assert!(outcomes_tx
+                    .push(LoadOutcome::Loaded(gain_model(second)))
+                    .is_ok());
+            }
+            let cab_enabled =
+                poll_model_and_cab(&engine, &mut models, &mut cab, &mut cab_rx, BLOCK);
+            let cab_latency = cab.latency(cab_enabled);
+            buffers.input[..BLOCK as usize].fill(1.0);
+            processor.process(
+                &engine,
+                BLOCK,
+                playback,
+                cab_enabled,
+                cab_latency,
+                &mut buffers,
+                &mut models,
+                &mut cab,
+                &mut dry_delay,
+                &rt_status,
+                &mut NoTrace,
+            );
+            if index >= CHANGE {
+                for chunk in buffers.playback_raw[..BLOCK as usize * 4]
+                    .as_chunks::<4>()
+                    .0
+                {
+                    out.push(f32::from_le_bytes(*chunk));
+                }
+            }
+        }
+        out
+    }
+
+    fn peak_and_last(out: &[f32]) -> (f32, f32) {
+        (
+            out.iter().fold(0.0, |peak: f32, sample| peak.max(*sample)),
+            *out.last().expect("samples"),
+        )
+    }
+
+    /// From an amp with a cabinet (0.8 × 0.5) to a full rig without one (0.2):
+    /// the amp alone (0.8) is never heard, however long the load takes.
+    #[test]
+    fn a_cabinet_leaves_after_the_amp_it_was_for() {
+        type Change = fn(&EngineShared, &mut Producer<CabCommand, 2>);
+        let changes: [Change; 2] = [
+            |_, cab| assert!(cab.push(CabCommand::Clear).is_ok()),
+            |engine, _| engine.controls.set_cab_enabled(false),
+        ];
+        for change in changes {
+            for load_blocks in [0, 1, 30] {
+                let out = change_model_and_cabinet(0.8, Some(0.5), 0.2, load_blocks, change);
+                let (peak, last) = peak_and_last(&out);
+                assert!(peak <= 0.4 + 1.0e-4, "load {load_blocks}: {peak}");
+                assert!((last - 0.2).abs() < 1.0e-4, "load {load_blocks}: {last}");
+            }
+        }
+    }
+
+    /// The other way: the amp (0.8) comes in once its cabinet (0.5) is there.
+    #[test]
+    fn a_cabinet_arrives_before_the_amp_it_is_for() {
+        for load_blocks in [0, 1, 30] {
+            let out = change_model_and_cabinet(0.2, None, 0.8, load_blocks, |engine, cab| {
+                assert!(cab.push(gain_cabinet(0.5)).is_ok());
+                engine.controls.set_cab_enabled(true);
+            });
+            let (peak, last) = peak_and_last(&out);
+            assert!(peak <= 0.4 + 1.0e-4, "load {load_blocks}: {peak}");
+            assert!((last - 0.4).abs() < 1.0e-4, "load {load_blocks}: {last}");
+        }
+    }
+
+    /// A cabinet that stays off holds nothing back.
+    #[test]
+    fn a_cabinet_that_is_off_does_not_delay_the_model() {
+        let out = change_model_and_cabinet(0.2, None, 0.8, 0, |engine, cab| {
+            assert!(cab.push(gain_cabinet(0.5)).is_ok());
+            engine.controls.set_cab_enabled(false);
+        });
+        // The 10 ms fade of the model, and nothing before it.
+        assert!((out[500] - 0.8).abs() < 1.0e-4, "{}", out[500]);
+    }
+
+    /// An IR chosen while the removal waits takes its place.
+    #[test]
+    fn an_ir_chosen_during_a_held_removal_replaces_it() {
+        let (mut retired_tx, _retired_rx) = SpscQueue::<Box<CabConvolver>, 4>::new().split();
+        let (mut cab_tx, mut cab_rx) = SpscQueue::<CabCommand, 2>::new().split();
+        let mut cab = CabSlot::new(&mut retired_tx);
+        assert!(cab_tx.push(gain_cabinet(0.5)).is_ok());
+        cab.poll(&mut cab_rx);
+        for _ in 0..40 {
+            cab.process(&mut [1.0; 128], true);
+        }
+        cab.hold_removal(true);
+        assert!(cab_tx.push(CabCommand::Clear).is_ok());
+        cab.poll(&mut cab_rx);
+        assert!(cab_tx.push(gain_cabinet(0.25)).is_ok());
+        cab.poll(&mut cab_rx);
+        cab.hold_removal(false);
+        let mut block = [1.0; 128];
+        for _ in 0..40 {
+            cab.poll(&mut cab_rx);
+            block = [1.0; 128];
+            cab.process(&mut block, true);
+        }
+        assert!((block[127] - 0.25).abs() < 1.0e-5, "{}", block[127]);
+    }
+
     /// In bypass, silence in must give silence out, even after the
     /// cabinet latency (dry delay) goes 64 -> 0 -> 64.
     #[test]
@@ -1841,9 +2019,8 @@ mod transitions_tests {
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
                     let _ = cab_tx.push(CabCommand::Set {
-                        ir_align_samples: 0,
-                        adapter: cabinet(),
-                        ir_len: 128,
+                        ir_align_samples: 64,
+                        convolver: cabinet(),
                     });
                 }
                 engine.controls.set_cab_enabled(!(10..50).contains(&index));
@@ -1867,7 +2044,7 @@ mod transitions_tests {
     }
 
     /// Cutting the cabinet while bypassed must not step the audible dry
-    /// signal.  The partition latency is 2048 frames, so a retarget of the dry
+    /// signal.  The IR starts after 2048 frames, so a retarget of the dry
     /// delay would move the read point by 42 ms in one sample.
     #[test]
     fn cabinet_cut_while_bypassed_keeps_the_dry_signal_continuous() {
@@ -1878,9 +2055,8 @@ mod transitions_tests {
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
                     let _ = cab_tx.push(CabCommand::Set {
-                        ir_align_samples: 0,
-                        adapter: cabinet_with_partition(2048),
-                        ir_len: 128,
+                        ir_align_samples: 2048,
+                        convolver: cabinet_starting_at(2048),
                     });
                 }
                 if index == 30 {
@@ -1909,9 +2085,8 @@ mod transitions_tests {
                 if index == 30 {
                     engine.controls.set_cab_enabled(true);
                     let _ = cab_tx.push(CabCommand::Set {
-                        ir_align_samples: 0,
-                        adapter: cabinet_with_partition(2048),
-                        ir_len: 128,
+                        ir_align_samples: 2048,
+                        convolver: cabinet_starting_at(2048),
                     });
                 }
             },
@@ -1936,9 +2111,8 @@ mod transitions_tests {
                     engine.controls.set_cab_enabled(true);
                     engine.controls.set_oversample(1);
                     let _ = cab_tx.push(CabCommand::Set {
-                        ir_align_samples: 0,
-                        adapter: cabinet_with_partition(2048),
-                        ir_len: 128,
+                        ir_align_samples: 2048,
+                        convolver: cabinet_starting_at(2048),
                     });
                 }
                 if index == 8 {
@@ -1978,9 +2152,8 @@ mod transitions_tests {
                     engine.controls.set_cab_enabled(true);
                     engine.controls.set_oversample(1);
                     let _ = cab_tx.push(CabCommand::Set {
-                        ir_align_samples: 0,
-                        adapter: cabinet_with_partition(2048),
-                        ir_len: 128,
+                        ir_align_samples: 2048,
+                        convolver: cabinet_starting_at(2048),
                     });
                 }
                 if index == 8 {
@@ -2018,9 +2191,8 @@ mod transitions_tests {
                     engine.controls.set_cab_enabled(true);
                     engine.controls.set_oversample(1);
                     let _ = cab_tx.push(CabCommand::Set {
-                        ir_align_samples: 0,
-                        adapter: cabinet_with_partition(2048),
-                        ir_len: 128,
+                        ir_align_samples: 2048,
+                        convolver: cabinet_starting_at(2048),
                     });
                 }
                 if index == 8 {
@@ -2048,9 +2220,9 @@ mod transitions_tests {
 
     /// A session that starts in bypass must use the full chain delay from
     /// its first block.  The delay line is zero-primed, so there is no audible
-    /// history to jump.  The cabinet latency is a property of its convolution
-    /// partition and is known as soon as the cab is installed, before the
-    /// level warm-up finishes.
+    /// history to jump.  The cabinet latency is the start of its IR and is
+    /// known as soon as the cab is installed, before the level warm-up
+    /// finishes.
     #[test]
     fn bypassed_session_start_uses_the_full_chain_delay() {
         let out = run(
@@ -2060,9 +2232,8 @@ mod transitions_tests {
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
                     let _ = cab_tx.push(CabCommand::Set {
-                        ir_align_samples: 0,
-                        adapter: cabinet_with_partition(2048),
-                        ir_len: 128,
+                        ir_align_samples: 2048,
+                        convolver: cabinet_starting_at(2048),
                     });
                 }
             },
@@ -2095,9 +2266,8 @@ mod transitions_tests {
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
                     let _ = cab_tx.push(CabCommand::Set {
-                        ir_align_samples: 0,
-                        adapter: cabinet_with_partition(2048),
-                        ir_len: 128,
+                        ir_align_samples: 2048,
+                        convolver: cabinet_starting_at(2048),
                     });
                 }
             },
@@ -2235,8 +2405,8 @@ mod transitions_tests {
 
     fn run_oversampling_switch_with_cabinet(
         factor: u8,
-        cabinet: fn() -> Box<CabSimAdapter>,
-        ir_len: usize,
+        cabinet: fn() -> Box<CabConvolver>,
+        ir_align_samples: u32,
         switch_at: usize,
         blocks: usize,
     ) -> Vec<f32> {
@@ -2246,9 +2416,8 @@ mod transitions_tests {
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
                     let _ = cab_tx.push(CabCommand::Set {
-                        ir_align_samples: 0,
-                        adapter: cabinet(),
-                        ir_len,
+                        ir_align_samples,
+                        convolver: cabinet(),
                     });
                 }
                 if index == switch_at {
@@ -2259,9 +2428,8 @@ mod transitions_tests {
         )
     }
 
-    /// A deterministic, exponentially decaying noise IR of 4096 samples,
-    /// built with the production partition size.
-    fn realistic_cabinet() -> Box<CabSimAdapter> {
+    /// A deterministic, exponentially decaying noise IR of 4096 samples.
+    fn realistic_cabinet() -> Box<CabConvolver> {
         let mut ir = vec![0.0f32; 4096];
         let length = ir.len();
         let mut state: u32 = 0x1234_5678;
@@ -2275,48 +2443,46 @@ mod transitions_tests {
         for sample in &mut ir {
             *sample /= energy;
         }
-        let conv = ConvEngine::new(&ir, 64).expect("conv");
-        Box::new(CabSimAdapter::new(Box::new(conv)).expect("adapter"))
+        Box::new(CabConvolver::new(&ir).expect("convolver"))
     }
 
-    /// A 2x switch with a 2048-frame cabinet partition must not step the
+    /// A 2x switch with an IR that starts after 2048 frames must not step the
     /// output.  The new oversampling filters start from silence; if that
     /// start-up reaches the cabinet, its impulse response carries it past the
     /// end of the fade.
     #[test]
-    fn oversampling_switch_2x_with_a_long_cabinet_partition_is_smooth() {
+    fn oversampling_switch_2x_with_a_late_cabinet_is_smooth() {
         let out =
-            run_oversampling_switch_with_cabinet(1, || cabinet_with_partition(2048), 128, 30, 60);
+            run_oversampling_switch_with_cabinet(1, || cabinet_starting_at(2048), 2048, 30, 60);
         let block = BLOCK as usize;
         let steady = max_step(&out[8 * block..16 * block]);
         let seam = max_step(&out[8 * block..]);
         assert!(
             seam <= 1.5 * steady,
-            "2x switch with a 2048-frame partition: step {seam:.6} vs steady {steady:.6}"
+            "2x switch with a cabinet 2048 frames late: step {seam:.6} vs steady {steady:.6}"
         );
     }
 
     /// The same scenario at 4x.
     #[test]
-    fn oversampling_switch_4x_with_a_long_cabinet_partition_is_smooth() {
+    fn oversampling_switch_4x_with_a_late_cabinet_is_smooth() {
         let out =
-            run_oversampling_switch_with_cabinet(2, || cabinet_with_partition(2048), 128, 30, 60);
+            run_oversampling_switch_with_cabinet(2, || cabinet_starting_at(2048), 2048, 30, 60);
         let block = BLOCK as usize;
         let steady = max_step(&out[8 * block..16 * block]);
         let seam = max_step(&out[8 * block..]);
         assert!(
             seam <= 1.5 * steady,
-            "4x switch with a 2048-frame partition: step {seam:.6} vs steady {steady:.6}"
+            "4x switch with a cabinet 2048 frames late: step {seam:.6} vs steady {steady:.6}"
         );
     }
 
-    /// The same switch with a realistic 4096-sample IR and the production
-    /// 64-frame partition.  The IR needs 4096 samples of warm-up, so the switch
+    /// The same switch with a realistic 4096-sample IR.  It needs 4096 samples of warm-up, so the switch
     /// happens at block 50, once the cabinet is settled; steady is measured just
     /// before it and the fade-in ends at block 62.
     #[test]
     fn realistic_ir_oversampling_switch_is_smooth_after_the_transition() {
-        let out = run_oversampling_switch_with_cabinet(1, realistic_cabinet, 4096, 50, 80);
+        let out = run_oversampling_switch_with_cabinet(1, realistic_cabinet, 0, 50, 80);
         let block = BLOCK as usize;
         let steady = max_step(&out[40 * block..50 * block]);
         let after = max_step(&out[62 * block..]);
@@ -2340,17 +2506,15 @@ mod transitions_tests {
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
                     let _ = cab_tx.push(CabCommand::Set {
-                        ir_align_samples: 0,
-                        adapter: cabinet(),
-                        ir_len: 128,
+                        ir_align_samples: 64,
+                        convolver: cabinet(),
                     });
                 }
                 if index == 20 {
                     if let Some(cab) = replacement.borrow_mut().take() {
                         let _ = cab_tx.push(CabCommand::Set {
                             ir_align_samples: 0,
-                            adapter: cab,
-                            ir_len: 4096,
+                            convolver: cab,
                         });
                     }
                 }
@@ -2366,8 +2530,7 @@ mod transitions_tests {
                     if let Some(cab) = reference_cab.borrow_mut().take() {
                         let _ = cab_tx.push(CabCommand::Set {
                             ir_align_samples: 0,
-                            adapter: cab,
-                            ir_len: 4096,
+                            convolver: cab,
                         });
                     }
                 }
@@ -2408,8 +2571,7 @@ mod transitions_tests {
                     if let Some(cab) = cab.borrow_mut().take() {
                         let _ = cab_tx.push(CabCommand::Set {
                             ir_align_samples: 0,
-                            adapter: cab,
-                            ir_len: 4096,
+                            convolver: cab,
                         });
                     }
                 }
@@ -2437,8 +2599,7 @@ mod transitions_tests {
                     if let Some(cab) = reference_cab.borrow_mut().take() {
                         let _ = cab_tx.push(CabCommand::Set {
                             ir_align_samples: 0,
-                            adapter: cab,
-                            ir_len: 4096,
+                            convolver: cab,
                         });
                     }
                 }
@@ -2480,8 +2641,7 @@ mod transitions_tests {
                     if let Some(cab) = first.borrow_mut().take() {
                         let _ = cab_tx.push(CabCommand::Set {
                             ir_align_samples: 0,
-                            adapter: cab,
-                            ir_len: 128,
+                            convolver: cab,
                         });
                     }
                 }
@@ -2491,8 +2651,7 @@ mod transitions_tests {
                     if let Some(cab) = replacement.borrow_mut().take() {
                         let _ = cab_tx.push(CabCommand::Set {
                             ir_align_samples: 0,
-                            adapter: cab,
-                            ir_len: 4096,
+                            convolver: cab,
                         });
                     }
                 }
@@ -2533,8 +2692,7 @@ mod transitions_tests {
                     if let Some(cab) = first.borrow_mut().take() {
                         let _ = cab_tx.push(CabCommand::Set {
                             ir_align_samples: 0,
-                            adapter: cab,
-                            ir_len: 128,
+                            convolver: cab,
                         });
                     }
                 }
@@ -2542,8 +2700,7 @@ mod transitions_tests {
                     if let Some(cab) = replacement.borrow_mut().take() {
                         let _ = cab_tx.push(CabCommand::Set {
                             ir_align_samples: 0,
-                            adapter: cab,
-                            ir_len: 4096,
+                            convolver: cab,
                         });
                     }
                 }
@@ -2586,8 +2743,7 @@ mod transitions_tests {
                     if let Some(cab) = first.borrow_mut().take() {
                         let _ = cab_tx.push(CabCommand::Set {
                             ir_align_samples: 0,
-                            adapter: cab,
-                            ir_len: 128,
+                            convolver: cab,
                         });
                     }
                 }
@@ -2595,8 +2751,7 @@ mod transitions_tests {
                     if let Some(cab) = replacement.borrow_mut().take() {
                         let _ = cab_tx.push(CabCommand::Set {
                             ir_align_samples: 0,
-                            adapter: cab,
-                            ir_len: 4096,
+                            convolver: cab,
                         });
                     }
                 }
@@ -2628,8 +2783,7 @@ mod transitions_tests {
                         if let Some(cab) = cab.borrow_mut().take() {
                             let _ = cab_tx.push(CabCommand::Set {
                                 ir_align_samples: 0,
-                                adapter: cab,
-                                ir_len: 4096,
+                                convolver: cab,
                             });
                         }
                     }
@@ -2668,8 +2822,7 @@ mod transitions_tests {
                     if let Some(cab) = first.borrow_mut().take() {
                         let _ = cab_tx.push(CabCommand::Set {
                             ir_align_samples: 0,
-                            adapter: cab,
-                            ir_len: 128,
+                            convolver: cab,
                         });
                     }
                 }
@@ -2677,8 +2830,7 @@ mod transitions_tests {
                     if let Some(cab) = replacement.borrow_mut().take() {
                         let _ = cab_tx.push(CabCommand::Set {
                             ir_align_samples: 0,
-                            adapter: cab,
-                            ir_len: 4096,
+                            convolver: cab,
                         });
                     }
                 }
@@ -2758,8 +2910,7 @@ mod transitions_tests {
                     if let Some(cab) = first.borrow_mut().take() {
                         let _ = cab_tx.push(CabCommand::Set {
                             ir_align_samples: 0,
-                            adapter: cab,
-                            ir_len: 128,
+                            convolver: cab,
                         });
                     }
                 }
@@ -2767,8 +2918,7 @@ mod transitions_tests {
                     if let Some(cab) = replacement.borrow_mut().take() {
                         let _ = cab_tx.push(CabCommand::Set {
                             ir_align_samples: 0,
-                            adapter: cab,
-                            ir_len: 4096,
+                            convolver: cab,
                         });
                     }
                 }
@@ -2788,8 +2938,7 @@ mod transitions_tests {
                     if let Some(cab) = first.borrow_mut().take() {
                         let _ = cab_tx.push(CabCommand::Set {
                             ir_align_samples: 0,
-                            adapter: cab,
-                            ir_len: 128,
+                            convolver: cab,
                         });
                     }
                 }
@@ -2797,8 +2946,7 @@ mod transitions_tests {
                     if let Some(cab) = replacement.borrow_mut().take() {
                         let _ = cab_tx.push(CabCommand::Set {
                             ir_align_samples: 0,
-                            adapter: cab,
-                            ir_len: 4096,
+                            convolver: cab,
                         });
                     }
                 }
@@ -2851,8 +2999,7 @@ mod transitions_tests {
                     if let Some(cab) = first.borrow_mut().take() {
                         let _ = cab_tx.push(CabCommand::Set {
                             ir_align_samples: 0,
-                            adapter: cab,
-                            ir_len: 128,
+                            convolver: cab,
                         });
                     }
                 }
@@ -2860,8 +3007,7 @@ mod transitions_tests {
                     if let Some(cab) = replacement.borrow_mut().take() {
                         let _ = cab_tx.push(CabCommand::Set {
                             ir_align_samples: 0,
-                            adapter: cab,
-                            ir_len: 4096,
+                            convolver: cab,
                         });
                     }
                 }
@@ -2884,8 +3030,7 @@ mod transitions_tests {
                         if let Some(cab) = cab.borrow_mut().take() {
                             let _ = cab_tx.push(CabCommand::Set {
                                 ir_align_samples: 0,
-                                adapter: cab,
-                                ir_len: 4096,
+                                convolver: cab,
                             });
                         }
                     }
@@ -3048,9 +3193,8 @@ mod transitions_tests {
                 if index == 2 {
                     engine.controls.set_cab_enabled(true);
                     let _ = cab_tx.push(CabCommand::Set {
-                        ir_align_samples: 0,
-                        adapter: cabinet(),
-                        ir_len: 128,
+                        ir_align_samples: 64,
+                        convolver: cabinet(),
                     });
                 }
                 engine.controls.set_oversample(u8::from(index >= 3));
@@ -3092,7 +3236,7 @@ mod transitions_tests {
 
     /// The dry delay keeps its history when the oversampling factor
     /// changes while bypass holds it.  The chain starts unbypassed at 2x with
-    /// a cabinet partition of 2048 (dry delay 2048 + 12 = 2060); bypass is
+    /// an IR that starts after 2048 (dry delay 2048 + 12 = 2060); bypass is
     /// engaged at block 20 together with a switch to 4x, so the dry delay is
     /// held at 2060.  An impulse 100 frames before the switch must emerge at
     /// full level 2060 frames later; a dry-delay reset at the switch would
@@ -3106,9 +3250,8 @@ mod transitions_tests {
                     engine.controls.set_cab_enabled(true);
                     engine.controls.set_oversample(1);
                     let _ = cab_tx.push(CabCommand::Set {
-                        ir_align_samples: 0,
-                        adapter: cabinet_with_partition(2048),
-                        ir_len: 128,
+                        ir_align_samples: 2048,
+                        convolver: cabinet_starting_at(2048),
                     });
                 }
                 if index == 20 {

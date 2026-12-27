@@ -127,10 +127,7 @@ pub fn stop_loader(engine: &EngineShared, handle: JoinHandle<()>) {
 fn drain_retired(
     _engine: &EngineShared,
     model_retired: &mut crate::ipc::Consumer<Box<LoadedNam>, 8>,
-    cab_retired: &mut crate::ipc::Consumer<
-        Box<neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter>,
-        4,
-    >,
+    cab_retired: &mut crate::ipc::Consumer<Box<crate::audio::cab::CabConvolver>, 4>,
 ) {
     while let Some(old) = model_retired.pop() {
         drop(old);

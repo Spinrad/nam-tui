@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::audio::cab::CabCommand;
+use crate::audio::cab::CabConvolver;
 use crate::audio::trace::TraceStateCell;
 use crate::ipc::{AudioCommand, Consumer, Producer, SpscQueue};
 use crate::nam::{
@@ -18,7 +19,6 @@ use crate::nam::{
 use crate::telemetry::Telemetry;
 use crate::text::clean_text;
 use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
-use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
 
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
@@ -329,14 +329,14 @@ pub struct AudioQueues {
     pub model_requests: Producer<LoadRequest, 8>,
     pub model_outcomes: Consumer<LoadOutcome, 4>,
     pub model_retired: Producer<Box<LoadedNam>, 8>,
-    pub cab_retired: Producer<Box<CabSimAdapter>, 4>,
+    pub cab_retired: Producer<Box<CabConvolver>, 4>,
 }
 
 pub struct LoaderQueues {
     pub model_requests: Consumer<LoadRequest, 8>,
     pub model_outcomes: Producer<LoadOutcome, 4>,
     pub model_retired: Consumer<Box<LoadedNam>, 8>,
-    pub cab_retired: Consumer<Box<CabSimAdapter>, 4>,
+    pub cab_retired: Consumer<Box<CabConvolver>, 4>,
 }
 
 pub fn split_queues() -> (UiQueues, AudioQueues, LoaderQueues) {

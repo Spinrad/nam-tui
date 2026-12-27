@@ -175,6 +175,32 @@ fn trace_report_prints_the_summary_on_stdout() {
     fs::remove_dir_all(root).expect("remove temporary directory");
 }
 
+/// A session never starts on the bare amp because its IR does not load.
+#[test]
+fn an_ir_that_does_not_load_stops_before_the_card_opens() {
+    let root = temporary_directory("session-bad-ir");
+    for mode in ["--headless", "--find-settings", "--measure-latency"] {
+        let run = Command::new(env!("CARGO_BIN_EXE_nam-tui"))
+            .args([mode, "--device", "hw:NoSuchCard", "--ir"])
+            .arg(root.join("missing.wav"))
+            .arg("--model")
+            .arg(fixture_model("linear.nam"))
+            .env("XDG_CONFIG_HOME", &root)
+            .env("XDG_DATA_HOME", &root)
+            .env("HOME", &root)
+            .output()
+            .expect("run nam-tui");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(1), "{mode}: {stderr}");
+        assert!(
+            stderr.contains("IR loading: missing.wav: No such file or directory"),
+            "{mode}: {stderr}"
+        );
+        assert!(!stderr.contains("NoSuchCard"), "{mode}: {stderr}");
+    }
+    fs::remove_dir_all(root).expect("remove temporary directory");
+}
+
 #[test]
 fn headless_on_a_missing_device_reports_the_engine_error_without_saving_settings() {
     let root = temporary_directory("headless-missing-device");

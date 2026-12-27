@@ -34,6 +34,7 @@ pub struct CliOverrides {
     pub model: bool,
     pub model_search_paths: bool,
     pub interface_dbu: bool,
+    pub ir: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -44,7 +45,7 @@ pub struct Config {
     pub rate: u32,
     pub model: Option<PathBuf>,
     pub initial_ir: Option<PathBuf>,
-    pub ir_normalize: bool,
+    pub ir_normalize: crate::irs::IrNormalize,
     pub models_dirs: Vec<PathBuf>,
     pub ir_dirs: Vec<PathBuf>,
     pub input_channel: u32,
@@ -74,7 +75,6 @@ pub struct Config {
     pub duration: Option<u32>,
     pub render_wav: Option<(PathBuf, PathBuf)>,
     pub preset: Option<String>,
-    pub render_ir: Option<PathBuf>,
     pub raw_model_gains: bool,
     /// Option names seen by the last parse, in command-line order.  Only the
     /// render mode needs them: every option it does not accept is refused by
@@ -92,7 +92,7 @@ impl Default for Config {
             rate: DEFAULT_RATE,
             model: None,
             initial_ir: None,
-            ir_normalize: true,
+            ir_normalize: crate::irs::IrNormalize::Peak,
             models_dirs: Vec::new(),
             ir_dirs: Vec::new(),
             input_channel: 0,
@@ -120,7 +120,6 @@ impl Default for Config {
             duration: None,
             render_wav: None,
             preset: None,
-            render_ir: None,
             raw_model_gains: false,
             given_options: Vec::new(),
             cli_overrides: CliOverrides::default(),
@@ -187,10 +186,19 @@ impl Config {
             self.validate_render()?;
             self.mode()?;
         } else {
-            self.mode()?;
-            if self.preset.is_some() || self.render_ir.is_some() || self.raw_model_gains {
+            let mode = self.mode()?;
+            if self.preset.is_some() || self.raw_model_gains {
                 return Err(AppError::cli(
-                    "--preset, --ir and --raw-model-gains only work with --render-wav",
+                    "--preset and --raw-model-gains only work with --render-wav",
+                ));
+            }
+            let plays = matches!(
+                mode,
+                Mode::Run | Mode::Headless | Mode::FindSettings | Mode::MeasureLatency
+            );
+            if self.cli_overrides.ir && !plays {
+                return Err(AppError::cli(
+                    "--ir only works with a session or --render-wav",
                 ));
             }
             if self.duration.is_some() && !self.headless {
@@ -582,7 +590,8 @@ where
             }
             "--ir" => {
                 let value = take_value("--ir")?;
-                config.render_ir = Some(PathBuf::from(value));
+                config.initial_ir = Some(PathBuf::from(value));
+                config.cli_overrides.ir = true;
             }
             "--raw-model-gains" => {
                 config.raw_model_gains = true;
@@ -714,6 +723,7 @@ OPTIONS:
                       (models at other rates are resampled)
   --model PATH        Initial model (default: first model found)
   --models-dir DIR    Model directory (repeatable)
+  --ir PATH           Initial cabinet IR; turns the cabinet on
   --ir-dir DIR        Cabinet IR directory (repeatable)
   --input-channel N   Captured input channel, 0-31 (default: 0)
   --interface-dbu DB  Your interface's input level at 0 dBFS, in dBu, for the
@@ -748,7 +758,6 @@ OPTIONS:
                       session and write OUT (32-bit float, mono); no audio
                       device needed
   --preset NAME       With --render-wav, start from a saved preset
-  --ir PATH           With --render-wav, the cabinet IR
   --raw-model-gains   With --render-wav, leave out the model's input
                       calibration and output normalisation
   -h, --help          Show this help
@@ -1633,16 +1642,35 @@ mod tests {
     }
 
     #[test]
-    fn preset_ir_and_raw_gains_need_render_wav() {
+    fn ir_is_for_the_modes_that_play() {
         for args in [
-            &["--preset", "clean"][..],
-            &["--ir", "/tmp/ir.wav"][..],
-            &["--raw-model-gains"][..],
+            &[][..],
+            &["--headless"][..],
+            &["--find-settings"][..],
+            &["--measure-latency"][..],
         ] {
+            let mut args = args.to_vec();
+            args.extend(["--ir", "/tmp/ir.wav"]);
+            let config = parse(&args).expect("--ir");
+            assert_eq!(config.initial_ir, Some(PathBuf::from("/tmp/ir.wav")));
+            assert!(config.cli_overrides.ir);
+        }
+        for mode in ["--check", "--list-devices", "--bench"] {
+            let error = parse(&[mode, "--ir", "/tmp/ir.wav"]).expect_err(mode);
+            assert_eq!(
+                error.to_string(),
+                "--ir only works with a session or --render-wav"
+            );
+        }
+    }
+
+    #[test]
+    fn preset_and_raw_gains_need_render_wav() {
+        for args in [&["--preset", "clean"][..], &["--raw-model-gains"][..]] {
             let error = parse(args).expect_err(args[0]);
             assert_eq!(
                 error.to_string(),
-                "--preset, --ir and --raw-model-gains only work with --render-wav"
+                "--preset and --raw-model-gains only work with --render-wav"
             );
         }
     }
@@ -1670,7 +1698,8 @@ mod tests {
         .expect("render options");
         assert_eq!(config.mode().expect("mode"), Mode::RenderWav);
         assert_eq!(config.preset.as_deref(), Some("clean"));
-        assert_eq!(config.render_ir, Some(PathBuf::from("/tmp/ir.wav")));
+        assert_eq!(config.initial_ir, Some(PathBuf::from("/tmp/ir.wav")));
+        assert!(config.cli_overrides.ir);
         assert!(config.raw_model_gains);
         assert_eq!(config.models_dirs, vec![PathBuf::from("/tmp/models")]);
         assert_eq!(config.period, 64);
@@ -1686,7 +1715,6 @@ mod tests {
             "                      session and write OUT (32-bit float, mono); no audio\n",
             "                      device needed\n",
             "  --preset NAME       With --render-wav, start from a saved preset\n",
-            "  --ir PATH           With --render-wav, the cabinet IR\n",
             "  --raw-model-gains   With --render-wav, leave out the model's input\n",
             "                      calibration and output normalisation\n",
         );

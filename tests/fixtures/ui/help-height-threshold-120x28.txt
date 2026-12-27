@@ -6,14 +6,14 @@
 └─────────────────│b or Space: toggle bypass                                                         │─────────────────┘|
  Amp | DSP | Cabin│Period/Periods/Buffer/Channel: arrows, then press a to apply                      │                  |
 ┌─────────────────│m: select a model; Ctrl-O in the model or IR list: browse files                   │─────────────────┐|
-│ Input    -7.5 dB│Pages: Amp, DSP, Cabinet, Audio, Model, Presets, System                           │                 │|
+│ Input    -7.5 dB│←→ on Cabinet > IR or Model > Choose: previous/next file                          │                 │|
 │ Output   -8.6 dB│Presets: Enter loads, s saves the current state                                   │                 │|
 │ Clip 0/0  •  OS │r/F5: rescan models; on the System page, r refreshes the report                   │                 │|
 │ Lat 12.0 ms  •  │q or Ctrl-C: quit; l: read the log                                                │                 │|
 │ ┌ DSP load — 10.│                                                                                  │                 │|
 │ │         .     │Bypass: 10 ms dry/wet crossfade, click-free.                                      │                 │|
 │ │        -#     │Quality: off-RT reload; current model keeps playing.                              │                 │|
-│ │       +##     │Audio/Cabinet: hw: PCM, RT priority, latency, buffer, .wav IR.                    │                 │|
+│ │       +##     │Audio/Cabinet: hw: PCM, RT priority, latency, buffer, .wav/.nam IR.               │                 │|
 │ │      =###     │a: apply audio settings (ALSA restarts; model and IR stay loaded).                │                 │|
 │ │    .#####    .│Estimated latency excludes ADC/DAC converters.                                    │                 │|
 │ │   -######   -#│Esc, ?, q or Enter: close  •  ↑↓ PageUp PageDown: scroll                          │                 │|

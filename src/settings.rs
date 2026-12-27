@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::cli::Config;
-use crate::irs::is_wav;
+use crate::irs::{is_cabinet_file, IrNormalize};
 use crate::models;
 use crate::nam::{DEFAULT_INTERFACE_DBU, MAX_INTERFACE_DBU, MIN_INTERFACE_DBU};
 use crate::shared::Controls;
@@ -46,6 +46,25 @@ fn temporary_file_name(name: &str) -> String {
     format!(".{name}.{}-{sequence}.tmp", std::process::id())
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IrNormalizeBy {
+    Loudness,
+    /// Any other name too: a file from a later version still loads.
+    #[default]
+    #[serde(other)]
+    Peak,
+}
+
+impl From<IrNormalize> for IrNormalizeBy {
+    fn from(normalize: IrNormalize) -> Self {
+        match normalize {
+            IrNormalize::Loudness => Self::Loudness,
+            IrNormalize::Off | IrNormalize::Peak => Self::Peak,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -64,6 +83,9 @@ pub struct Settings {
     pub model_search_paths: Vec<PathBuf>,
     pub ir: Option<PathBuf>,
     pub ir_normalize: bool,
+    /// How, when `ir_normalize` is true.  Apart, so that 0.3 still reads the
+    /// file.
+    pub ir_normalize_by: IrNormalizeBy,
     pub cab_enabled: bool,
     pub input_db: f32,
     pub output_db: f32,
@@ -103,6 +125,7 @@ impl Default for Settings {
             model_search_paths: Vec::new(),
             ir: None,
             ir_normalize: true,
+            ir_normalize_by: IrNormalizeBy::Peak,
             cab_enabled: false,
             input_db: 0.0,
             output_db: 0.0,
@@ -418,10 +441,18 @@ impl Settings {
         config.initial_ir = self
             .ir
             .as_ref()
-            .filter(|path| path.is_file() && is_wav(path))
+            .filter(|path| path.is_file() && is_cabinet_file(path))
             .cloned();
-        config.ir_normalize = self.ir_normalize;
+        config.ir_normalize = self.ir_normalization();
         config.interface_dbu = sanitize_interface_dbu(self.interface_dbu);
+    }
+
+    pub fn ir_normalization(&self) -> IrNormalize {
+        match (self.ir_normalize, self.ir_normalize_by) {
+            (false, _) => IrNormalize::Off,
+            (true, IrNormalizeBy::Peak) => IrNormalize::Peak,
+            (true, IrNormalizeBy::Loudness) => IrNormalize::Loudness,
+        }
     }
 
     pub fn apply_to_controls(&self, controls: &Controls) {
@@ -685,8 +716,9 @@ mod tests {
             .is_none());
         assert!(file_hash(&root.join("missing.nam")).is_none());
         assert!(file_hash(&path).expect("hash").len() == 64);
-        assert!(is_wav(Path::new("a.WAV")));
-        assert!(!is_wav(Path::new("a.nam")));
+        assert!(is_cabinet_file(Path::new("a.WAV")));
+        assert!(is_cabinet_file(Path::new("a.nam")));
+        assert!(!is_cabinet_file(Path::new("a.txt")));
         std::fs::remove_dir_all(&root).expect("cleanup");
     }
 
@@ -974,6 +1006,7 @@ mod tests {
             model_search_paths: vec![PathBuf::from("/nonexistent/nam-tui-fixture/models")],
             ir: None,
             ir_normalize: true,
+            ir_normalize_by: IrNormalizeBy::Peak,
             cab_enabled: false,
             input_db: 2.0,
             output_db: 1.0,
@@ -1011,6 +1044,7 @@ mod tests {
             model_search_paths: vec![root.join("models"), root.join("other")],
             ir: Some(root.join("cab.wav")),
             ir_normalize: false,
+            ir_normalize_by: IrNormalizeBy::Loudness,
             cab_enabled: true,
             input_db: -3.5,
             output_db: 2.5,
@@ -1047,6 +1081,7 @@ mod tests {
         assert_eq!(actual.model_search_paths, expected.model_search_paths);
         assert_eq!(actual.ir, expected.ir);
         assert_eq!(actual.ir_normalize, expected.ir_normalize);
+        assert_eq!(actual.ir_normalize_by, expected.ir_normalize_by);
         assert_eq!(actual.cab_enabled, expected.cab_enabled);
         assert_eq!(actual.input_db, expected.input_db);
         assert_eq!(actual.output_db, expected.output_db);
@@ -1498,7 +1533,37 @@ mod tests {
         assert!(config.rt_hardening);
         assert_eq!(config.model.as_deref(), Some(model.as_path()));
         assert_eq!(config.initial_ir.as_deref(), Some(ir.as_path()));
-        assert!(!config.ir_normalize);
+        assert_eq!(config.ir_normalize, IrNormalize::Off);
+    }
+
+    /// 0.3 reads `ir_normalize` alone; a method this version does not know is
+    /// the usual one.
+    #[test]
+    fn the_ir_normalization_has_its_switch_and_its_method() {
+        let read = |json: &str| {
+            serde_json::from_str::<Settings>(json)
+                .expect("settings")
+                .ir_normalization()
+        };
+        assert_eq!(read("{}"), IrNormalize::Peak);
+        assert_eq!(read(r#"{"ir_normalize":true}"#), IrNormalize::Peak);
+        for (method, expected) in [
+            ("peak", IrNormalize::Peak),
+            ("loudness", IrNormalize::Loudness),
+            ("later", IrNormalize::Peak),
+        ] {
+            let json =
+                |on: bool| format!(r#"{{"ir_normalize":{on},"ir_normalize_by":"{method}"}}"#);
+            assert_eq!(read(&json(true)), expected, "{method}");
+            assert_eq!(read(&json(false)), IrNormalize::Off, "{method}");
+        }
+        let value = serde_json::to_value(Settings {
+            ir_normalize_by: IrNormalize::Loudness.into(),
+            ..Settings::default()
+        })
+        .expect("json");
+        assert_eq!(value["ir_normalize"], true);
+        assert_eq!(value["ir_normalize_by"], "loudness");
     }
 
     #[test]
@@ -1695,7 +1760,7 @@ mod tests {
         }
         .apply_to_config(&mut config);
         assert_eq!(config.initial_ir.as_deref(), Some(existing_wav.as_path()));
-        assert!(!config.ir_normalize);
+        assert_eq!(config.ir_normalize, IrNormalize::Off);
     }
 
     #[test]
@@ -1931,7 +1996,7 @@ mod tests {
         assert!(config.rt_hardening);
         assert_eq!(config.model, None);
         assert_eq!(config.initial_ir, None);
-        assert!(config.ir_normalize);
+        assert_eq!(config.ir_normalize, IrNormalize::Peak);
 
         let controls = Controls::new();
         loaded.apply_to_controls(&controls);

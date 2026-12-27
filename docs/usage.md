@@ -80,7 +80,9 @@ also the card, the period, the buffer and the real-time settings. Loading one
 changes the sound at once; the card, the input channel, the latency and the
 real-time settings wait until you press `a`. If the model file of a preset is
 gone, nam-tui looks for one with the same name in the model folders; if there is
-none, it says so and the current model keeps playing.
+none, it says so and the current model keeps playing. If that model or the IR is
+missing, the cabinet you hear stays when the preset would leave you with an amp
+and no cabinet.
 
 ## Interface
 
@@ -97,7 +99,7 @@ The help (`?`) explains each pair of numbers.
 |---|---|
 | `Tab` / `Shift-Tab` | Next / previous page |
 | `↑` `↓` | Select a control |
-| `←` `→` | Adjust a value (with `Shift`: finer steps; on Period, jump to the smallest or largest period) |
+| `←` `→` | Adjust a value (with `Shift`: finer steps; on Period, jump to the smallest or largest period); on the IR line and on Choose, load the previous or next file |
 | `Enter` | Run the selected action: open, load, remove or select |
 | `a` | Apply audio settings (ALSA restarts; model and IR stay loaded) |
 | `b` or `Space` | Toggle bypass |
@@ -121,6 +123,13 @@ the Cabinet page: select the IR line and press `Enter`. In the browser, `Enter`
 opens a folder or the file, `Backspace` goes up a folder, `.` shows or hides
 hidden files and `Esc` goes back to the list. nam-tui remembers that file for
 the next start, like one from the list.
+
+To compare files without opening a list, press `←` or `→` on the IR line of the
+Cabinet page, or on Choose on the Model page: nam-tui loads the previous or the
+next file of the folder of the current one, in the order of the file browser,
+and starts again at the other end. A file that does not load is reported, and
+the next press goes past it. On the IR line, the arrows stay in one format:
+`.wav`, or `.nam`.
 
 The minimum terminal size is 60 × 18. Every state is also written as text, so
 the interface works on the Linux console and with `NO_COLOR` set, with one
@@ -146,7 +155,16 @@ field cannot scramble your terminal.
   exact activation functions, Fast cheaper approximations); 2× or 4×
   oversampling; and, for slimmable models, the quality: you set the ceiling, and
   adaptive compute can go lower when the CPU cannot keep up, unless you lock it.
-- **Cabinet page**: a `.wav` impulse response, with optional normalization.
+- **Cabinet page**: a `.wav` impulse response, and what sets its level, with
+  Normalize. `PEAK`, the default, brings the highest sample of the IR to 1, so
+  two IRs can differ by several dB. `LOUDNESS` brings them much closer to
+  each other, and to the amp without a cabinet: use it to compare IRs. It is
+  often much quieter than `PEAK`: turn Output up. `OFF` keeps the level of the
+  file, whatever its sample rate.
+  A cabinet captured as a 48 kHz `.nam` or `.namb` file works too, always at the
+  level of its file. It adds the CPU load of a second model, except a `Linear`
+  one, which is an IR and costs no more. The IR list shows every `.nam` file of
+  your IR folders, so keep your amps out of them.
 - **Bypass** crossfades in 10 ms with a dry signal aligned on the processed one.
 
 A change of model, IR, cabinet, oversampling or bypass is crossfaded or held, so
@@ -206,6 +224,7 @@ The main options:
 --periods N          Instead of --buffer: buffer = period × N (2-8)
 --model PATH         Initial model
 --models-dir DIR     Model folder, instead of the default (repeatable)
+--ir PATH            Initial IR; turns the cabinet on
 --ir-dir DIR         IR folder, instead of the default (repeatable)
 --input-channel N    Input channel of the card, from 0 (0-31, default: 0)
 --interface-dbu DB   Interface level at 0 dBFS, in dBu (-60 to 60, default: 12)
@@ -229,7 +248,6 @@ The main options:
 --bench              Offline benchmark, no audio device needed
 --render-wav IN OUT  Run a WAV file through the chain, no audio device needed
 --preset NAME        With --render-wav, start from a saved preset
---ir PATH            With --render-wav, the cabinet IR
 --raw-model-gains    With --render-wav, leave out the model's gains
 ```
 

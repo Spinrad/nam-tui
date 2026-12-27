@@ -459,6 +459,12 @@ impl<'a> ModelManager<'a> {
         self.slot.fade_state()
     }
 
+    /// True from the request of a load to the end of the fade to its model.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn is_changing(&self) -> bool {
+        self.load_in_progress || self.slot.fade_state().is_some()
+    }
+
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn advance_fade(&mut self, frames: usize) {
         self.slot.advance_fade(frames);

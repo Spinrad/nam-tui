@@ -21,16 +21,17 @@ use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::Terminal;
 
 use nam_tui::{
-    absolute_model_path, apply_rt_cpu, block_signals, detect_help_or_version, detect_standalone,
-    display, enumerate_cards, first_available_model, format_listing, help_text,
-    install_error_handler, install_panic_hook, load_ir, load_render_preset, lock, measure_latency,
-    parse_from_with_base, parse_trace, perfetto_json, prepare_find_settings_controls,
-    print_captured_panic, remember_original_affinity, run_bench, run_check, run_engine,
-    run_engine_with_probe, run_find_settings, run_headless, run_render_wav, run_ui, split_queues,
-    trace_capacity, trace_summary, validate_rt_cpu_flags, write_snapshot, write_tsv, AppError,
-    AudioQueues, CheckInputs, Config, EngineConfig, EngineShared, EngineState, LatencyProbe,
-    LatencyProbeSettings, LoaderQueues, Mode, MonotonicClock, NoTrace, ParseOutcome, Result,
-    RingTrace, Settings, StageStats, StopReason, SysRoot, TraceHeader, TraceRow, TraceStateCell,
+    absolute_model_path, apply_rt_cpu, block_signals, check_command_line_ir,
+    detect_help_or_version, detect_standalone, display, enumerate_cards, first_available_model,
+    format_listing, help_text, install_error_handler, install_panic_hook, load_ir,
+    load_render_preset, lock, measure_latency, parse_from_with_base, parse_trace, perfetto_json,
+    prepare_find_settings_controls, print_captured_panic, remember_original_affinity, run_bench,
+    run_check, run_engine, run_engine_with_probe, run_find_settings, run_headless, run_render_wav,
+    run_ui, split_queues, trace_capacity, trace_summary, validate_rt_cpu_flags, write_snapshot,
+    write_tsv, AppError, AudioQueues, CheckInputs, Config, EngineConfig, EngineShared, EngineState,
+    LatencyProbe, LatencyProbeSettings, LoaderQueues, Mode, MonotonicClock, NoTrace, ParseOutcome,
+    Result, RingTrace, Settings, StageStats, StopReason, SysRoot, TraceHeader, TraceRow,
+    TraceStateCell,
 };
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -233,6 +234,7 @@ fn measure_latency_probe_settings(rate: u32) -> LatencyProbeSettings {
 }
 
 fn run_measure_latency_mode(config: Config, settings: Settings) -> Result<RunFailures> {
+    check_command_line_ir(&config).map_err(AppError::cli)?;
     let models_dirs = config.resolved_models_dirs();
     let mut initial_model = config
         .model
@@ -486,6 +488,7 @@ fn run() -> Result<RunFailures> {
         Mode::Run | Mode::Headless | Mode::FindSettings | Mode::MeasureLatency => {}
     }
 
+    check_command_line_ir(&config).map_err(AppError::cli)?;
     let metrics_config = config.clone();
     let models_dirs = config.resolved_models_dirs();
     let mut initial_model = config
@@ -500,6 +503,9 @@ fn run() -> Result<RunFailures> {
     let engine = Arc::new(EngineShared::new());
     settings.apply_to_controls(&engine.controls);
     engine.controls.set_interface_dbu(config.interface_dbu);
+    if config.cli_overrides.ir {
+        engine.controls.set_cab_enabled(true);
+    }
     if find_settings {
         prepare_find_settings_controls(&engine.controls);
     }

@@ -126,9 +126,11 @@ impl App {
     /// Asks the loader for `path` under `name`.  The status carries the reason
     /// on failure and "Load requested" on success.
     pub(super) fn request_model_load(&mut self, path: &Path, name: &str) -> bool {
+        let requested = path;
         let path = match models::absolute_model_path(path) {
             Ok(path) => path,
             Err(error) => {
+                self.last_requested[BrowserKind::Model.index()] = Some(requested.to_path_buf());
                 self.status = error.to_string();
                 return false;
             }
@@ -138,6 +140,7 @@ impl App {
             return false;
         };
         if self.commands.push(AudioCommand::LoadModel(model)).is_ok() {
+            self.last_requested[BrowserKind::Model.index()] = Some(requested.to_path_buf());
             self.note_model_chosen(&path);
             self.status = format!("Load requested: {}", clean_text(name, usize::MAX));
             true

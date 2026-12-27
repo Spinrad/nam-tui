@@ -11,11 +11,10 @@ use crate::audio::align::{
     band_lag, guitar_band_noise, measure_ir_delay, measure_resampler_delay, ALIGN_NOISE_LEN,
     ALIGN_RMS_DB, ALIGN_SEED, ALIGN_SKIP,
 };
+use crate::audio::cab::CabConvolver;
 use crate::audio::trace::NoTrace;
 use crate::ipc::SpscQueue;
 use crate::nam::{LoadOutcome, LoadRequest};
-use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
-use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
 use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
 use neural_amp_modeler_rs::dsp::resampler::NamResampler;
 use neural_amp_modeler_rs::prelude::*;
@@ -24,8 +23,6 @@ const RATE: u32 = 48_000;
 const BLOCK: u32 = 128;
 const IMPULSE_AT: usize = 1000;
 const IMPULSE_BLOCKS: usize = 40;
-/// The cabinet partition size used by the application (`CAB_PARTITION`).
-const IR_PARTITION: usize = 64;
 
 #[derive(Clone, Copy)]
 struct CaseSpec {
@@ -80,7 +77,7 @@ const CASE_D: CaseSpec = CaseSpec {
     ir: Some("dirac_48000.wav"),
     expected_oversample: 0,
     expected_resampler: 0,
-    expected_cab: 64,
+    expected_cab: 0,
     impulse_tolerance: 0,
 };
 
@@ -90,7 +87,7 @@ const CASE_E: CaseSpec = CaseSpec {
     ir: Some("dirac_44100.wav"),
     expected_oversample: 0,
     expected_resampler: 0,
-    expected_cab: 68,
+    expected_cab: 4,
     impulse_tolerance: 0,
 };
 
@@ -199,7 +196,7 @@ fn run_case(spec: &CaseSpec, input: &[f32], initial_bypass: bool) -> Run {
     let (mut outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
     let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
     let (mut cab_requests_tx, mut cab_requests_rx) = SpscQueue::<CabCommand, 2>::new().split();
-    let (mut cab_retired_tx, _cab_retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
+    let (mut cab_retired_tx, _cab_retired_rx) = SpscQueue::<Box<CabConvolver>, 4>::new().split();
     let mut models = ModelManager::new(
         &engine,
         &mut requests_tx,
@@ -221,13 +218,11 @@ fn run_case(spec: &CaseSpec, input: &[f32], initial_bypass: bool) -> Run {
         let ir = CabSimIr::load(&fixture_ir(name), RATE, false)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         let ir_align_samples = measure_ir_delay(&ir.samples, RATE).unwrap_or(0);
-        let conv = ConvEngine::new(&ir.samples, IR_PARTITION).unwrap_or_else(|e| panic!("{e}"));
-        let adapter = CabSimAdapter::new(Box::new(conv)).unwrap_or_else(|e| panic!("{e}"));
+        let adapter = CabConvolver::new(&ir.samples).unwrap_or_else(|e| panic!("{e}"));
         cab_requests_tx
             .push(CabCommand::Set {
                 ir_align_samples,
-                adapter: Box::new(adapter),
-                ir_len: ir.samples.len(),
+                convolver: Box::new(adapter),
             })
             .unwrap_or_else(|_| panic!("cab command queue full"));
     }

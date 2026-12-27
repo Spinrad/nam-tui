@@ -10,8 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use neural_amp_modeler_rs::common::spsc::{
-    RtStatusFlags, RT_STATUS_CABSIM_CONTRACT_VIOLATION, RT_STATUS_HOST_CONTRACT_VIOLATION,
-    RT_STATUS_NON_FINITE_INPUT_DETECTED,
+    RtStatusFlags, RT_STATUS_HOST_CONTRACT_VIOLATION, RT_STATUS_NON_FINITE_INPUT_DETECTED,
 };
 use neural_amp_modeler_rs::dsp::utils::DelayLine;
 use neural_amp_modeler_rs::models::NamModel;
@@ -1119,9 +1118,7 @@ fn run_loop<T: Tracer, P: Probe>(
             }
         }
 
-        models.poll(engine, block as usize);
-        cab.poll(cab_requests);
-        let cab_enabled = engine.controls.cab_enabled();
+        let cab_enabled = poll_model_and_cab(engine, models, cab, cab_requests, block);
         let cab_latency = cab.latency(cab_enabled);
         engine
             .telemetry
@@ -1560,7 +1557,7 @@ impl BlockProcessor {
             models.dry_delay_latency(self.oversample_factor) as usize + cab_latency as usize;
         // Retarget the dry delay only when the dry signal had no weight in the
         // previous mix: moving the read point in one sample would otherwise
-        // skip or replay up to a cabinet partition of audio.  A new session
+        // skip or replay as much audio as the delay moves by.  A new session
         // starts with a zero-primed line, so its first block takes the target
         // directly; there is no audible history to jump.
         let dry_weight_is_zero = self.bypass.dry_weight_is_zero();
@@ -1719,7 +1716,7 @@ impl BlockProcessor {
         self.apply_oversample_gain(processed);
         trace.mark(Stage::Fade);
 
-        cab.process(processed, cab_enabled, Some(rt_status));
+        cab.process(processed, cab_enabled);
         trace.mark(Stage::Cab);
         check_rt_status(engine, rt_status);
         self.bypass
@@ -1744,6 +1741,28 @@ impl BlockProcessor {
         .unwrap_or_else(|_| buffers.playback_raw[..playback_needed].fill(0));
         trace.mark(Stage::Out);
     }
+}
+
+/// Applies the pending model and cabinet changes, in an order that never plays
+/// an amp without the cabinet it had or is about to have.  A new model waits
+/// for an arriving cabinet; a cabinet on its way out waits for the new model.
+/// Returns whether the cabinet is on for this block.
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+pub(crate) fn poll_model_and_cab(
+    engine: &EngineShared,
+    models: &mut ModelManager<'_>,
+    cab: &mut CabSlot<'_>,
+    cab_requests: &mut Consumer<CabCommand, 2>,
+    block: u32,
+) -> bool {
+    let changing = models.is_changing();
+    cab.hold_removal(changing);
+    cab.poll(cab_requests);
+    let enabled = engine.controls.cab_enabled() || (changing && cab.is_heard());
+    if !cab.is_arriving(enabled) {
+        models.poll(engine, block as usize);
+    }
+    enabled
 }
 
 #[expect(
@@ -1833,7 +1852,6 @@ fn render_model(
 fn check_rt_status(engine: &EngineShared, rt_status: &RtStatusFlags) {
     let flags = [
         RT_STATUS_HOST_CONTRACT_VIOLATION,
-        RT_STATUS_CABSIM_CONTRACT_VIOLATION,
         RT_STATUS_NON_FINITE_INPUT_DETECTED,
     ];
     let mut violated = false;

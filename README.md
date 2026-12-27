@@ -34,12 +34,15 @@ What is checked, and how to check it again: [How we know it works](docs/engineer
 
 | Version | Channel | What's in it | Files |
 |---|---|---|---|
+| [**0.4.0-dev.1**](https://github.com/Spinrad/nam-tui/releases/tag/v0.4.0-dev.1) "Der Finne" | Pre-release (beta) | A cabinet without latency, cabinets in `.nam` format, IRs and models one arrow key away, IRs of similar loudness, and no more bare amp between two presets. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.4.0-dev.1/nam-tui-0.4.0-dev.1-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.4.0-dev.1/nam-tui-0.4.0-dev.1-linux-x86_64.tar.gz.sha256) |
 | [**0.3.0**](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0) "Finländaren" | Stable | No more clicks when you change the cabinet IR, sessions that survive an unplugged card, a file browser, a System page that reads your kernel, and latency measured instead of guessed. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0/nam-tui-0.3.0-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0/nam-tui-0.3.0-linux-x86_64.tar.gz.sha256) |
 
-This README describes **0.3.0**, the quickest way to find out what your kernel
-really thinks of you. What changed since 0.2.1 is in the
-[changelog](CHANGELOG.md). Older versions are on the [releases
-page](https://github.com/Spinrad/nam-tui/releases).
+**0.3.0** is the one to take, and the quickest way to find out what your kernel
+really thinks of you: the quick start below installs it. **0.4.0-dev.1** is for
+those who want the new cabinet now. The pages in `docs/` follow it; for 0.3.0,
+read [its own](https://github.com/Spinrad/nam-tui/blob/v0.3.0/README.md). What
+changed is in the [changelog](CHANGELOG.md), and older versions are on the
+[releases page](https://github.com/Spinrad/nam-tui/releases).
 
 ## Screenshots
 

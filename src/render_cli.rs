@@ -95,8 +95,8 @@ fn prepare_render(
     .or_else(|| crate::models::first_available_model(&model_dirs))
     .ok_or_else(|| AppError::cli(NO_MODEL))?;
 
-    let ir = if let Some(path) = &config.render_ir {
-        Some(path.clone())
+    let ir = if config.cli_overrides.ir {
+        config.initial_ir.clone()
     } else if let Some(preset) = preset {
         if preset.cab_enabled {
             preset.ir.clone()

@@ -5,14 +5,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use neural_amp_modeler_rs::common::spsc::RtStatusFlags;
-use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
-use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
-use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
 use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
 use neural_amp_modeler_rs::models::{NamModel, StaticModel};
 use neural_amp_modeler_rs::prelude::*;
 use serde::Serialize;
 
+use crate::audio::cab::CabConvolver;
 use crate::audio::gate::{Gate, GateSettings};
 use crate::audio::trace::STAGE_STATS_CLOCK_READS;
 use crate::cli::Config;
@@ -290,18 +288,10 @@ fn measure_silence(model: &mut StaticModel, rate: u32, ftz: bool) -> Result<Sile
         hold_ms: 50,
         release_ms: 30,
     };
-    let ir = CabSimIr {
-        samples: vec![1.0, 0.5, 0.25, 0.125],
-        sample_rate: rate,
-        original_rate: rate,
-        normalized: false,
-    };
     for _ in 0..PASSES {
         let mut gate = Gate::new();
-        let conv = ConvEngine::new(&ir.samples, 64)
-            .map_err(|error| AppError::Audio(format!("bench: IR: {error:?}")))?;
-        let mut cab = CabSimAdapter::new(Box::new(conv))
-            .map_err(|error| AppError::Audio(format!("bench: cab: {error:?}")))?;
+        let mut cab = CabConvolver::new(&[1.0, 0.5, 0.25, 0.125])
+            .map_err(|error| AppError::Audio(format!("bench: {error}")))?;
         model
             .reset(rate, crate::audio::MAX_MODEL_BLOCK as usize)
             .map_err(|error| AppError::Audio(format!("bench: reset silence: {error}")))?;
@@ -372,13 +362,13 @@ fn run_chain(
     output: &mut [f32],
     gate: &mut Gate,
     settings: GateSettings,
-    cab: &mut CabSimAdapter,
+    cab: &mut CabConvolver,
     block: usize,
     rate: u32,
 ) {
     gate.process(input, block as u32, rate, settings);
     model.process(input, output);
-    cab.process_block(output, None);
+    cab.process_block(output);
 }
 
 struct OsScratch {

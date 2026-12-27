@@ -4,11 +4,13 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 use ratatui::widgets::ListItem;
 
+use crate::models::is_nam_file;
 use crate::text::clean_text;
 use crate::ui::{control_item, shorten, theme, App};
 
 pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
     let controls = &app.engine.controls;
+    let nam_cabinet = app.cab_path.as_deref().is_some_and(is_nam_file);
     vec![
         control_item(
             "IR",
@@ -32,8 +34,17 @@ pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
         ),
         control_item(
             "Normalize",
-            if app.cab_normalize { "ON" } else { "OFF" }.to_string(),
-            theme::VALUE,
+            if nam_cabinet {
+                "(.wav only)"
+            } else {
+                app.cab_normalize.label()
+            }
+            .to_string(),
+            if nam_cabinet {
+                theme::MUTED
+            } else {
+                theme::VALUE
+            },
             None,
         ),
         control_item("Remove", "(press Enter)".to_string(), theme::MUTED, None),
@@ -55,8 +66,13 @@ pub(crate) fn info(app: &App, area: Rect) -> Vec<Line<'static>> {
         Line::from(format!(
             "IR latency: {} samples  •  normalization: {}",
             app.cab_latency,
-            if app.cab_normalize { "ON" } else { "OFF" }
+            if app.cab_path.as_deref().is_some_and(is_nam_file) {
+                ".wav only"
+            } else {
+                app.cab_normalize.label()
+            }
         )),
-        Line::from("Press Enter on IR to load a .wav; Remove clears it."),
+        Line::from("Enter on IR: load a .wav or .nam; Remove clears it."),
+        Line::from("←→ on IR: previous or next file of its folder."),
     ]
 }

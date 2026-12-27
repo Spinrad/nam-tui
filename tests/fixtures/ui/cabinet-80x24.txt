@@ -10,7 +10,7 @@
 ┌───────────────────────────── Settings — Cabinet ─────────────────────────────┐|
 │ > IR               cab-4x12.wav                                              │|
 │   Cabinet          ON                                                        │|
-│   Normalize        ON                                                        │|
+│   Normalize        PEAK                                                      │|
 │   Remove           (press Enter)                                             │|
 │                                                                              │|
 │                                                                              │|

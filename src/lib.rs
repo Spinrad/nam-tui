@@ -55,7 +55,8 @@ pub use cli::{
 };
 pub use error::{AppError, Result};
 pub use find_settings::{
-    load_ir, prepare_controls as prepare_find_settings_controls, run as run_find_settings,
+    check_command_line_ir, load_ir, prepare_controls as prepare_find_settings_controls,
+    run as run_find_settings,
 };
 pub use headless::{block_signals, run as run_headless, wait_for_signal};
 pub use ipc::ModelPath;

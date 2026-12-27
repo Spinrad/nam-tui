@@ -7,8 +7,9 @@ use std::sync::atomic::Ordering;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::audio::cab::{build_cab_adapter, CabCommand};
-use crate::irs;
+use crate::audio::cab::{build_cab_convolver, CabCommand};
+use crate::irs::{self, IrNormalize};
+use crate::models::is_nam_file;
 use crate::ui::file_browser::BrowserKind;
 use crate::ui::App;
 
@@ -21,7 +22,7 @@ impl App {
             .and_then(|path| self.ir_files.iter().position(|candidate| candidate == path))
             .unwrap_or(0);
         if self.ir_files.is_empty() {
-            self.status = "No .wav file found in the IR directories.".to_string();
+            self.status = "No .wav or .nam file found in the IR directories.".to_string();
         }
         self.ir_open = true;
     }
@@ -57,21 +58,22 @@ impl App {
 
     /// Loads an IR and reports whether it succeeded.  On failure the reason is
     /// left in `self.status`.
-    pub(super) fn load_ir_path(&mut self, path: PathBuf, normalize: bool) -> bool {
+    pub(super) fn load_ir_path(&mut self, path: PathBuf, normalize: IrNormalize) -> bool {
         let rate = self.engine.telemetry.sample_rate.load(Ordering::Relaxed);
         let rate = if rate == 0 { 48_000 } else { rate };
-        let (adapter, ir_len, ir_align_samples) =
-            match build_cab_adapter(&path, normalize, rate, &self.engine) {
+        let (convolver, ir_align_samples) =
+            match build_cab_convolver(&path, normalize, rate, &self.engine) {
                 Ok(pair) => pair,
                 Err(message) => {
+                    self.last_requested[BrowserKind::Ir.index()] = Some(path);
                     self.status = message;
                     return false;
                 }
             };
+        let requested = path.clone();
         // Settings and presets save this path; an absolute one keeps loading
         // from another working directory.
         let path = std::fs::canonicalize(&path).unwrap_or(path);
-        let latency = adapter.latency_samples() as u32 + ir_align_samples;
         let Some(path_text) = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -82,19 +84,19 @@ impl App {
         if self
             .cab_requests
             .push(CabCommand::Set {
-                adapter,
-                ir_len,
+                convolver,
                 ir_align_samples,
             })
             .is_ok()
         {
+            self.last_requested[BrowserKind::Ir.index()] = Some(requested);
             self.cab_path = Some(path);
             self.missing_at_start.ir = false;
             self.cab_normalize = normalize;
-            self.cab_latency = latency;
+            self.cab_latency = ir_align_samples;
             self.cab_clearing = false;
             self.engine.controls.set_cab_enabled(true);
-            self.status = format!("Cabinet: {path_text} (latency {latency} samples)");
+            self.status = format!("Cabinet: {path_text} (latency {ir_align_samples} samples)");
             true
         } else {
             self.status = "Cabinet command queue full: try again.".to_string();
@@ -102,7 +104,27 @@ impl App {
         }
     }
 
+    /// Goes to the next normalization.  A loaded IR is loaded again with it, and
+    /// the choice only changes if that works.  A `.nam` cabinet has no use for it.
+    pub(super) fn step_cab_normalize(&mut self, forward: bool) {
+        if self.cab_path.as_deref().is_some_and(is_nam_file) {
+            self.status = "Normalize only applies to a .wav IR.".to_string();
+            return;
+        }
+        let normalize = self.cab_normalize.step(forward);
+        if let Some(path) = self.cab_path.clone() {
+            let enabled = self.engine.controls.cab_enabled();
+            if self.load_ir_path(path, normalize) {
+                self.engine.controls.set_cab_enabled(enabled);
+            }
+        } else {
+            self.cab_normalize = normalize;
+            self.status = format!("IR normalization: {}", normalize.label());
+        }
+    }
+
     pub(super) fn clear_cab(&mut self) {
+        self.last_requested[BrowserKind::Ir.index()] = None;
         if self.cab_requests.push(CabCommand::Clear).is_ok() {
             self.cab_path = None;
             self.missing_at_start.ir = false;

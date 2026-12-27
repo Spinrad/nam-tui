@@ -761,7 +761,7 @@ fn check_directories(report: &mut Report, config: &Config) {
     if ir_count == 0 {
         report.line(
             Level::Info,
-            format!("No .wav IR found in {}", join_paths(&ir_dirs)),
+            format!("No .wav or .nam IR found in {}", join_paths(&ir_dirs)),
         );
     } else {
         let noun = if ir_count == 1 { "IR" } else { "IRs" };

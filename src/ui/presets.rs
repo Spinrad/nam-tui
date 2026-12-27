@@ -5,6 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::cli::Config;
 use crate::ipc::{AudioCommand, ModelPath};
 use crate::settings::Settings;
+use crate::ui::file_browser::BrowserKind;
 use crate::ui::{display_name, App};
 
 impl App {
@@ -79,7 +80,11 @@ impl App {
                 return;
             }
         };
+        // The cabinet follows below: the engine keeps the one being heard until
+        // the new model is in place, so the model must be asked for first.
+        let cab_was_on = self.engine.controls.cab_enabled();
         settings.apply_to_controls(&self.engine.controls);
+        self.engine.controls.set_cab_enabled(cab_was_on);
         // Keep the current device when the preset carries an invalid one.
         let mut config = Config {
             device: self.device.clone(),
@@ -106,28 +111,45 @@ impl App {
                     return;
                 }
                 self.note_model_chosen(&path);
+                self.last_requested[BrowserKind::Model.index()] = Some(path);
             }
         }
-        let ir_error = if let Some(ir) = settings.ir.clone() {
-            if self.load_ir_path(ir, settings.ir_normalize) {
+        let had_cabinet = cab_was_on && self.cab_path.is_some();
+        let has_cabinet = settings.cab_enabled && settings.ir.is_some();
+        let mut ir_error = None;
+        let mut cabinet_kept = false;
+        if missing_model.is_some() && had_cabinet && !has_cabinet {
+            // The amp stays: so does its cabinet.
+            cabinet_kept = true;
+        } else if let Some(ir) = settings.ir.clone() {
+            if self.load_ir_path(ir, settings.ir_normalization()) {
                 // Loading an IR turns the cabinet on; the preset decides.
                 self.engine.controls.set_cab_enabled(settings.cab_enabled);
-                None
             } else {
-                let message = self.status.clone();
-                self.clear_cab();
-                Some(message)
+                ir_error = Some(self.status.clone());
+                if had_cabinet && has_cabinet {
+                    // Any cabinet is closer to the preset than the bare amp.
+                    cabinet_kept = true;
+                } else {
+                    self.engine.controls.set_cab_enabled(settings.cab_enabled);
+                    self.clear_cab();
+                }
             }
         } else {
+            self.engine.controls.set_cab_enabled(settings.cab_enabled);
             self.clear_cab();
-            None
-        };
+        }
         let mut status = format!("Preset loaded: {name}");
         if let Some(model) = missing_model {
             status.push_str(&format!(", without its model: {model} not found"));
         }
         if let Some(message) = ir_error {
             status.push_str(&format!(", without its IR: {message}"));
+        }
+        if cabinet_kept {
+            // The arrows start from what plays, not from a file that failed.
+            self.last_requested[BrowserKind::Ir.index()] = None;
+            status.push_str(", the current cabinet stays");
         }
         status.push_str(" (press a to apply the audio settings)");
         self.status = status;

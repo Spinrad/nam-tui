@@ -632,7 +632,7 @@ fn cabinet_loads_a_wav_into_the_audio_queue() {
     engine.telemetry.set_engine_state(EngineState::Running);
     let (ui, mut audio, _) = split_queues();
     let mut app = App::new(engine, ui, config, Vec::new(), None, Settings::default());
-    app.load_ir_path(wav.clone(), true);
+    app.load_ir_path(wav.clone(), IrNormalize::Peak);
     assert_eq!(app.cab_path.as_deref(), Some(wav.as_path()));
     assert!(app.engine.controls.cab_enabled());
     assert!(matches!(
@@ -648,7 +648,7 @@ fn a_relative_ir_path_is_stored_canonical() {
     let expected = std::fs::canonicalize(&relative).expect("canonical fixture IR");
     assert!(relative.is_relative());
     let (mut app, _audio) = test_app_with_queues();
-    assert!(app.load_ir_path(relative, false));
+    assert!(app.load_ir_path(relative, IrNormalize::Off));
     assert_eq!(app.cab_path.as_deref(), Some(expected.as_path()));
 }
 
@@ -702,17 +702,13 @@ fn cabinet_latency_includes_the_measured_ir_start() {
         .store(48_000, Ordering::Relaxed);
     let (ui, mut audio, _) = split_queues();
     let mut app = App::new(engine, ui, config, Vec::new(), None, Settings::default());
-    app.load_ir_path(wav.clone(), false);
-    assert_eq!(app.cab_latency, 74, "64 partition + 10 IR start");
+    app.load_ir_path(wav.clone(), IrNormalize::Off);
+    assert_eq!(app.cab_latency, 10, "the IR starts after 10 samples");
     match audio.cab_requests.pop() {
         Some(CabCommand::Set {
-            adapter,
-            ir_len,
-            ir_align_samples,
+            ir_align_samples, ..
         }) => {
-            assert_eq!(ir_len, 64);
             assert_eq!(ir_align_samples, 10);
-            assert_eq!(adapter.latency_samples(), 64);
         }
         _ => panic!("no CabCommand::Set was queued"),
     }
@@ -734,7 +730,7 @@ fn cabinet_clear_is_deferred_until_the_fade_finishes() {
     engine.telemetry.set_engine_state(EngineState::Running);
     let (ui, mut audio, _) = split_queues();
     let mut app = App::new(engine, ui, config, Vec::new(), None, Settings::default());
-    app.load_ir_path(wav, true);
+    app.load_ir_path(wav, IrNormalize::Peak);
     let _ = audio.cab_requests.pop();
     app.clear_cab();
     assert!(app.cab_path.is_none());
@@ -1060,6 +1056,254 @@ fn arrows_do_not_run_actions() {
     assert_ne!(app.status, before);
 }
 
+fn press(app: &mut App, code: KeyCode) {
+    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+}
+
+fn on_page(page: Page) -> (App, AudioQueues) {
+    let (mut app, audio) = test_app_with_queues();
+    app.page = page;
+    app.selected_control = 0;
+    (app, audio)
+}
+
+fn cab_name(app: &App) -> String {
+    display_name(app.cab_path.as_ref().expect("an IR"))
+}
+
+#[test]
+fn arrows_on_the_ir_line_load_the_neighbours_and_go_past_a_bad_file() {
+    let dir = TempDir::new("step-ir");
+    for name in ["a.wav", "c.wav"] {
+        write_test_wav(&dir.path().join(name));
+    }
+    std::fs::write(dir.path().join("b.wav"), b"not a wav").expect("bad wav");
+    std::fs::write(dir.path().join("notes.txt"), b"text").expect("other file");
+    let (mut app, mut audio) = on_page(Page::Cabinet);
+    assert!(app.load_ir_path(dir.path().join("a.wav"), IrNormalize::Off));
+    assert!(audio.cab_requests.pop().is_some());
+
+    press(&mut app, KeyCode::Right);
+    assert_eq!(cab_name(&app), "a.wav");
+    assert!(
+        app.status.starts_with("IR loading: b.wav: "),
+        "{}",
+        app.status
+    );
+    assert!(audio.cab_requests.pop().is_none());
+
+    press(&mut app, KeyCode::Right);
+    assert_eq!(cab_name(&app), "c.wav");
+    assert_eq!(app.status, "Cabinet: c.wav (latency 0 samples)");
+    assert!(audio.cab_requests.pop().is_some());
+
+    press(&mut app, KeyCode::Right);
+    assert_eq!(cab_name(&app), "a.wav");
+    assert!(audio.cab_requests.pop().is_some());
+    press(&mut app, KeyCode::Left);
+    assert_eq!(cab_name(&app), "c.wav");
+}
+
+#[test]
+fn a_nam_cabinet_loads_and_the_arrows_stay_in_its_format() {
+    let dir = TempDir::new("step-nam-cab");
+    let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    for name in ["a.wav", "c.wav"] {
+        write_test_wav(&dir.path().join(name));
+    }
+    for name in ["b.nam", "d.nam"] {
+        std::fs::copy(models.join("linear.nam"), dir.path().join(name)).expect("copy");
+    }
+    let (mut app, mut audio) = on_page(Page::Cabinet);
+    assert!(app.load_ir_path(dir.path().join("a.wav"), IrNormalize::Peak));
+    assert!(audio.cab_requests.pop().is_some());
+    assert!(!render_size(&mut app, 120, 40).contains("normalization: .wav only"));
+    press(&mut app, KeyCode::Right);
+    assert_eq!(cab_name(&app), "c.wav");
+    assert!(audio.cab_requests.pop().is_some());
+
+    assert!(app.load_ir_path(dir.path().join("b.nam"), IrNormalize::Peak));
+    assert!(audio.cab_requests.pop().is_some());
+    assert_eq!(app.status, "Cabinet: b.nam (latency 0 samples)");
+    let screen = render_size(&mut app, 120, 40);
+    assert!(screen.contains("normalization: .wav only"));
+    assert!(screen.contains("Normalize        (.wav only)"), "{screen}");
+    press(&mut app, KeyCode::Right);
+    assert_eq!(cab_name(&app), "d.nam");
+    assert!(audio.cab_requests.pop().is_some());
+
+    // Normalize does nothing to it, and does not change for the next .wav.
+    app.selected_control = 2;
+    for key in [KeyCode::Enter, KeyCode::Left, KeyCode::Right] {
+        app.status.clear();
+        press(&mut app, key);
+        assert_eq!(app.status, "Normalize only applies to a .wav IR.");
+    }
+    assert!(audio.cab_requests.pop().is_none());
+    assert_eq!(app.cab_normalize, IrNormalize::Peak);
+}
+
+/// A preset without its model keeps the cabinet: the arrows start from it, not
+/// from a file that failed to load before.
+#[test]
+fn the_arrows_start_from_the_cabinet_a_preset_kept() {
+    let dir = TempDir::new("kept-arrows");
+    for name in ["b.wav", "c.wav"] {
+        write_test_wav(&dir.path().join(name));
+    }
+    let preset_dir = TempDir::new("kept-arrows-preset");
+    Settings {
+        model: Some(PathBuf::from("/nonexistent/gone.nam")),
+        ..Settings::default()
+    }
+    .save_preset(Some(preset_dir.path()), "p")
+    .expect("save preset");
+    let (mut app, mut audio, _ir_dir) = app_with_presets(preset_dir.path());
+    assert!(app.load_ir_path(dir.path().join("b.wav"), IrNormalize::Peak));
+    assert!(audio.cab_requests.pop().is_some());
+    assert!(!app.load_ir_path(PathBuf::from("/elsewhere/a.wav"), IrNormalize::Peak));
+    app.load_preset(0);
+    assert!(app.status.ends_with(CABINET_STAYS), "{}", app.status);
+    app.page = Page::Cabinet;
+    app.selected_control = 0;
+    press(&mut app, KeyCode::Right);
+    assert_eq!(cab_name(&app), "c.wav");
+}
+
+#[test]
+fn a_full_cabinet_queue_does_not_skip_an_ir() {
+    let dir = TempDir::new("step-full");
+    for name in ["a.wav", "b.wav", "c.wav"] {
+        write_test_wav(&dir.path().join(name));
+    }
+    let (mut app, mut audio) = on_page(Page::Cabinet);
+    assert!(app.load_ir_path(dir.path().join("a.wav"), IrNormalize::Off));
+    // The audio side has not taken "a" yet, and the queue holds one command.
+    press(&mut app, KeyCode::Right);
+    assert_eq!(cab_name(&app), "a.wav");
+    assert_eq!(app.status, "Cabinet command queue full: try again.");
+    assert!(audio.cab_requests.pop().is_some());
+    press(&mut app, KeyCode::Right);
+    assert_eq!(cab_name(&app), "b.wav");
+}
+
+#[test]
+fn arrows_on_the_ir_line_say_why_nothing_changes() {
+    let dir = TempDir::new("step-alone");
+    let folder = dir.path().join("irs");
+    std::fs::create_dir(&folder).expect("folder");
+    write_test_wav(&folder.join("a.wav"));
+    let (mut app, mut audio) = on_page(Page::Cabinet);
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.status, "No IR loaded: press Enter to choose one.");
+    assert!(app.load_ir_path(folder.join("a.wav"), IrNormalize::Off));
+    assert!(audio.cab_requests.pop().is_some());
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.status, "No other IR in this folder.");
+    std::fs::remove_dir_all(&folder).expect("remove");
+    press(&mut app, KeyCode::Left);
+    assert!(app.status.starts_with("Cannot open "), "{}", app.status);
+    assert!(audio.cab_requests.pop().is_none());
+
+    // Once removed, the cabinet has no neighbours any more.
+    app.clear_cab();
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.status, "No IR loaded: press Enter to choose one.");
+}
+
+#[test]
+fn arrows_on_choose_ask_for_the_neighbours_and_go_past_a_bad_model() {
+    let dir = TempDir::new("step-model");
+    for name in ["a.nam", "b.nam", "c.nam"] {
+        std::fs::write(dir.path().join(name), b"{}").expect("model file");
+    }
+    let (mut app, mut audio) = on_page(Page::Model);
+    *lock(&app.engine.desired_model) = None;
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.status, "No model loaded: press Enter to choose one.");
+    assert!(audio.commands.pop().is_none());
+
+    let mut asked = || match audio.commands.pop() {
+        Some(AudioCommand::LoadModel(path)) => display_name(&path.to_path_buf()),
+        _ => panic!("a model request"),
+    };
+    // The model in force stays "a" all along, as when the others do not load.
+    *lock(&app.engine.desired_model) = Some(dir.path().join("a.nam"));
+    press(&mut app, KeyCode::Right);
+    assert_eq!(asked(), "b.nam");
+    assert_eq!(app.status, "Load requested: b");
+    press(&mut app, KeyCode::Right);
+    assert_eq!(asked(), "c.nam");
+    press(&mut app, KeyCode::Right);
+    assert_eq!(asked(), "a.nam");
+    press(&mut app, KeyCode::Left);
+    assert_eq!(asked(), "c.nam");
+}
+
+#[test]
+fn arrows_on_choose_wait_for_the_end_of_a_load() {
+    let dir = TempDir::new("step-model-busy");
+    for name in ["a.nam", "b.nam", "c.nam"] {
+        std::fs::write(dir.path().join(name), b"{}").expect("model file");
+    }
+    let (mut app, mut audio) = on_page(Page::Model);
+    *lock(&app.engine.desired_model) = Some(dir.path().join("a.nam"));
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.status, "Load requested: b");
+    // Not taken by the engine yet.
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.status, "A model is still loading: try again.");
+    assert!(audio.commands.pop().is_some());
+    app.engine.telemetry.set_model_state(ModelState::Loading);
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.status, "A model is still loading: try again.");
+    assert!(audio.commands.pop().is_none());
+    app.engine.telemetry.set_model_state(ModelState::Active);
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.status, "Load requested: c");
+    // The cabinet does not wait for the model.
+    app.engine.telemetry.set_model_state(ModelState::Loading);
+    app.page = Page::Cabinet;
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.status, "No IR loaded: press Enter to choose one.");
+}
+
+#[test]
+fn arrows_on_choose_say_when_the_model_is_alone() {
+    let dir = TempDir::new("step-model-alone");
+    let model = dir.path().join("a.nam");
+    std::fs::write(&model, b"{}").expect("model file");
+    let (mut app, mut audio) = on_page(Page::Model);
+    *lock(&app.engine.desired_model) = Some(model);
+    press(&mut app, KeyCode::Left);
+    assert_eq!(app.status, "No other model in this folder.");
+    assert!(audio.commands.pop().is_none());
+}
+
+#[test]
+fn arrows_start_from_the_model_of_a_preset() {
+    let dir = TempDir::new("step-preset");
+    let presets = TempDir::new("step-preset-files");
+    for name in ["a.nam", "b.nam", "c.nam"] {
+        std::fs::write(dir.path().join(name), b"{}").expect("model file");
+    }
+    let settings = Settings {
+        model: Some(dir.path().join("b.nam")),
+        ..Settings::default()
+    };
+    settings
+        .save_preset(Some(presets.path()), "p")
+        .expect("preset");
+    let (mut app, mut audio) = on_page(Page::Model);
+    *lock(&app.engine.desired_model) = Some(dir.path().join("a.nam"));
+    app.preset_dir = Some(presets.path().to_path_buf());
+    app.presets = vec!["p".to_string()];
+    app.load_preset(0);
+    assert!(audio.commands.pop().is_some());
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.status, "Load requested: c");
+}
+
 #[test]
 fn value_rows_keep_their_arrows() {
     // DSP row 8: the Quality lock cycles with the arrows.
@@ -1084,15 +1328,51 @@ fn value_rows_keep_their_arrows() {
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
     assert_eq!(app.engine.controls.cab_enabled(), start);
 
-    // Cabinet row 2: Normalize toggles with the arrows.
+    // Cabinet row 2: Normalize goes round with the arrows.
     let mut app = test_app();
     app.page = Page::Cabinet;
     app.selected_control = 2;
-    let start = app.cab_normalize;
+    assert_eq!(app.cab_normalize, IrNormalize::Peak);
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-    assert_ne!(app.cab_normalize, start);
-    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-    assert_eq!(app.cab_normalize, start);
+    assert_eq!(app.cab_normalize, IrNormalize::Loudness);
+    assert_eq!(app.status, "IR normalization: LOUDNESS");
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    assert_eq!(app.cab_normalize, IrNormalize::Off);
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.cab_normalize, IrNormalize::Peak);
+}
+
+/// Changing the normalization loads the IR again and leaves the switch alone.
+/// If the file is gone, nothing changes: the page must not show a level that
+/// does not play.
+#[test]
+fn normalize_reloads_the_ir_or_stays_as_it_is() {
+    let dir = TempDir::new("normalize");
+    let wav = dir.path().join("a.wav");
+    write_test_wav(&wav);
+    let (mut app, mut audio) = on_page(Page::Cabinet);
+    assert!(app.load_ir_path(wav.clone(), IrNormalize::Peak));
+    assert!(audio.cab_requests.pop().is_some());
+    app.engine.controls.set_cab_enabled(false);
+    app.selected_control = 2;
+    press(&mut app, KeyCode::Enter);
+    assert!(audio.cab_requests.pop().is_some());
+    assert_eq!(app.cab_normalize, IrNormalize::Loudness);
+    assert!(!app.engine.controls.cab_enabled());
+    let saved = app.current_settings();
+    assert_eq!(saved.ir_normalization(), IrNormalize::Loudness);
+    assert!(render_size(&mut app, 120, 40).contains("normalization: LOUDNESS"));
+
+    std::fs::remove_file(&wav).expect("remove");
+    press(&mut app, KeyCode::Enter);
+    assert!(audio.cab_requests.pop().is_none());
+    assert_eq!(app.cab_normalize, IrNormalize::Loudness);
+    assert!(
+        app.status.starts_with("IR loading: a.wav: "),
+        "{}",
+        app.status
+    );
 }
 
 #[test]
@@ -1631,31 +1911,109 @@ fn load_preset_keeps_the_cabinet_on_or_off_as_saved() {
     }
 }
 
-#[test]
-fn load_preset_with_a_missing_ir_removes_the_previous_one() {
+/// Loads a preset over a session that plays `cab.wav`, and returns the
+/// application and what the cabinet received.
+fn preset_over_a_cabinet(preset: Settings, cab_on: bool) -> (App, Option<CabCommand>, TempDir) {
     let ir_dir = TempDir::new("preset-previous-ir");
     let wav = ir_dir.path().join("cab.wav");
     write_test_wav(&wav);
-    let preset_dir = TempDir::new("preset-missing-ir");
-    Settings {
-        ir: Some(ir_dir.path().join("missing.wav")),
-        cab_enabled: true,
-        ..Settings::default()
-    }
-    .save_preset(Some(preset_dir.path()), "broken")
-    .expect("save preset");
-
+    let preset_dir = TempDir::new("preset-over-cabinet");
+    preset
+        .save_preset(Some(preset_dir.path()), "p")
+        .expect("save preset");
     let (mut app, mut audio, _ir_dir) = app_with_presets(preset_dir.path());
-    assert!(app.load_ir_path(wav, false));
-    assert!(matches!(
-        audio.cab_requests.pop(),
-        Some(CabCommand::Set { .. })
-    ));
+    assert!(app.load_ir_path(wav, IrNormalize::Off));
+    assert!(audio.cab_requests.pop().is_some());
+    app.engine.controls.set_cab_enabled(cab_on);
     app.load_preset(0);
+    let command = audio.cab_requests.pop();
+    (app, command, ir_dir)
+}
 
-    assert!(matches!(audio.cab_requests.pop(), Some(CabCommand::Clear)));
+const CABINET_STAYS: &str = ", the current cabinet stays (press a to apply the audio settings)";
+
+#[test]
+fn a_preset_whose_ir_is_missing_keeps_the_cabinet_being_heard() {
+    let missing = |cab_enabled| Settings {
+        ir: Some(PathBuf::from("/nonexistent/missing.wav")),
+        cab_enabled,
+        ..Settings::default()
+    };
+    let (mut app, command, ir_dir) = preset_over_a_cabinet(missing(true), true);
+    assert!(command.is_none());
+    assert_eq!(cab_name(&app), "cab.wav");
+    assert!(app.engine.controls.cab_enabled());
+    assert!(
+        app.status
+            .starts_with("Preset loaded: p, without its IR: IR loading: missing.wav: "),
+        "{}",
+        app.status
+    );
+    assert!(app.status.ends_with(CABINET_STAYS), "{}", app.status);
+    // The arrows start from the IR being heard, not from the missing one.
+    write_test_wav(&ir_dir.path().join("next.wav"));
+    app.page = Page::Cabinet;
+    app.selected_control = 0;
+    press(&mut app, KeyCode::Right);
+    assert_eq!(cab_name(&app), "next.wav");
+
+    // Not heard before, or not wanted by the preset: it goes, as saved.
+    for (saved_on, was_on) in [(true, false), (false, true), (false, false)] {
+        let (app, command, _ir_dir) = preset_over_a_cabinet(missing(saved_on), was_on);
+        assert!(matches!(command, Some(CabCommand::Clear)));
+        assert!(app.cab_path.is_none());
+        assert_eq!(app.engine.controls.cab_enabled(), saved_on);
+        assert!(!app.status.contains("stays"), "{}", app.status);
+    }
+}
+
+#[test]
+fn a_preset_whose_model_is_missing_does_not_take_the_cabinet_away() {
+    let gone = Settings {
+        model: Some(PathBuf::from("/nonexistent/gone.nam")),
+        cab_enabled: false,
+        ..Settings::default()
+    };
+    let (app, command, _ir_dir) = preset_over_a_cabinet(gone.clone(), true);
+    assert!(command.is_none());
+    assert_eq!(cab_name(&app), "cab.wav");
+    assert!(app.engine.controls.cab_enabled());
+    assert_eq!(
+        app.status,
+        format!("Preset loaded: p, without its model: gone.nam not found{CABINET_STAYS}")
+    );
+
+    // With an IR of its own, the preset changes the cabinet as usual.
+    let dir = TempDir::new("preset-own-ir");
+    let own = dir.path().join("own.wav");
+    write_test_wav(&own);
+    let with_ir = Settings {
+        ir: Some(own),
+        cab_enabled: true,
+        ..gone.clone()
+    };
+    let (app, command, _ir_dir) = preset_over_a_cabinet(with_ir, true);
+    assert!(matches!(command, Some(CabCommand::Set { .. })));
+    assert_eq!(cab_name(&app), "own.wav");
+
+    // Without a cabinet being heard, there is nothing to keep.
+    let (app, command, _ir_dir) = preset_over_a_cabinet(gone, false);
+    assert!(matches!(command, Some(CabCommand::Clear)));
+    assert!(!app.status.contains("stays"), "{}", app.status);
+}
+
+#[test]
+fn a_preset_without_an_ir_removes_the_cabinet_and_applies_its_switch() {
+    let (app, command, _ir_dir) = preset_over_a_cabinet(
+        Settings {
+            cab_enabled: false,
+            ..Settings::default()
+        },
+        true,
+    );
+    assert!(matches!(command, Some(CabCommand::Clear)));
     assert!(app.cab_path.is_none());
-    assert!(app.status.contains("without its IR"), "{}", app.status);
+    assert!(!app.engine.controls.cab_enabled());
 }
 
 #[test]
@@ -1820,7 +2178,7 @@ fn an_ir_chosen_or_removed_after_a_missing_one_is_saved() {
     let wav = dir.path().join("new.wav");
     write_test_wav(&wav);
     let (mut app, _audio, _) = app_with_missing_files(dir.path(), &fallback);
-    assert!(app.load_ir_path(wav, false));
+    assert!(app.load_ir_path(wav, IrNormalize::Off));
     let saved = app.current_settings().ir.expect("an IR");
     assert!(saved.ends_with("new.wav"));
 
@@ -2181,7 +2539,7 @@ fn snapshot_app() -> App {
     app.device = "hw:CARD=U192k,DEV=0".to_string();
     app.cab_path = Some(PathBuf::from("/irs/cab-4x12.wav"));
     app.cab_latency = 64;
-    app.cab_normalize = true;
+    app.cab_normalize = IrNormalize::Peak;
     app.preset_dir = Some(PathBuf::from("/presets"));
     app.presets = vec!["clean".to_string(), "crunch".to_string()];
     app.dsp_history = (0..60u64).map(|index| (index % 10) * 10).collect();
@@ -3974,6 +4332,61 @@ fn without_settings_the_command_line_model_and_directories_are_not_saved() {
     assert_eq!(saved.model_basename, None);
     assert_eq!(saved.model_hash, None);
     assert!(saved.model_search_paths.is_empty());
+}
+
+/// The IR of the command line plays, and the settings keep theirs until the
+/// user picks another one.
+#[test]
+fn an_ir_given_on_the_command_line_is_not_saved() {
+    let dir = TempDir::new("cli-ir");
+    for name in ["given.wav", "other.wav"] {
+        write_test_wav(&dir.path().join(name));
+    }
+    let given = dir.path().join("given.wav");
+    let start = || {
+        let stored = Settings {
+            ir: Some(PathBuf::from("/saved/cab.wav")),
+            cab_enabled: false,
+            ..Settings::default()
+        };
+        let config = Config {
+            initial_ir: Some(given.clone()),
+            cli_overrides: CliOverrides {
+                ir: true,
+                ..CliOverrides::default()
+            },
+            ..Config::default()
+        };
+        let app = app_with_cli(stored, config);
+        app.engine.controls.set_cab_enabled(true);
+        app
+    };
+    let saved_ir = Some(PathBuf::from("/saved/cab.wav"));
+
+    let mut app = start();
+    assert_eq!(cab_name(&app), "given.wav");
+    let saved = app.current_settings();
+    assert_eq!(saved.ir, saved_ir);
+    assert!(!saved.cab_enabled);
+    // A preset saved now holds what plays.
+    assert_eq!(app.playing_settings().ir, app.cab_path);
+
+    // Another IR, or none, replaces it for good.
+    app.cab_path = Some(dir.path().join("other.wav"));
+    let saved = app.current_settings();
+    assert_eq!(saved.ir, Some(dir.path().join("other.wav")));
+    assert!(saved.cab_enabled);
+    app.cab_path = app.command_line_ir.clone();
+    assert_eq!(app.current_settings().ir, app.cab_path);
+
+    // The cabinet switched off: the switch is saved, not the IR.
+    let mut app = start();
+    app.engine.controls.set_cab_enabled(false);
+    app.current_settings();
+    app.engine.controls.set_cab_enabled(true);
+    let saved = app.current_settings();
+    assert_eq!(saved.ir, saved_ir);
+    assert!(saved.cab_enabled);
 }
 
 #[test]

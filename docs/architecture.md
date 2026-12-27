@@ -190,24 +190,46 @@ compensation. Oversampling is disabled while a resampled model is active.
 ## Cabinet IR
 
 `.wav` IRs are loaded by the UI thread, outside real time, with
-`CabSimIr::load`, resampled to 48 kHz and normalized when requested. A
-`ConvEngine` (uniformly partitioned overlap-save, 64-sample partitions) is
-built and wrapped in a `CabSimAdapter`. The audio `CabSlot` receives the adapter
-through an SPSC queue and applies the convolution in place after the model and
-the output gain, then retires the previous adapter to the loader.
+`CabSimIr::load` and resampled to 48 kHz. Normalize then sets their level: the
+peak of the IR at 1, or its gain for pink noise between 80 Hz and 5 kHz at 1,
+computed from its frequency response at 144 points. Pink noise weighs the lows
+and mids as loud guitar tones do; white noise, or the energy of the IR, would
+let the presence of a cabinet decide its level. A
+`CabConvolver` (`src/audio/cab.rs`) is built around NeuralAmpModeler-rs's
+`LinearModel`: the first 128 samples of the IR are convolved directly, the rest
+by FFT, one partition ahead, so the convolution adds no latency. An IR shorter
+than 256 samples is convolved directly from end to end. Left alone, the engine
+takes the largest power of two up to half the IR as its partition, which makes a
+long IR expensive; nam-tui sets it to 128 through the model's public fields. The
+audio `CabSlot` receives the convolver through an SPSC queue and applies it in
+place after the model and the output gain, then retires the previous one to the
+loader.
 
-The partition latency, plus the delay of the IR's own start measured when it
-loads (see below), is added to the dry-path delay to keep the bypass aligned.
+A `.nam` file goes through the loader of the amp models, on the UI thread, with
+neither calibration nor normalization. A `Linear` model holds an IR: its weights
+go into the same convolution. Any other model runs as it is, as a second model
+on the audio thread; it must run at the session rate, since the cabinet has no
+resampler. Clearing the memory of a model costs too much for the audio thread,
+so switching it off does not: its warm-up, below, replaces that memory before
+the fade, up to the 8192 samples of the warm-up. An LSTM declares more (half a
+second); on our test model, nothing of the old sound is left by then.
+
+The delay of the IR's own start, measured when it loads (see below), is added to
+the dry-path delay to keep the bypass aligned. A cabinet that runs as a model
+counts no delay, like the amp model.
 Replacing an IR crossfades over 10 ms; removing it crossfades to the dry signal.
-A new IR, or an IR switched back on, first runs at zero weight for
-its own length, up to 8192 samples (about 170 ms), so the fade mixes in its
-settled output rather than the start-up of its convolution. For a longer IR, the
-part of its tail beyond 8192 samples is still building up when the fade starts.
-IR changes wait until the current transition has finished. The previous IR is
-retired at the end of the crossfade and its tail is not replayed; an IR that is
-switched off is reset, so it never replays old audio when switched back on.
-No IR is loaded on the audio thread, and none is freed there while it runs in
-real time.
+A new IR, or an IR switched back on, first runs at zero weight for its own
+length (for a model, the memory it declares), up to 8192 samples (about 170 ms),
+so the fade mixes in its settled output rather than the start-up of its
+convolution. For a longer IR, the part of its tail beyond 8192 samples is still
+building up when the fade starts. A model and a cabinet that change together, as
+with a preset, never leave the amp bare: a new model waits for the end of the
+fade-in of an arriving cabinet, and a cabinet that is removed or switched off
+stays until the model being loaded has faded in. IR changes wait until the
+current transition has finished. The previous IR is retired at the end of the
+crossfade and its tail is not replayed; an IR that is switched off is reset, so
+it never replays old audio when switched back on. No IR is loaded on the audio
+thread, and none is freed there while it runs in real time.
 
 The dry delay matches the latency of the processed chain, so the bypass
 crossfade mixes aligned signals. The oversampling latency is exact. The
@@ -215,7 +237,7 @@ resampler and the IR have no single delay: the resampler's depends on frequency,
 and an IR may start with silence or be resampled. Their delays are measured when
 they load, off the audio thread: noise in the guitar band (80 Hz to 5 kHz) goes
 through them, and the delay is the lag of the correlation peak. When the peak is
-unclear, nam-tui uses the partition latency alone for the IR and
+unclear, nam-tui counts no delay for the IR and uses
 NeuralAmpModeler-rs's figure for the resampler, and logs it. The model's own
 delay is left out on purpose: it has no single value (see the
 [roadmap](ROADMAP.md#questions-we-are-exploring)). A new delay is applied only
@@ -224,9 +246,9 @@ session: while the dry signal can be heard, a change of chain latency is held,
 and the bypassed signal never jumps. The oversampling transition gain applies to
 the processed signal only, so changing oversampling while bypassed is silent.
 
-`RtStatusFlags` are shared with oversampling and the cabinet. Contract
-violations, non-finite input and sub-block errors are read once per block and
-reported in the telemetry, without I/O on the audio thread.
+`RtStatusFlags` are shared with oversampling. Contract violations, non-finite
+input and sub-block errors are read once per block and reported in the
+telemetry, without I/O on the audio thread.
 
 Stereo and multichannel models are rejected at load time: nam-tui processes a
 mono signal and must not silently drop the right channel.
@@ -291,7 +313,7 @@ With `--rt-hardening`, the UI and loader threads are pinned to the
 `--period` frames after another; the last block may be shorter. It opens no
 PCM, starts no thread and writes no settings. The model is loaded by
 `load_model_blocking`, the code the loader thread runs, called directly; the
-IR is built by `build_cab_adapter`, the function the interface uses. Both go
+IR is built by `build_cab_convolver`, the function the interface uses. Both go
 through the usual queues and are installed before the first block, so the
 model manager starts without the first-model fade, and the cabinet plays from
 the first sample, without the warm-up a session needs. Everything that

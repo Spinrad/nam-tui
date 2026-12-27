@@ -10,13 +10,13 @@ use std::sync::atomic::Ordering;
 
 use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
 use neural_amp_modeler_rs::common::spsc::RtStatusFlags;
-use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimAdapter;
+
 use neural_amp_modeler_rs::dsp::utils::DelayLine;
 use neural_amp_modeler_rs::prelude::*;
 
 use crate::alsa::pcm::{SampleFormat, StreamConfig};
 use crate::audio::buffers::Buffers;
-use crate::audio::cab::{build_cab_adapter, CabSlot};
+use crate::audio::cab::{build_cab_convolver, CabConvolver, CabSlot};
 use crate::audio::engine::BlockProcessor;
 use crate::audio::trace::NoTrace;
 use crate::audio::{MAX_BLOCK, MAX_MODEL_BLOCK};
@@ -38,7 +38,7 @@ pub struct RenderOptions {
     pub period: u32,
     pub input_channel: u32,
     pub ir: Option<PathBuf>,
-    pub ir_normalize: bool,
+    pub ir_normalize: crate::irs::IrNormalize,
     pub oversample: u8,
     pub input_db: f32,
     pub output_db: f32,
@@ -183,7 +183,7 @@ pub fn render_wav(options: &RenderOptions) -> Result<RenderReport> {
     let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
     let (mut outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
     let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
-    let (mut cab_retired_tx, _cab_retired_rx) = SpscQueue::<Box<CabSimAdapter>, 4>::new().split();
+    let (mut cab_retired_tx, _cab_retired_rx) = SpscQueue::<Box<CabConvolver>, 4>::new().split();
     let mut models = ModelManager::new(
         &engine,
         &mut requests_tx,
@@ -208,9 +208,10 @@ pub fn render_wav(options: &RenderOptions) -> Result<RenderReport> {
     );
 
     if let Some(path) = &options.ir {
-        let (adapter, ir_len, ir_align_samples) =
-            build_cab_adapter(path, options.ir_normalize, RATE, &engine).map_err(AppError::cli)?;
-        cab.install_active_for_render(adapter, ir_len, ir_align_samples);
+        let (convolver, ir_align_samples) =
+            build_cab_convolver(path, options.ir_normalize, RATE, &engine)
+                .map_err(AppError::cli)?;
+        cab.install_active_for_render(convolver, ir_align_samples);
     }
     let cab_enabled = controls.cab_enabled();
     let cabinet_latency_frames = cab.latency(cab_enabled);
@@ -312,7 +313,7 @@ mod tests {
             period: 128,
             input_channel: 0,
             ir: None,
-            ir_normalize: false,
+            ir_normalize: crate::irs::IrNormalize::Off,
             oversample: 0,
             input_db: 0.0,
             output_db: 0.0,
@@ -402,9 +403,9 @@ mod tests {
 
     /// The render starts at the beginning of the file with no convolution
     /// history, so the cabinet must be at weight one from the first sample:
-    /// the output is the bare model scaled by the IR (0.5 * delta), delayed
-    /// only by the cabinet latency.  The convolution runs through an FFT, so
-    /// the comparison uses the project's 1e-6 floating-point tolerance.
+    /// the output is the bare model scaled by the IR (0.5 * delta), without
+    /// delay.  The convolution runs partly through an FFT, so the comparison
+    /// uses the project's 1e-6 floating-point tolerance.
     #[test]
     fn the_cabinet_plays_from_the_first_sample() {
         let root = temp_directory("cabinet-first-sample");
@@ -422,16 +423,11 @@ mod tests {
         let with_report = render_wav(&with_ir).expect("render with IR");
         let without_report = render_wav(&without_ir).expect("render without IR");
 
-        let latency = with_report.cabinet_latency_frames as usize;
-        assert!(latency > 0, "the cabinet reports its partition latency");
+        assert_eq!(with_report.cabinet_latency_frames, 0);
         assert_ne!(without_report.output[0], 0.0);
         assert_eq!(with_report.output.len(), without_report.output.len());
         for (index, actual) in with_report.output.iter().enumerate() {
-            let expected = if index < latency {
-                0.0
-            } else {
-                without_report.output[index - latency] * 0.5
-            };
+            let expected = without_report.output[index] * 0.5;
             assert!(
                 (actual - expected).abs() <= 1.0e-6,
                 "sample {index}: {actual} != {expected}"
@@ -584,7 +580,10 @@ mod tests {
         let input = root.join("input.wav");
         let ir = root.join("ir.wav");
         write_input(&input, &synthetic_input(256), 48_000);
-        write_input(&ir, &[1.0, 0.5], 48_000);
+        // An IR that starts after 10 samples of silence.
+        let mut late_ir = vec![0.0f32; 64];
+        late_ir[10] = 1.0;
+        write_input(&ir, &late_ir, 48_000);
         for (model, oversample, ir, check) in [
             ("linear.nam", 1u8, None, "oversampling"),
             ("linear.nam", 0, Some(ir.clone()), "cabinet"),
@@ -601,7 +600,7 @@ mod tests {
             assert_eq!(report.latency_frames(), expected_latency, "{check}");
             match check {
                 "oversampling" => assert!(report.oversampling_latency_frames > 0),
-                "cabinet" => assert!(report.cabinet_latency_frames > 0),
+                "cabinet" => assert_eq!(report.cabinet_latency_frames, 10),
                 "resampler" => assert!(report.resampler_latency_frames > 0),
                 _ => unreachable!(),
             }

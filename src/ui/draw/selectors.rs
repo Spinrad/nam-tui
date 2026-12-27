@@ -192,7 +192,7 @@ impl App {
             .border_style(theme::LABEL)
             .padding(Padding::horizontal(1))
             .title_alignment(Alignment::Center)
-            .title(" Cabinet IR (.wav) ");
+            .title(" Cabinet IR (.wav, .nam) ");
         let inner = block.inner(popup);
         frame.render_widget(block, popup);
         let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(2)]).split(inner);
@@ -206,7 +206,7 @@ impl App {
                 .join(", ");
             frame.render_widget(
                 Paragraph::new(format!(
-                    "No .wav file found.\n\nDirectories: {}",
+                    "No .wav or .nam file found.\n\nDirectories: {}",
                     if directories.is_empty() {
                         "—"
                     } else {
@@ -298,7 +298,7 @@ impl App {
         frame.render_widget(Clear, popup);
         let title = match browser.kind {
             BrowserKind::Model => " Open a model (.nam, .namb) ",
-            BrowserKind::Ir => " Open an IR (.wav) ",
+            BrowserKind::Ir => " Open an IR (.wav, .nam) ",
         };
         let block = Block::default()
             .borders(Borders::ALL)
@@ -343,7 +343,7 @@ impl App {
         {
             let message = match browser.kind {
                 BrowserKind::Model => "No folder or .nam/.namb file here.",
-                BrowserKind::Ir => "No folder or .wav file here.",
+                BrowserKind::Ir => "No folder or .wav/.nam file here.",
             };
             frame.render_widget(Paragraph::new(message), chunks[1]);
         } else {

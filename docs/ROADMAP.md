@@ -139,7 +139,7 @@ song.
   pitch and level; one checks that the output matches `--render-wav` bit for
   bit; one checks that `--measure-latency` says so when no pulse comes back.
 
-## 0.4 — the sound path, redone, and a new interface
+## 0.4 "Der Finne" — the sound path, redone, and a new interface
 
 Studying how the reference NAM implementations handle impulse responses and
 levels showed that ours deserves a redesign, not patches. It moves to 0.4,
@@ -204,12 +204,12 @@ which have their own part below:
 
 ### The sound path
 
-- **Impulse responses, redone**: a zero-latency cabinet as an option (the engine
-  already has the convolver), a level that does not depend on the IR's original
-  sample rate, the normalization methods as options, cabinets in `.nam` format,
-  previous and next IR in the folder, `--ir` for a session (it exists for
-  `--render-wav`). An active IR never lets the bare amp through when it changes
-  or fails to load.
+- **Impulse responses, redone**: a cabinet without latency (done: the engine
+  already had the convolver), a level that does not depend on the IR's original
+  sample rate (done), cabinets in `.nam` format (done), previous and next IR in
+  the folder (done), `--ir` for a session (done), IRs of similar loudness
+  (done). An active IR never lets the bare amp through when it changes or fails
+  to load (done).
 - **The gain chain, adjustable**: today nam-tui applies the model's calibration
   for your interface's level (12 dBu unless you enter yours), with normalized
   output; the Model page shows it, and the two 0.3 switches only turn each part

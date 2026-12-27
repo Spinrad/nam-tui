@@ -1,7 +1,7 @@
 //! Build-time version metadata and the release codename.
 
 pub const VERSION: &str = env!("NAM_TUI_BUILD_VERSION");
-pub const CODENAME: &str = "Finländaren";
+pub const CODENAME: &str = "Der Finne";
 
 /// Human-readable version used by `--version`, help and the TUI title.
 pub fn display() -> String {
@@ -17,6 +17,6 @@ mod tests {
 
     #[test]
     fn display_contains_codename() {
-        assert!(super::display().contains("Finländaren"));
+        assert!(super::display().contains("Der Finne"));
     }
 }

@@ -4,6 +4,7 @@ use crossterm::event::KeyModifiers;
 use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
 
 use crate::nam::{MAX_INTERFACE_DBU, MIN_INTERFACE_DBU};
+use crate::ui::file_browser::BrowserKind;
 use crate::ui::{adaptive_label, os_label, slim_label, App, Page};
 
 impl App {
@@ -58,19 +59,7 @@ impl App {
                     self.status = "No cabinet loaded: choose an IR.".to_string();
                 }
             }
-            (Page::Cabinet, 2) => {
-                self.cab_normalize = !self.cab_normalize;
-                if let Some(path) = self.cab_path.clone() {
-                    let enabled = self.engine.controls.cab_enabled();
-                    self.load_ir_path(path, self.cab_normalize);
-                    self.engine.controls.set_cab_enabled(enabled);
-                } else {
-                    self.status = format!(
-                        "IR normalization: {}",
-                        if self.cab_normalize { "yes" } else { "no" }
-                    );
-                }
-            }
+            (Page::Cabinet, 2) => self.step_cab_normalize(true),
             (Page::Cabinet, 3) => self.clear_cab(),
             (Page::Audio, 0) => self.open_device_selector(),
             (Page::Audio, 6) => {
@@ -202,8 +191,9 @@ impl App {
                 self.engine.controls.set_slim_override(next);
                 self.status = format!("Quality lock: {}", slim_label(next));
             }
+            (Page::Cabinet, 0) => self.step_file(BrowserKind::Ir, direction.is_sign_positive()),
             (Page::Cabinet, 1) => self.activate_page(),
-            (Page::Cabinet, 2) => self.activate_page(),
+            (Page::Cabinet, 2) => self.step_cab_normalize(direction.is_sign_positive()),
             (Page::Audio, 1) => self.change_period(direction, fine),
             (Page::Audio, 2) => self.change_periods(direction),
             (Page::Audio, 3) => self.change_buffer(direction),
@@ -219,6 +209,7 @@ impl App {
             }
             (Page::Audio, 6) => self.activate_page(),
             (Page::Audio, 7) => self.activate_page(),
+            (Page::Model, 0) => self.step_file(BrowserKind::Model, direction.is_sign_positive()),
             _ => {}
         }
     }

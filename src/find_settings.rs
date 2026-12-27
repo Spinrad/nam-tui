@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use neural_amp_modeler_rs::common::params::AdaptiveComputeMode;
 
-use crate::audio::cab::{build_cab_adapter, CabCommand};
+use crate::audio::cab::{build_cab_convolver, CabCommand};
 use crate::audio::rate_check::RateMonitor;
 use crate::cli::Config;
 use crate::cli::DEFAULT_RATE;
@@ -743,23 +743,35 @@ fn stop(engine: &EngineShared, commands: &mut crate::ipc::Producer<AudioCommand,
     engine.shutdown.store(true, Ordering::Release);
 }
 
-/// Installs the saved IR, when it is active, for the model-and-IR scenario.
+/// Refuses an IR given on the command line that does not load, before the card
+/// opens: a session that started anyway would play the bare amp.
+pub fn check_command_line_ir(config: &Config) -> Result<(), String> {
+    match &config.initial_ir {
+        Some(path) if config.cli_overrides.ir => {
+            build_cab_convolver(path, config.ir_normalize, config.rate, &EngineShared::new())?;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Installs the initial IR for the model-and-IR scenario, when it is active or
+/// given on the command line.
 pub fn load_ir(
     engine: &EngineShared,
     cab_requests: &mut crate::ipc::Producer<CabCommand, 2>,
     config: &Config,
     settings: &Settings,
 ) -> Option<PathBuf> {
-    if !settings.cab_enabled {
+    if !settings.cab_enabled && !config.cli_overrides.ir {
         return None;
     }
     let path = config.initial_ir.as_deref()?;
-    match build_cab_adapter(path, config.ir_normalize, config.rate, engine) {
-        Ok((adapter, ir_len, ir_align_samples)) => {
+    match build_cab_convolver(path, config.ir_normalize, config.rate, engine) {
+        Ok((convolver, ir_align_samples)) => {
             if cab_requests
                 .push(CabCommand::Set {
-                    adapter,
-                    ir_len,
+                    convolver,
                     ir_align_samples,
                 })
                 .is_ok()
@@ -3037,6 +3049,21 @@ mod tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/irs/dirac_48000.wav")
     }
 
+    /// A saved IR that does not load is reported by the session, as before.
+    #[test]
+    fn only_an_ir_given_on_the_command_line_stops_the_start() {
+        let mut config = Config {
+            initial_ir: Some(PathBuf::from("/nonexistent/ir.wav")),
+            ..Config::default()
+        };
+        assert_eq!(check_command_line_ir(&config), Ok(()));
+        config.cli_overrides.ir = true;
+        let error = check_command_line_ir(&config).expect_err("a missing IR");
+        assert!(error.starts_with("IR loading: ir.wav: "), "{error}");
+        config.initial_ir = Some(fixture_ir());
+        assert_eq!(check_command_line_ir(&config), Ok(()));
+    }
+
     #[test]
     fn load_ir_reports_only_a_loaded_active_ir() {
         let engine = EngineShared::new();
@@ -3053,6 +3080,20 @@ mod tests {
             load_ir(&engine, &mut cab_requests, &config, &Settings::default()),
             None
         );
+        // Given on the command line, it plays whatever the saved switch says.
+        let given = Config {
+            cli_overrides: crate::cli::CliOverrides {
+                ir: true,
+                ..Default::default()
+            },
+            ..config.clone()
+        };
+        assert_eq!(
+            load_ir(&engine, &mut cab_requests, &given, &Settings::default()),
+            Some(ir.clone())
+        );
+        let (ui, _audio, _loader) = split_queues();
+        let mut cab_requests = ui.cab_requests;
         let settings = Settings {
             cab_enabled: true,
             ..Settings::default()

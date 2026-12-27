@@ -11,6 +11,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::irs;
 use crate::models::{self, MAX_SCAN_ENTRIES};
 use crate::shared::lock;
+use crate::telemetry::ModelState;
 use crate::text::clean_text;
 use crate::ui::App;
 
@@ -172,24 +173,36 @@ fn is_hidden(name: &OsStr) -> bool {
 fn matches_kind(path: &Path, kind: BrowserKind) -> bool {
     match kind {
         BrowserKind::Model => models::is_nam_file(path),
-        BrowserKind::Ir => irs::is_wav(path),
+        BrowserKind::Ir => irs::is_cabinet_file(path),
     }
 }
 
 fn sort_by_name(entries: &mut [BrowserEntry]) {
-    entries.sort_by(|left, right| {
-        name_key(left)
-            .cmp(&name_key(right))
-            .then_with(|| left.path.cmp(&right.path))
-    });
+    entries.sort_by(|left, right| file_key(&left.path).cmp(&file_key(&right.path)));
 }
 
-fn name_key(entry: &BrowserEntry) -> String {
-    entry
-        .path
-        .file_name()
-        .map(|name| name.to_string_lossy().to_lowercase())
-        .unwrap_or_default()
+/// Files are listed by name without regard to case, then by exact name.
+fn file_key(path: &Path) -> (String, &OsStr) {
+    let name = path.file_name().unwrap_or_default();
+    (name.to_string_lossy().to_lowercase(), name)
+}
+
+/// The file before or after `current` in the order of the file browser, from
+/// one end to the other.  `current` itself may be gone from the folder.
+fn neighbour_file(files: &[PathBuf], current: &Path, forward: bool) -> Option<PathBuf> {
+    let position = file_key(current);
+    let neighbour = if forward {
+        files
+            .iter()
+            .find(|path| file_key(path) > position)
+            .or(files.first())
+    } else {
+        files
+            .iter()
+            .rfind(|path| file_key(path) < position)
+            .or(files.last())
+    };
+    neighbour.filter(|path| file_key(path) != position).cloned()
 }
 
 fn cannot_open(dir: &Path, error: &io::Error) -> String {
@@ -360,24 +373,82 @@ impl App {
         }
     }
 
-    fn open_browser_file(&mut self, kind: BrowserKind, path: PathBuf) {
+    /// Loads the previous or the next file of the folder of the last file asked
+    /// for.  A file that does not load does not block: the next press
+    /// starts from it.
+    pub(super) fn step_file(&mut self, kind: BrowserKind, forward: bool) {
+        // The engine drops a model asked for during a load: wait for its end
+        // rather than skip a file.
+        if kind == BrowserKind::Model
+            && (!self.commands.is_empty()
+                || self.engine.telemetry.model_state() == ModelState::Loading)
+        {
+            self.status = "A model is still loading: try again.".to_string();
+            return;
+        }
+        let loaded = match kind {
+            BrowserKind::Model => lock(&self.engine.desired_model).clone(),
+            BrowserKind::Ir => self.cab_path.clone(),
+        };
+        let Some(current) = self.last_requested[kind.index()].clone().or(loaded) else {
+            self.status = match kind {
+                BrowserKind::Model => "No model loaded: press Enter to choose one.",
+                BrowserKind::Ir => "No IR loaded: press Enter to choose one.",
+            }
+            .to_string();
+            return;
+        };
+        let dir = file_parent(&current).unwrap_or_else(|| PathBuf::from("."));
+        let files: Vec<PathBuf> = match read_folder(&dir, kind, false, MAX_SCAN_ENTRIES) {
+            Ok(listing) => listing
+                .entries
+                .into_iter()
+                .filter(|entry| entry.kind == BrowserEntryKind::File)
+                .map(|entry| entry.path)
+                // Next to a .wav IR, a .nam file is most often an amp: an
+                // arrow never goes from one format to the other.
+                .filter(|path| models::is_nam_file(path) == models::is_nam_file(&current))
+                .collect(),
+            Err(error) => {
+                self.status = cannot_open(&dir, &error);
+                return;
+            }
+        };
+        match neighbour_file(&files, &current, forward) {
+            Some(path) => {
+                self.request_file(kind, path);
+            }
+            None => {
+                self.status = match kind {
+                    BrowserKind::Model => "No other model in this folder.",
+                    BrowserKind::Ir => "No other IR in this folder.",
+                }
+                .to_string();
+            }
+        }
+    }
+
+    /// Loads `path` and reports whether it was accepted.
+    fn request_file(&mut self, kind: BrowserKind, path: PathBuf) -> bool {
         match kind {
             BrowserKind::Model => {
                 let name = path
                     .file_stem()
                     .map(|stem| stem.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string());
-                if self.request_model_load(&path, &name) {
-                    self.selector_open = false;
-                    self.file_browser = None;
-                }
+                self.request_model_load(&path, &name)
             }
-            BrowserKind::Ir => {
-                if self.load_ir_path(path, self.cab_normalize) {
-                    self.ir_open = false;
-                    self.file_browser = None;
-                }
+            BrowserKind::Ir => self.load_ir_path(path, self.cab_normalize),
+        }
+    }
+
+    fn open_browser_file(&mut self, kind: BrowserKind, path: PathBuf) {
+        if self.request_file(kind, path) {
+            match kind {
+                BrowserKind::Model => self.selector_open = false,
+                BrowserKind::Ir => self.ir_open = false,
             }
+            self.file_browser = None;
         }
     }
 }
@@ -390,6 +461,57 @@ mod tests {
     use std::fs;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
+
+    fn neighbours(names: &[&str], current: &str) -> (Option<String>, Option<String>) {
+        let mut entries: Vec<BrowserEntry> = names
+            .iter()
+            .map(|name| BrowserEntry {
+                path: Path::new("/irs").join(name),
+                kind: BrowserEntryKind::File,
+            })
+            .collect();
+        sort_by_name(&mut entries);
+        let files: Vec<PathBuf> = entries.into_iter().map(|entry| entry.path).collect();
+        let name = |path: PathBuf| path.file_name().unwrap().to_string_lossy().into_owned();
+        // The folder may be reached by another path than the current file.
+        let current = Path::new("/link").join(current);
+        (
+            neighbour_file(&files, &current, false).map(name),
+            neighbour_file(&files, &current, true).map(name),
+        )
+    }
+
+    fn pair(previous: &str, next: &str) -> (Option<String>, Option<String>) {
+        (Some(previous.to_string()), Some(next.to_string()))
+    }
+
+    #[test]
+    fn neighbours_follow_the_order_of_the_browser_and_wrap() {
+        let names = ["c.wav", "B.wav", "a.wav", "D.wav"];
+        assert_eq!(neighbours(&names, "B.wav"), pair("a.wav", "c.wav"));
+        assert_eq!(neighbours(&names, "a.wav"), pair("D.wav", "B.wav"));
+        assert_eq!(neighbours(&names, "D.wav"), pair("c.wav", "a.wav"));
+    }
+
+    #[test]
+    fn neighbours_tell_names_that_differ_only_by_case() {
+        let names = ["a.wav", "A.wav", "b.wav"];
+        assert_eq!(neighbours(&names, "A.wav"), pair("b.wav", "a.wav"));
+        assert_eq!(neighbours(&names, "a.wav"), pair("A.wav", "b.wav"));
+    }
+
+    #[test]
+    fn neighbours_of_a_file_gone_from_the_folder_are_around_its_place() {
+        let names = ["a.wav", "c.wav", "d.wav"];
+        assert_eq!(neighbours(&names, "b.wav"), pair("a.wav", "c.wav"));
+        assert_eq!(neighbours(&["a.wav"], "b.wav"), pair("a.wav", "a.wav"));
+    }
+
+    #[test]
+    fn a_file_alone_has_no_neighbour() {
+        assert_eq!(neighbours(&["a.wav"], "a.wav"), (None, None));
+        assert_eq!(neighbours(&[], "a.wav"), (None, None));
+    }
 
     fn entry_names(listing: &FolderListing) -> Vec<String> {
         listing
@@ -471,7 +593,17 @@ mod tests {
             vec!["..", "Alpha.nam", "beta.NAM", "gamma.namb"]
         );
         let irs = read_folder(dir.path(), BrowserKind::Ir, false, MAX_SCAN_ENTRIES).expect("read");
-        assert_eq!(entry_names(&irs), vec!["..", "delta.wav", "epsilon.WAV"]);
+        assert_eq!(
+            entry_names(&irs),
+            vec![
+                "..",
+                "Alpha.nam",
+                "beta.NAM",
+                "delta.wav",
+                "epsilon.WAV",
+                "gamma.namb"
+            ]
+        );
     }
 
     #[test]

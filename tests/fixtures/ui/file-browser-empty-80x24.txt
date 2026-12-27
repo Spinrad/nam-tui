@@ -1,9 +1,9 @@
 ┌─────────── nam-tui 0.0.0-test "Snapshot"  •  NAM guitar processor ───────────┐|
 │ Amp  wavenet_small  [active]                                                 │|
 │ NAM    WaveNet / A1 small   Quality 1.00                                     │|
-│ A┌────────────────────────── Open an IR (.wav) ───────────────────────────┐  │|
+│ A┌─────────────────────── Open an IR (.wav, .nam) ────────────────────────┐  │|
 │ I│ /home/user/captures                                                    │  │|
-│ L│ No folder or .wav file here.                                           │  │|
+│ L│ No folder or .wav/.nam file here.                                      │  │|
 │ L│                                                                        │  │|
 └──│                                                                        │──┘|
  Am│                                                                        │   |
