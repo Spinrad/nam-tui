@@ -12,6 +12,9 @@ engine option and the Linux real-time tuning around it (scheduling, CPU
 isolation, IRQ thread priorities), measures what each of them really changes,
 and eventually runs on embedded hardware.
 
+In the long run: a Swiss Army knife around the NAM engines, still in a terminal.
+Play, measure, compare, record.
+
 It is a learning project. The point is to understand why a guitar processor
 glitches, not just to make it stop. Two rules keep it from growing into a
 spaceship:
@@ -173,12 +176,22 @@ which have their own part below:
 - One declarative list of options that feeds the interface, the command line,
   the settings file and the help, with a test that every engine option is in
   it or listed as not applicable, with the reason.
+- **NeuralAmpModeler-rs 5.0**, once it is published: the tests compare its sound
+  and its cost with 4.0 before nam-tui switches.
 - A warning when a model does not declare its sample rate (48 kHz is assumed
   today). NeuralAmpModeler-rs does not say yet whether the rate was declared
   or assumed; we will ask for it.
 
 ### Tune
 
+- **A Measure page**: finding the period, the real latency, the benchmark and
+  the trace, started from the interface instead of the command line, with their
+  progress. The last results stay on the page, with their date and settings, so
+  that two runs can be compared.
+- **The speed of the audio CPU**, on the System page and in `--check`, with a
+  warning when it stays far below normal while nam-tui plays. Our own laptop
+  [did that to us](results.md#when-the-cpu-gives-up), and nothing on screen said
+  so.
 - An **(i)** button on every System page line: what the setting does, why it
   matters for audio, how to read it, how to change it now, how to make it
   permanent, the risk and how to undo it.
@@ -213,8 +226,10 @@ which have their own part below:
   file declares and measures what it can (cost, response peak, calibration),
   then lets you search and filter. The files stay the truth.
 - **A new interface**: a layout designed from text mock-ups at 120 × 40 and
-  80 × 24, meters with a dB scale, peak hold and a clip light, a **stage mode**
-  (one static screen, no periodic redraw), a **panic key** (instant mute with a
+  80 × 24, meters with a dB scale, peak hold and a clip light, shown next to the
+  calibration they depend on, a **stage mode** (a read-only screen of its own:
+  what you need while you play, nothing a stray key can change, no periodic
+  redraw), a **panic key** (instant mute with a
   short fade, for feedback and loud cables). One palette, rendered for
   graphical terminals (true color) and for the Linux console (16 colors, safe
   glyphs). No themes. Pick a terminal you like instead.
@@ -224,14 +239,18 @@ which have their own part below:
   how far back the model listens, in samples and milliseconds. Nothing
   estimated. An exception to the rule above, on purpose: it does not change
   the sound, it tells you what you are playing through.
-- **Gapless preset changes**, and arming a `--trace` capture from the
-  interface. Both need the interface to start and stop the audio engine
-  itself, so they come together.
+- **Gapless preset changes.** Like the Measure page, they need the interface to
+  start and stop the audio engine itself, so they come together.
+- **Recording**: the dry guitar, the processed sound, or both at once, as WAV
+  files. The audio thread only copies samples into memory reserved beforehand;
+  another thread writes the files, and a recording that loses samples says so.
+  A dry take goes straight into `--render-wav`, to try other models on it.
 - **Latency classes per preset**: **Live** (the lowest stable setting measured
   for that model on that machine) and **Studio** (margin first, big models, 4×
   oversampling). Switching between them says up front whether the audio has to
   restart.
-- **A pedal**: preset changes over MIDI (program change) or a footswitch.
+- **MIDI and a pedal**: preset changes over MIDI (program change) or a
+  footswitch, then bypass and the main settings.
 - **Effects through CLAP**, hosted by nam-tui itself on the audio thread, no
   plugin host app in between. The target is a small board of LSP plugins,
   mono first, then stereo with the stereo output: three-band EQ, delay,
@@ -240,25 +259,58 @@ which have their own part below:
   generic parameter editor built from what each plugin declares, plugin
   latency counted in the measurements, and first an offline prototype outside
   nam-tui that loads one plugin, logs everything it asks of its host and
-  measures its cost per block. VST3 and LV2: not planned for now.
+  measures its cost per block. VST3: not planned. LV2: maybe
+  [someday](#calf-plugins).
 
-## Someday — a small box
+## Someday
 
-nam-tui on a small single-board computer, as a pedal. Which board, which audio
-interface and which kernel will be decided by measurements, not by
-enthusiasm. Not before the desktop version is solid.
+Far away, in no particular order. Some of these ideas stretch the two rules
+above. We will argue about that when we get there.
+
+### Play along
+
+Play another track, a backing track or a click, while you play the guitar: mixed
+into the output after the amp, with its own level, and kept out of the dry
+recording.
+
+### Other NAM engines
+
+NeuralAmpModeler-rs stays the default. Beside it, a choice of engines:
+[NeuralAmpModelerCore](https://github.com/sdatkinson/NeuralAmpModelerCore), the
+original in C++, and experimental forks of it, for parametric models for
+example. Each is used as published, like nam-rs, and marked as experimental when
+it is. The point is to play the same guitar through several engines and to
+measure the sound, the cost and the latency of each. A C++ engine must follow
+the rules of the audio thread too, and our allocation counter only sees Rust: it
+needs a better one first.
+
+### JACK and PipeWire
+
+As other ways in and out, for those who want nam-tui next to other programs.
+Direct ALSA (`hw:`) stays the default and the reference: the latency we publish
+is measured there, and a second path has to say what it adds.
+
+### Calf plugins
+
+The [Calf](https://calf-studio-gear.org) effects, long after the LSP board. They
+are LV2 plugins, so nam-tui would need a second kind of host. That is only worth
+it once CLAP works well, and if an effect is still missing.
+
+### A small box
+
+nam-tui on a Raspberry Pi 4 or 5, as a pedal. It starts with an aarch64 build.
+Which of the two, which audio interface and which kernel will be decided by
+measurements, not by enthusiasm. Not before the desktop version is solid.
 
 ## Not planned
 
-- **JACK or PipeWire.** Direct `hw:` access is the point. nam-tui is not a
-  patch bay.
 - **Running as root.** See above. Still *non*.
 - **Input impedance emulation.** Subtle, and a Hi-Z input already loads your
   pickups like an amp does.
 - **Elk Audio OS.** Its real-time path skips ALSA, so a USB interface gains
   nothing, and nam-tui would become a remote control for someone else's host.
 - **User themes.**
-- Not now: recording, a tuner, A/B model comparison.
+- Not now: a tuner, A/B model comparison.
 
 ## Ongoing quality work
 
