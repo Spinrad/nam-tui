@@ -47,6 +47,8 @@ machine; it usually takes 5 to 15 minutes, twice as long with an IR, and at
 worst about half an hour without an IR or about an hour with one. If nothing
 holds with your IR, it offers nothing.
 
+![Output of --find-settings, from 256 frames down to 16, with the share of the budget of the worst block and the rate of the card](screenshots/find-settings.png)
+
 ## Measure the latency
 
 `Lat`, in the header, is an estimate: the ALSA buffers plus the processing
@@ -68,11 +70,13 @@ estimate the header shows, which leaves out the converters, the USB transfer and
 the model's own delay. It gives no result if xruns happen, or if the card runs
 more than 1% below 48 kHz.
 
+![Output of --measure-latency at 32 frames: 7.62 ms bypassed, 7.71 ms through the whole chain, 4.98 ms estimated](screenshots/measure-latency.png)
+
 Unplug the cable between output 2 and input 1 before you play: outside this
 measurement, nam-tui plays on both outputs, and that cable would make a loop.
 
-What it gave on one interface, next to an independent tool: [measured
-latency](hardware-testing.md#measured-latency).
+What it gave on one interface: [measured results](results.md#latency-and-load),
+and [next to an independent tool](hardware-testing.md#measured-latency).
 
 ## Benchmark
 
@@ -92,6 +96,10 @@ binary, runs `perf stat` when it is allowed and writes timestamped JSON files.
 In a release archive from 0.3.0-dev.4, `./run-bench.sh` runs the archive's
 binary with the options you give it, such as `--model model.nam`, and writes
 `bench-<UTC time>.json` in the current directory.
+
+`--bench-cpu N` runs the benchmark on one CPU. The JSON report gives the speed
+of that CPU (`cpu_cur_freq_khz`): look at it before you compare two reports, as
+[a slowed-down CPU](results.md#when-the-cpu-gives-up) changes everything.
 
 ## Metrics
 
@@ -135,6 +143,11 @@ nam-tui --trace-export trace.tsv > trace.json
 which [Perfetto](https://ui.perfetto.dev) opens: one track for the audio thread,
 one slice per stage, and a counter for the frames available at each wake-up.
 Neither opens the sound card.
+
+![A trace of nam-tui in Perfetto: the model stage of block 14,999 is selected and lasts 34 µs](screenshots/perfetto.png)
+
+What a trace says about 15,000 blocks: [where the time
+goes](results.md#where-the-time-goes).
 
 While a session records a trace, the title of the screen shows `TRACE`, then
 `TRACE full` when the buffer is full, or `TRACE stopped` after an audio restart.

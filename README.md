@@ -73,6 +73,10 @@ here on a machine set up for it.
 
 ![The System page, scrolled down](docs/screenshots/system-2.png)
 
+**Finding the period** (`--find-settings`): the smallest one the card keeps.
+
+![Output of --find-settings: 32 frames with two periods is kept, 16 frames fail](docs/screenshots/find-settings.png)
+
 **File browser** (`Ctrl-O`): open a model or an IR from any folder.
 
 ![The file browser](docs/screenshots/browser.png)
@@ -106,9 +110,9 @@ Every page is also available as plain text in
 
 How fast is it? On the one interface we own, a UMC202HD, about 12 ms from the
 guitar input to the output with a period of 64 frames, converters included, and
-7.6 ms with 32. Bypassed or through the model, without an IR or oversampling,
-the result is the same within 0.1 ms: [the
-measurement](docs/hardware-testing.md#measured-latency).
+7.5 to 7.7 ms with 32. Bypassed or through the model, without an IR or
+oversampling, the result is the same within 0.1 ms. The rest, charts included:
+[measured results](docs/results.md).
 
 ## Before you install
 
@@ -179,6 +183,8 @@ To build it yourself, see [Build from source](docs/install.md#build-from-source)
   command-line options
 - [Measuring](docs/measure.md): system check, smallest period, real latency,
   benchmark, trace
+- [Measured results](docs/results.md): latency, CPU load and where the time goes,
+  on one machine
 - [Rendering a WAV file](docs/render.md): reamping without a sound card
 - [Troubleshooting](docs/troubleshooting.md)
 - [Glossary](docs/glossary.md)

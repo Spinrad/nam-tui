@@ -21,6 +21,7 @@ The first stable version since 0.2.1. The program is the one of 0.3.0-rc.2: only
 - Options given on the command line apply to the session only, except the device: 0.2.1 saved them in the settings.
 - `--check` has a new layout, and exits with 1 when it finds a blocking problem, such as a card held by another program.
 - The documentation is split into short pages in `docs/`, and the first start opens models with the file browser instead of copying them into a folder.
+- New page: [measured results](docs/results.md), with the latency, the load and the time of each stage on one machine.
 
 ### Fixed
 

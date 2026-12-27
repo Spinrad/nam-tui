@@ -68,5 +68,20 @@ model, CPU governor, interrupts and CPU isolation are the usual suspects.
 Blaming the bots is also popular, and occasionally correct. The xrun counters
 are shown in the interface and in the `--metrics-json` snapshot.
 
+**`DSP` several times higher than usual**, with the same model and settings: the
+CPU may be running far below its normal speed. While nam-tui plays, look at the
+speed of each CPU:
+
+```sh
+grep MHz /proc/cpuinfo
+```
+
+An idle CPU slows down, and that is normal; the one that runs the audio (`CPU`,
+on the Audio page) should not stay at a few hundred MHz. Laptops do this to
+protect themselves from heat or from a weak power supply, and neither nam-tui
+nor the governor can overrule it: check the charger and the cooling, and do not
+trust a measurement made in that state. [An
+example](results.md#when-the-cpu-gives-up).
+
 **Anything else**: open an [issue](https://github.com/Spinrad/nam-tui/issues)
 with the output of `nam-tui --check` and `nam-tui --version`.
