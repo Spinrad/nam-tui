@@ -5,14 +5,18 @@
 //! TUI's fixed priority/no-RT policy and keeps the optional hardening behind a
 //! runtime flag.
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 
 use neural_amp_modeler_rs::common::spsc::RtStatusFlags;
 use neural_amp_modeler_rs::rt_hardening::{
     apply_housekeeping_affinity, disable_thp, mlockall_current, promote_sched_fifo,
-    request_cpu_dma_latency, select_optimal_cpu_with_receipt, set_cpu_affinity, PmQosGuard,
+    request_cpu_dma_latency, select_cpu_with_source, set_cpu_affinity, CpuSelectionReceipt,
+    PmQosGuard, SysfsTopologySource, SystemSysfsSource,
 };
+
+use serde::{Deserialize, Serialize};
 
 use crate::shared::{lock, EngineShared};
 use crate::system::collect::SysRoot;
@@ -24,6 +28,7 @@ use crate::telemetry::Telemetry;
 pub const HARDENING_THP: u8 = 1;
 pub const HARDENING_PM_QOS: u8 = 1 << 1;
 pub const HARDENING_AFFINITY: u8 = 1 << 2;
+#[cfg(test)]
 pub const HARDENING_ALL: u8 = HARDENING_THP | HARDENING_PM_QOS | HARDENING_AFFINITY; // The `^` mutation is equivalent: the three bits are disjoint, so XOR equals OR.
 
 /// Success and failure masks for the hardening steps of one session.
@@ -43,11 +48,6 @@ impl HardeningSteps {
             self.failed |= step;
         }
     }
-
-    /// Records a step that failed before producing a result.
-    fn record_failure(&mut self, step: u8) {
-        self.failed |= step;
-    }
 }
 
 pub struct RtReport {
@@ -66,6 +66,147 @@ pub struct RtReport {
     pub messages: Vec<String>,
     /// Kept alive by the session; dropping it revokes the PM QoS request.
     pub pm_qos: Option<PmQosGuard>,
+}
+
+/// When a session hardens its real-time setup: a core of its own for the audio
+/// thread, a limit on the sleep of the CPUs, no transparent huge pages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Hardening {
+    Off,
+    On,
+    /// When a CPU is isolated for the audio thread, or asked for by number.
+    /// Any other name too: settings from a later version still load.
+    #[default]
+    #[serde(other)]
+    Auto,
+}
+
+impl Hardening {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "OFF",
+            Self::On => "ON",
+            Self::Auto => "AUTO",
+        }
+    }
+
+    /// The name used on the command line and in the settings.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "off" => Some(Self::Off),
+            "on" => Some(Self::On),
+            "auto" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::On,
+            Self::On => Self::Off,
+            Self::Off => Self::Auto,
+        }
+    }
+
+    /// Whether a session started now is hardened.  Reads three small files at
+    /// most: nothing is tried or measured.
+    pub fn applies(self, requested_cpu: Option<usize>) -> bool {
+        self.applies_on(requested_cpu, CpuSets::read)
+    }
+
+    fn applies_on(self, requested_cpu: Option<usize>, sets: impl FnOnce() -> CpuSets) -> bool {
+        match self {
+            Self::Off => false,
+            Self::On => true,
+            Self::Auto => requested_cpu.is_some() || sets().has_an_isolated_candidate(),
+        }
+    }
+}
+
+/// How deep the CPUs may sleep between two blocks, with hardening on.
+///
+/// The kernel applies the request to every CPU for as long as the session
+/// lasts, so it costs heat: see `docs/results.md`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CpuSleep {
+    /// Never: idle CPUs spin at full speed.
+    None,
+    /// As deep as the system wants.
+    Deep,
+    /// Only the states that end within two microseconds.
+    /// Any other name too: settings from a later version still load.
+    #[default]
+    #[serde(other)]
+    Light,
+}
+
+impl CpuSleep {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "NONE",
+            Self::Light => "LIGHT",
+            Self::Deep => "DEEP",
+        }
+    }
+
+    /// The name used on the command line and in the settings.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "none" => Some(Self::None),
+            "light" => Some(Self::Light),
+            "deep" => Some(Self::Deep),
+            _ => None,
+        }
+    }
+
+    pub fn deeper(self) -> Self {
+        match self {
+            Self::None => Self::Light,
+            Self::Light => Self::Deep,
+            Self::Deep => Self::None,
+        }
+    }
+
+    /// The longest wake-up to ask for, in microseconds.  At 0, Linux does not
+    /// let a CPU sleep at all.  The lightest sleep takes 1 µs to leave on an
+    /// AMD CPU, but 2 on many of Intel's.
+    fn latency_us(self) -> Option<u32> {
+        match self {
+            Self::None => Some(0),
+            Self::Light => Some(2),
+            Self::Deep => None,
+        }
+    }
+}
+
+/// Sends the request of `sleep`, which holds until the guard is dropped.
+fn limit_cpu_sleep<G>(
+    sleep: CpuSleep,
+    steps: &mut HardeningSteps,
+    messages: &mut Vec<String>,
+    request: impl FnOnce(u32) -> std::io::Result<G>,
+) -> Option<G> {
+    let Some(latency_us) = sleep.latency_us() else {
+        messages.push("CPU sleep: DEEP, left to the system.".to_string());
+        return None;
+    };
+    let result = request(latency_us);
+    steps.record_step(HARDENING_PM_QOS, &result);
+    match result {
+        Ok(guard) => {
+            messages.push(format!(
+                "CPU sleep: {} (PM QoS, {latency_us} µs, nam-rs).",
+                sleep.label()
+            ));
+            Some(guard)
+        }
+        Err(error) => {
+            messages.push(format!("PM QoS unavailable ({error})."));
+            None
+        }
+    }
 }
 
 /// Checks that a requested CPU belongs to the process affinity set.
@@ -252,9 +393,131 @@ pub fn restore_original_affinity() {
 
 static ORIGINAL_AFFINITY: OnceLock<Vec<usize>> = OnceLock::new();
 
-/// The validated CLI value, in the form nam-rs expects.
-fn selection_cpu(requested: Option<usize>) -> Option<usize> {
-    requested
+/// What nam-rs reads of the machine, but with the CPUs it may choose from
+/// given: Linux would leave out the isolated ones, and after a session, all
+/// but the one that the audio thread was pinned to.
+struct ChoiceOfCpus<'a, S> {
+    system: &'a S,
+    cpus: &'a [usize],
+}
+
+impl<S: SysfsTopologySource> SysfsTopologySource for ChoiceOfCpus<'_, S> {
+    fn read_cpu_indices(&self) -> Vec<usize> {
+        self.system.read_cpu_indices()
+    }
+
+    fn read_sysfs_string(&self, path: &str) -> Option<String> {
+        self.system.read_sysfs_string(path)
+    }
+
+    fn get_allowed_cpus(&self) -> Vec<usize> {
+        self.cpus.to_vec()
+    }
+
+    fn get_irq_counts(&self) -> HashMap<usize, u64> {
+        self.system.get_irq_counts()
+    }
+}
+
+/// The CPUs that the choice of the audio core depends on.
+struct CpuSets {
+    /// Those this program was started with.
+    allowed: Vec<usize>,
+    isolated: Vec<usize>,
+    online: Vec<usize>,
+}
+
+impl CpuSets {
+    fn read() -> Self {
+        let root = SysRoot::default();
+        Self {
+            allowed: ORIGINAL_AFFINITY
+                .get()
+                .cloned()
+                .unwrap_or_else(allowed_cpus),
+            isolated: root.cpu_list("devices/system/cpu/isolated"),
+            online: root.cpu_list("devices/system/cpu/online"),
+        }
+    }
+
+    /// The CPUs that nam-rs may choose from.
+    ///
+    /// Linux leaves the isolated CPUs out of what a program starts with, so
+    /// they are added, unless something else (`taskset`, a service) restricted
+    /// this program further: that was somebody's choice.
+    fn candidates(&self, requested: Option<usize>) -> Vec<usize> {
+        let unrestricted = (self.online.iter())
+            .filter(|cpu| !self.isolated.contains(cpu))
+            .eq(&self.allowed);
+        let isolated = self.isolated.iter().copied().filter(|cpu| {
+            self.online.contains(cpu)
+                && !self.allowed.contains(cpu)
+                && requested.map_or(unrestricted, |requested| requested == *cpu)
+        });
+        self.allowed.iter().copied().chain(isolated).collect()
+    }
+
+    fn has_an_isolated_candidate(&self) -> bool {
+        (self.candidates(None).iter()).any(|cpu| self.isolated.contains(cpu))
+    }
+
+    /// nam-rs's choice among `candidates`: an isolated CPU if there is one.
+    fn choose<S: SysfsTopologySource>(
+        &self,
+        requested: Option<usize>,
+        candidates: &[usize],
+        system: &S,
+    ) -> CpuSelectionReceipt {
+        let source = ChoiceOfCpus {
+            system,
+            cpus: candidates,
+        };
+        let mut receipt = select_cpu_with_source(requested, &source);
+        // The other threads stay off the isolated CPUs that are left.
+        receipt
+            .housekeeping_cpus
+            .retain(|cpu| self.allowed.contains(cpu));
+        receipt
+    }
+
+    /// Chooses the audio core and moves the audio thread to it with `pin`.
+    ///
+    /// The system may refuse an isolated core (a control group): nam-rs then
+    /// chooses among the CPUs this program started with.
+    fn pin_audio_core<S: SysfsTopologySource>(
+        &self,
+        requested: Option<usize>,
+        system: &S,
+        mut pin: impl FnMut(usize) -> std::result::Result<(), i32>,
+    ) -> (CpuSelectionReceipt, std::result::Result<(), i32>) {
+        let mut receipt = self.choose(requested, &self.candidates(requested), system);
+        let mut pinned = pin(receipt.selected_cpu);
+        if pinned.is_err() && !self.allowed.contains(&receipt.selected_cpu) {
+            receipt = self.choose(None, &self.allowed, system);
+            pinned = pin(receipt.selected_cpu);
+        }
+        (receipt, pinned)
+    }
+}
+
+/// The core that Hardening on `AUTO` takes, when it applies.
+pub(crate) fn auto_core(requested: Option<usize>) -> Option<usize> {
+    let applies = Hardening::Auto.applies(requested);
+    applies.then(|| predicted_audio_core(requested).selected_cpu)
+}
+
+/// The core that a hardened session would take.
+pub(crate) fn predicted_audio_core(requested: Option<usize>) -> CpuSelectionReceipt {
+    let sets = CpuSets::read();
+    sets.choose(requested, &sets.candidates(requested), &SystemSysfsSource)
+}
+
+fn automatic_hardening_message(applies: bool) -> &'static str {
+    if applies {
+        "Hardening: AUTO, on for this CPU setup."
+    } else {
+        "Hardening: AUTO, off: no isolated CPU available."
+    }
 }
 
 fn housekeeping_message(cpus: &[usize]) -> String {
@@ -325,11 +588,17 @@ fn memlock_limit_bytes() -> Option<u64> {
 /// `hardening` is intentionally opt-in: THP and PM QoS are process/system-wide.
 pub fn prepare(
     no_rt: bool,
-    hardening: bool,
+    hardening: Hardening,
+    cpu_sleep: CpuSleep,
     requested_cpu: Option<usize>,
     rt_status: &RtStatusFlags,
 ) -> RtReport {
     let mut messages = Vec::new();
+    let automatic = hardening == Hardening::Auto;
+    let hardening = hardening.applies(requested_cpu);
+    if automatic {
+        messages.push(automatic_hardening_message(hardening).to_string());
+    }
     let mut hardening_steps = HardeningSteps::default();
     let memory_lock = memory_lock_decision(no_rt, if no_rt { None } else { memlock_limit_bytes() });
     let mlock = if memory_lock == MemoryLock::Lock {
@@ -362,18 +631,12 @@ pub fn prepare(
     }
 
     let pm_qos = if hardening {
-        let result = request_cpu_dma_latency(0);
-        hardening_steps.record_step(HARDENING_PM_QOS, &result);
-        match result {
-            Ok(guard) => {
-                messages.push("PM QoS CPU DMA active (nam-rs).".to_string());
-                Some(guard)
-            }
-            Err(error) => {
-                messages.push(format!("PM QoS unavailable ({error})."));
-                None
-            }
-        }
+        limit_cpu_sleep(
+            cpu_sleep,
+            &mut hardening_steps,
+            &mut messages,
+            request_cpu_dma_latency,
+        )
     } else {
         None
     };
@@ -384,31 +647,24 @@ pub fn prepare(
     let mut core_reason = None;
     let mut selection_reason = String::new();
     if hardening {
-        match select_optimal_cpu_with_receipt(selection_cpu(requested_cpu)) {
-            Some(receipt) => {
-                let cpu = receipt.selected_cpu;
-                is_isolated = receipt.is_isolated;
-                nohz_full = receipt.is_nohz_full;
-                let reason = CoreReason::from_selection(&receipt.reason);
-                core_reason = Some(reason);
-                selection_reason = reason.label().to_string();
-                housekeeping_cpus = receipt.housekeeping_cpus;
-                let affinity = set_cpu_affinity(&[cpu], rt_status);
-                hardening_steps.record_step(HARDENING_AFFINITY, &affinity);
-                match affinity {
-                    Ok(()) => messages.push(format!("Audio thread pinned to CPU {cpu} (nam-rs).")),
-                    Err(error) => {
-                        messages.push(format!("CPU affinity {cpu} unavailable (error {error})."))
-                    }
-                }
-                if !housekeeping_cpus.is_empty() {
-                    messages.push(housekeeping_message(&housekeeping_cpus));
-                }
-            }
-            None => {
-                messages.push("no eligible CPU for affinity".to_string());
-                hardening_steps.record_failure(HARDENING_AFFINITY);
-            }
+        let (receipt, affinity) =
+            CpuSets::read().pin_audio_core(requested_cpu, &SystemSysfsSource, |cpu| {
+                set_cpu_affinity(&[cpu], rt_status)
+            });
+        let cpu = receipt.selected_cpu;
+        is_isolated = receipt.is_isolated;
+        nohz_full = receipt.is_nohz_full;
+        let reason = CoreReason::from_selection(&receipt.reason);
+        core_reason = Some(reason);
+        selection_reason = reason.label().to_string();
+        housekeeping_cpus = receipt.housekeeping_cpus;
+        hardening_steps.record_step(HARDENING_AFFINITY, &affinity);
+        match affinity {
+            Ok(()) => messages.push(format!("Audio thread pinned to CPU {cpu} (nam-rs).")),
+            Err(error) => messages.push(format!("CPU affinity {cpu} unavailable (error {error}).")),
+        }
+        if !housekeeping_cpus.is_empty() {
+            messages.push(housekeeping_message(&housekeeping_cpus));
         }
     } else {
         restore_original_affinity();
@@ -534,15 +790,31 @@ pub(crate) fn publish_recovery_scheduling(
         .store(sched_err, Ordering::Relaxed);
 }
 
-/// Pins the calling not-RT thread to the housekeeping CPUs selected by the
-/// audio setup. Returns false when hardening did not select any CPU.
-pub fn pin_housekeeping(engine: &EngineShared) -> bool {
-    let cpus = lock(&engine.housekeeping_cpus).clone();
-    if cpus.is_empty() {
-        restore_original_affinity();
-        return false;
+/// The CPUs that the audio setup leaves to the calling thread, which is not the
+/// audio thread.  They may change with each session.
+#[derive(Default)]
+pub struct Housekeeping {
+    cpus: Vec<usize>,
+}
+
+impl Housekeeping {
+    /// Moves the thread when the CPUs have changed since the last call.
+    /// Without hardening, it may run anywhere again.
+    pub fn follow(&mut self, engine: &EngineShared) {
+        {
+            let cpus = lock(&engine.housekeeping_cpus);
+            if *cpus == self.cpus {
+                return;
+            }
+            self.cpus.clone_from(&cpus);
+        }
+        if self.cpus.is_empty() {
+            restore_original_affinity();
+        } else {
+            // nam-rs logs a refusal, and the thread then stays where it is.
+            let _ = apply_housekeeping_affinity(&self.cpus);
+        }
     }
-    apply_housekeeping_affinity(&cpus).is_ok()
 }
 
 /// Leaves FIFO for ALSA recovery work and restores it through the crate's
@@ -738,17 +1010,6 @@ mod tests {
     }
 
     #[test]
-    fn record_failure_sets_only_its_bit_and_keeps_the_others() {
-        let mut steps = HardeningSteps {
-            succeeded: HARDENING_THP,
-            failed: HARDENING_PM_QOS,
-        };
-        steps.record_failure(HARDENING_AFFINITY);
-        assert_eq!(steps.succeeded, HARDENING_THP);
-        assert_eq!(steps.failed, HARDENING_PM_QOS | HARDENING_AFFINITY);
-    }
-
-    #[test]
     fn recovery_publication_without_real_time_reports_sched_other() {
         set_normal_scheduling();
         let engine = EngineShared::new();
@@ -918,7 +1179,7 @@ mod tests {
     #[test]
     fn prepare_without_real_time_locks_nothing_and_says_nothing() {
         let rt_status = RtStatusFlags::new();
-        let report = prepare(true, false, None, &rt_status);
+        let report = prepare(true, Hardening::Off, CpuSleep::Light, None, &rt_status);
         assert!(!report.mlock);
         assert!(
             !report
@@ -959,7 +1220,7 @@ mod tests {
         set_normal_scheduling();
         let rt_status = RtStatusFlags::new();
         let before = current_scheduling();
-        let report = prepare(true, false, None, &rt_status);
+        let report = prepare(true, Hardening::Off, CpuSleep::Light, None, &rt_status);
         let after = current_scheduling();
         assert_eq!(after, before);
         assert_eq!(after.0, libc::SCHED_OTHER);
@@ -970,7 +1231,7 @@ mod tests {
     fn promote_without_real_time_stays_in_sched_other() {
         set_normal_scheduling();
         let rt_status = RtStatusFlags::new();
-        let mut report = prepare(true, false, None, &rt_status);
+        let mut report = prepare(true, Hardening::Off, CpuSleep::Light, None, &rt_status);
         assert_eq!(promote(&mut report, true, 70, &rt_status), Ok(()));
         assert_eq!(current_scheduling().0, libc::SCHED_OTHER);
         assert!(!report.rt_enabled);
@@ -981,12 +1242,6 @@ mod tests {
         assert_eq!(policy_label(libc::SCHED_FIFO), "SCHED_FIFO");
         assert_eq!(policy_label(libc::SCHED_OTHER), "SCHED_OTHER");
         assert_eq!(policy_label(12345), "unknown");
-    }
-
-    #[test]
-    fn housekeeping_pin_is_a_noop_without_selection() {
-        let engine = EngineShared::new();
-        assert!(!pin_housekeeping(&engine));
     }
 
     #[test]
@@ -1173,10 +1428,191 @@ mod tests {
         );
     }
 
+    /// A machine with two threads per core, as far as nam-rs reads it.
+    struct SmtMachine {
+        cpus: usize,
+        isolated: &'static str,
+    }
+
+    impl SysfsTopologySource for SmtMachine {
+        fn read_cpu_indices(&self) -> Vec<usize> {
+            (0..self.cpus).collect()
+        }
+
+        fn read_sysfs_string(&self, path: &str) -> Option<String> {
+            if path.ends_with("/isolated") {
+                return Some(self.isolated.to_string());
+            }
+            let cpu = path.split("/cpu/cpu").nth(1)?;
+            let (cpu, file) = cpu.split_once('/')?;
+            let first = cpu.parse::<usize>().ok()? & !1;
+            (file == "topology/thread_siblings_list").then(|| format!("{first}-{}", first + 1))
+        }
+
+        fn get_allowed_cpus(&self) -> Vec<usize> {
+            panic!("the choice of CPUs is given, not read")
+        }
+
+        /// Of the first threads, that of CPU 2 is the least interrupted.
+        fn get_irq_counts(&self) -> HashMap<usize, u64> {
+            HashMap::from([(0, 50), (2, 10), (4, 100)])
+        }
+    }
+
+    fn sets(allowed: &[usize], isolated: &[usize], online: usize) -> CpuSets {
+        CpuSets {
+            allowed: allowed.to_vec(),
+            isolated: isolated.to_vec(),
+            online: (0..online).collect(),
+        }
+    }
+
     #[test]
-    fn rt_cpu_option_is_forwarded_to_the_selection() {
-        assert_eq!(selection_cpu(Some(3)), Some(3));
-        assert_eq!(selection_cpu(None), None);
+    fn isolated_cpus_join_the_choice_of_an_unrestricted_program() {
+        let started_with = |allowed: &[usize]| sets(allowed, &[6, 7], 8).candidates(None);
+        assert_eq!(started_with(&[0, 1, 2, 3, 4, 5]), [0, 1, 2, 3, 4, 5, 6, 7]);
+        // `taskset` chose: nothing to add.
+        assert_eq!(started_with(&[0, 1, 2, 3]), [0, 1, 2, 3]);
+        assert_eq!(started_with(&[0, 1, 2, 3, 4, 5, 6]), [0, 1, 2, 3, 4, 5, 6]);
+        // CPU 7 is off, then no CPU is isolated.
+        assert_eq!(sets(&[0, 1], &[2, 3], 3).candidates(None), [0, 1, 2]);
+        assert_eq!(sets(&[0, 1], &[], 2).candidates(None), [0, 1]);
+    }
+
+    #[test]
+    fn automatic_hardening_needs_an_isolated_cpu_or_a_request() {
+        let auto = |cpu, sets: CpuSets| Hardening::Auto.applies_on(cpu, || sets);
+        let ordinary = || sets(&[0, 1, 2, 3], &[], 4);
+        let prepared = || sets(&[0, 1], &[2, 3], 4);
+        assert!(!auto(None, ordinary()));
+        assert!(auto(Some(1), ordinary()));
+        assert!(auto(None, prepared()));
+        // `taskset` keeps the program off the isolated CPUs, or puts it there.
+        assert!(!auto(None, sets(&[0], &[2, 3], 4)));
+        assert!(auto(None, sets(&[2], &[2, 3], 4)));
+        // The other two do not even look.
+        let unread = || -> CpuSets { panic!("read for nothing") };
+        assert!(Hardening::On.applies_on(None, unread));
+        assert!(!Hardening::Off.applies_on(Some(1), unread));
+    }
+
+    #[test]
+    fn automatic_hardening_takes_the_requested_core() {
+        for cpu in CpuSets::read().allowed {
+            assert_eq!(auto_core(Some(cpu)), Some(cpu));
+        }
+        assert_eq!(auto_core(None).is_some(), Hardening::Auto.applies(None));
+    }
+
+    #[test]
+    fn hardening_has_three_names_in_a_loop() {
+        let mut hardening = Hardening::default();
+        for label in ["AUTO", "ON", "OFF"] {
+            assert_eq!(hardening.label(), label);
+            assert_eq!(Hardening::from_name(&label.to_lowercase()), Some(hardening));
+            hardening = hardening.next();
+        }
+        assert_eq!(hardening, Hardening::Auto);
+        assert_eq!(Hardening::from_name("maybe"), None);
+        assert_eq!(
+            automatic_hardening_message(false),
+            "Hardening: AUTO, off: no isolated CPU available."
+        );
+        assert!(automatic_hardening_message(true).contains("on for this"));
+    }
+
+    #[test]
+    fn a_requested_isolated_cpu_joins_the_choice_alone() {
+        let ordinary = [0, 1, 2, 3, 4, 5];
+        let request = |cpu| sets(&ordinary, &[6, 7], 8).candidates(Some(cpu));
+        assert_eq!(request(7), [0, 1, 2, 3, 4, 5, 7]);
+        assert_eq!(request(3), ordinary);
+        assert_eq!(sets(&[0], &[6, 7], 8).candidates(Some(6)), [0, 6]);
+        assert_eq!(sets(&[0], &[6, 7], 7).candidates(Some(7)), [0]);
+    }
+
+    #[test]
+    fn the_audio_core_is_an_isolated_one_when_there_is_one() {
+        let machine = SmtMachine {
+            cpus: 8,
+            isolated: "6-7",
+        };
+        let sets = sets(&[0, 1, 2, 3, 4, 5], &[6, 7], 8);
+        let pinned = |requested| {
+            let (receipt, result) = sets.pin_audio_core(requested, &machine, |_| Ok(()));
+            assert_eq!(result, Ok(()));
+            assert_eq!(receipt.housekeeping_cpus, [0, 1, 2, 3, 4, 5]);
+            let reason = CoreReason::from_selection(&receipt.reason);
+            (receipt.selected_cpu, receipt.is_isolated, reason)
+        };
+        assert_eq!(pinned(None), (6, true, CoreReason::FullyIsolated));
+        assert_eq!(pinned(Some(7)), (7, true, CoreReason::ExplicitCli));
+    }
+
+    #[test]
+    fn the_other_threads_stay_off_every_isolated_cpu() {
+        let machine = SmtMachine {
+            cpus: 8,
+            isolated: "4-7",
+        };
+        let sets = sets(&[0, 1, 2, 3], &[4, 5, 6, 7], 8);
+        let receipt = sets.choose(None, &sets.candidates(None), &machine);
+        assert_eq!(receipt.selected_cpu, 6);
+        assert_eq!(receipt.housekeeping_cpus, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn a_refused_isolated_core_leaves_the_choice_among_the_others() {
+        let machine = SmtMachine {
+            cpus: 8,
+            isolated: "6-7",
+        };
+        let sets = sets(&[0, 1, 2, 3, 4, 5], &[6, 7], 8);
+        let mut asked = Vec::new();
+        let (receipt, result) = sets.pin_audio_core(None, &machine, |cpu| {
+            asked.push(cpu);
+            if cpu == 6 {
+                Err(libc::EINVAL)
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!((asked, result), (vec![6, 2], Ok(())));
+        assert_eq!(receipt.selected_cpu, 2);
+        assert!(!receipt.is_isolated);
+        assert_eq!(receipt.topology.len(), 8, "every CPU of the machine");
+
+        // A CPU of ours that is refused is not asked for twice.
+        let mut asked = Vec::new();
+        let (_, result) = sets.pin_audio_core(Some(2), &machine, |cpu| {
+            asked.push(cpu);
+            Err(libc::EPERM)
+        });
+        assert_eq!((asked, result), (vec![2], Err(libc::EPERM)));
+    }
+
+    #[test]
+    fn a_second_session_chooses_among_the_same_cpus() {
+        std::thread::spawn(|| {
+            remember_original_affinity();
+            let rt_status = RtStatusFlags::new();
+            let session = || {
+                let report = prepare(true, Hardening::On, CpuSleep::Deep, None, &rt_status);
+                assert_eq!(
+                    report.hardening_succeeded & HARDENING_AFFINITY,
+                    HARDENING_AFFINITY
+                );
+                let named = (report.messages.iter())
+                    .any(|message| message.starts_with("Housekeeping CPUs: "));
+                assert_eq!(named, !report.housekeeping_cpus.is_empty());
+                (allowed_cpus(), report.housekeeping_cpus)
+            };
+            let first = session();
+            assert_eq!(first.0.len(), 1, "pinned");
+            assert_eq!(session(), first);
+        })
+        .join()
+        .expect("the thread of two sessions");
     }
 
     #[test]
@@ -1202,21 +1638,21 @@ mod tests {
     }
 
     #[test]
-    fn pin_housekeeping_without_cpus_restores_the_original_affinity() {
+    fn the_other_threads_follow_the_cpus_left_by_each_session() {
         std::thread::spawn(|| {
             remember_original_affinity();
             let original = allowed_cpus();
-            let allowed = allowed_cpus();
-            if allowed.len() >= 2 {
-                let rt_status = RtStatusFlags::new();
-                set_cpu_affinity(&[allowed[0]], &rt_status).expect("pin the test thread");
-                assert_ne!(allowed_cpus(), original);
-            } else {
-                eprintln!("only one CPU is allowed; skipping the pin");
-            }
             let engine = EngineShared::new();
-            *lock(&engine.housekeeping_cpus) = Vec::new();
-            assert!(!pin_housekeeping(&engine));
+            let mut housekeeping = Housekeeping::default();
+            housekeeping.follow(&engine);
+            assert_eq!(allowed_cpus(), original);
+            for cpu in [original[0], original[original.len() - 1]] {
+                *lock(&engine.housekeeping_cpus) = vec![cpu];
+                housekeeping.follow(&engine);
+                assert_eq!(allowed_cpus(), [cpu]);
+            }
+            lock(&engine.housekeeping_cpus).clear();
+            housekeeping.follow(&engine);
             assert_eq!(allowed_cpus(), original);
         })
         .join()
@@ -1248,7 +1684,7 @@ mod tests {
         rt_status
             .rt_sched_err
             .store(libc::EPERM, std::sync::atomic::Ordering::Relaxed);
-        let mut report = prepare(true, false, None, &rt_status);
+        let mut report = prepare(true, Hardening::Off, CpuSleep::Light, None, &rt_status);
         assert_eq!(promote(&mut report, true, 70, &rt_status), Ok(()));
         assert_eq!(
             rt_status
@@ -1261,10 +1697,72 @@ mod tests {
     }
 
     #[test]
+    fn a_cpu_sleep_goes_by_the_same_name_everywhere() {
+        for (sleep, name, label, next) in [
+            (CpuSleep::None, "none", "NONE", CpuSleep::Light),
+            (CpuSleep::Light, "light", "LIGHT", CpuSleep::Deep),
+            (CpuSleep::Deep, "deep", "DEEP", CpuSleep::None),
+        ] {
+            assert_eq!(CpuSleep::from_name(name), Some(sleep));
+            assert_eq!(serde_json::to_value(sleep).expect("name"), name);
+            let read: CpuSleep = serde_json::from_value(name.into()).expect("sleep");
+            assert_eq!(read, sleep);
+            assert_eq!(sleep.label(), label);
+            assert_eq!(sleep.deeper(), next);
+        }
+        assert_eq!(CpuSleep::from_name("LIGHT"), None);
+        let later: CpuSleep = serde_json::from_value("c1e".into()).expect("sleep");
+        assert_eq!(later, CpuSleep::Light);
+    }
+
+    /// What `limit_cpu_sleep` asks for, keeps, records and says.
+    fn sleep_request(
+        sleep: CpuSleep,
+        granted: bool,
+    ) -> (Option<u32>, Option<u32>, HardeningSteps, String) {
+        let mut asked = None;
+        let mut steps = HardeningSteps::default();
+        let mut messages = Vec::new();
+        let guard = limit_cpu_sleep(sleep, &mut steps, &mut messages, |latency_us| {
+            asked = Some(latency_us);
+            if granted {
+                Ok(latency_us)
+            } else {
+                Err(std::io::Error::from_raw_os_error(libc::EACCES))
+            }
+        });
+        assert_eq!(messages.len(), 1);
+        (asked, guard, steps, messages.remove(0))
+    }
+
+    #[test]
+    fn cpu_sleep_asks_for_two_microseconds_for_none_or_for_nothing() {
+        let (asked, guard, steps, message) = sleep_request(CpuSleep::Light, true);
+        assert_eq!((asked, guard), (Some(2), Some(2)));
+        assert_eq!((steps.succeeded, steps.failed), (HARDENING_PM_QOS, 0));
+        assert_eq!(message, "CPU sleep: LIGHT (PM QoS, 2 µs, nam-rs).");
+
+        let (asked, guard, steps, message) = sleep_request(CpuSleep::None, true);
+        assert_eq!((asked, guard), (Some(0), Some(0)));
+        assert_eq!((steps.succeeded, steps.failed), (HARDENING_PM_QOS, 0));
+        assert_eq!(message, "CPU sleep: NONE (PM QoS, 0 µs, nam-rs).");
+
+        let (asked, guard, steps, message) = sleep_request(CpuSleep::Deep, true);
+        assert_eq!((asked, guard), (None, None));
+        assert_eq!((steps.succeeded, steps.failed), (0, 0));
+        assert_eq!(message, "CPU sleep: DEEP, left to the system.");
+
+        let (asked, guard, steps, message) = sleep_request(CpuSleep::Light, false);
+        assert_eq!((asked, guard), (Some(2), None));
+        assert_eq!((steps.succeeded, steps.failed), (0, HARDENING_PM_QOS));
+        assert!(message.starts_with("PM QoS unavailable ("), "{message}");
+    }
+
+    #[test]
     fn prepare_without_real_time_reports_the_exact_report() {
         set_normal_scheduling();
         let rt_status = RtStatusFlags::new();
-        let report = prepare(true, false, None, &rt_status);
+        let report = prepare(true, Hardening::Off, CpuSleep::Light, None, &rt_status);
         assert!(!report.rt_enabled);
         assert!(!report.mlock);
         assert!(!report.hardening);

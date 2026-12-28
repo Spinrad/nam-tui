@@ -2,6 +2,7 @@
 
 use std::sync::atomic::Ordering;
 
+use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::ListItem;
 
@@ -11,79 +12,81 @@ use crate::ui::{control_item, meter_bar, theme, App};
 
 use super::PageData;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Row {
+    Input,
+    Output,
+    Quality,
+    Bypass,
+    CalibrateInput,
+    OutputMode,
+    InterfaceLevel,
+    GuitarPeak,
+}
+
+/// The lines of the page, from top to bottom.
+pub(crate) const ROWS: [Row; 8] = [
+    Row::Input,
+    Row::Output,
+    Row::Quality,
+    Row::Bypass,
+    Row::CalibrateInput,
+    Row::OutputMode,
+    Row::InterfaceLevel,
+    Row::GuitarPeak,
+];
+
 pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
+    ROWS.into_iter().map(|row| item(app, row)).collect()
+}
+
+fn item(app: &App, row: Row) -> ListItem<'static> {
     let controls = &app.engine.controls;
-    vec![
-        control_item(
+    let (label, value, style) = match row {
+        Row::Input => (
             "Input",
             format!("{:+.1} dB", controls.input_db()),
             theme::VALUE,
-            None,
         ),
-        control_item(
+        Row::Output => (
             "Output",
             format!("{:+.1} dB", controls.output_db()),
             theme::VALUE,
-            None,
         ),
-        control_item(
-            "Quality",
-            if app
-                .engine
-                .telemetry
-                .quality_supported
-                .load(Ordering::Relaxed)
-            {
-                format!("{:.2}", controls.quality())
-            } else {
-                "fixed".to_string()
-            },
-            theme::VALUE,
-            if app
-                .engine
-                .telemetry
-                .quality_supported
-                .load(Ordering::Relaxed)
-            {
-                Some(meter_bar(controls.quality(), 0.0, 1.0, 8))
-            } else {
-                None
-            },
-        ),
-        control_item(
-            "Bypass",
-            if controls.bypass() { "ON" } else { "OFF" }.to_string(),
-            if controls.bypass() {
-                theme::ON
-            } else {
-                theme::OFF
-            },
-            None,
-        ),
-        control_item(
-            "Calibrate input",
-            if controls.calibrate_input() {
-                "ON"
-            } else {
-                "OFF"
-            }
-            .to_string(),
-            if controls.calibrate_input() {
-                theme::ON
-            } else {
-                theme::OFF
-            },
-            None,
-        ),
-        control_item("Output mode", output_mode_text(app), theme::VALUE, None),
-        control_item(
+        Row::Quality => return quality_item(app),
+        Row::Bypass => switch("Bypass", controls.bypass()),
+        Row::CalibrateInput => switch("Calibrate input", controls.calibrate_input()),
+        Row::OutputMode => ("Output mode", output_mode_text(app), theme::VALUE),
+        Row::InterfaceLevel => (
             "Interface level",
             format!("{:.1} dBu", controls.interface_dbu()),
             theme::VALUE,
-            None,
         ),
-        guitar_peak_item(app),
-    ]
+        Row::GuitarPeak => return guitar_peak_item(app),
+    };
+    control_item(label, value, style, None)
+}
+
+fn switch(label: &'static str, on: bool) -> (&'static str, String, Style) {
+    if on {
+        (label, "ON".to_string(), theme::ON)
+    } else {
+        (label, "OFF".to_string(), theme::OFF)
+    }
+}
+
+fn quality_item(app: &App) -> ListItem<'static> {
+    let supported = &app.engine.telemetry.quality_supported;
+    if !supported.load(Ordering::Relaxed) {
+        return control_item("Quality", "fixed".to_string(), theme::VALUE, None);
+    }
+    let quality = app.engine.controls.quality();
+    control_item(
+        "Quality",
+        format!("{quality:.2}"),
+        theme::VALUE,
+        Some(meter_bar(quality, 0.0, 1.0, 8)),
+    )
 }
 
 /// Closer than this to full scale, the interface has clipped or is about to.

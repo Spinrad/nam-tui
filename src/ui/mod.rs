@@ -17,6 +17,7 @@ use ratatui::widgets::{Block, Borders, Padding, Paragraph, Tabs};
 use ratatui::{Frame, Terminal};
 
 use crate::alsa::devices::DeviceInfo;
+use crate::alsa::pcm::Transfer;
 use crate::audio::cab::CabCommand;
 use crate::audio::engine::note_card_back;
 use crate::audio::rate_check::{self, RateMonitor};
@@ -26,6 +27,7 @@ use crate::ipc::{AudioCommand, Producer};
 use crate::irs::{self, IrNormalize};
 use crate::models::ModelEntry;
 use crate::nam::OutputMode;
+use crate::rt::{CpuSleep, Hardening, Housekeeping};
 use crate::settings::Settings;
 use crate::shared::{lock, EngineShared, UiQueues};
 use crate::system::SystemReport;
@@ -57,6 +59,8 @@ mod theme;
 mod widgets;
 
 pub(crate) use pages::model::calibration_text;
+#[cfg(test)]
+pub(crate) use tests::page_lines;
 
 pub(crate) const REFRESH: Duration = Duration::from_millis(66);
 
@@ -124,6 +128,8 @@ struct ReplacedFields {
     rt_priority: bool,
     no_rt: bool,
     rt_hardening: bool,
+    cpu_sleep: bool,
+    transfer: bool,
     model: bool,
     model_search_paths: bool,
     ir: bool,
@@ -221,6 +227,7 @@ pub(crate) fn new_app(
         stored_settings,
     );
     app.stored_device = stored_device;
+    app.auto_core = crate::rt::auto_core(app.config.rt_cpu);
     app
 }
 
@@ -297,7 +304,11 @@ pub(crate) struct App {
     last_running_device: Option<String>,
     rt_priority: i32,
     no_rt: bool,
-    rt_hardening: bool,
+    rt_hardening: Hardening,
+    /// The core that Hardening on `AUTO` takes; `None` when it does nothing.
+    auto_core: Option<usize>,
+    cpu_sleep: CpuSleep,
+    transfer: Transfer,
     stored_settings: Settings,
     cli_overrides: CliOverrides,
     command_line_model: Option<PathBuf>,
@@ -312,8 +323,7 @@ pub(crate) struct App {
     /// The noise measurement asked for, and when.
     noise_measurement: Option<(u32, Instant)>,
     seen_reconnects: u64,
-    housekeeping_pinned: bool,
-    housekeeping_attempts: u8,
+    housekeeping: Housekeeping,
     dsp_history: VecDeque<u64>,
     model_gain_reload_request: Option<GainReloadRequest>,
     missing_at_start: MissingAtStart,
@@ -343,6 +353,8 @@ impl App {
         let rt_priority = config.rt_priority;
         let no_rt = config.no_rt;
         let rt_hardening = config.rt_hardening;
+        let cpu_sleep = config.cpu_sleep;
+        let transfer = config.transfer;
         let cli_overrides = config.cli_overrides;
         let command_line_model = if config.cli_overrides.model {
             config.model.as_ref().map(|path| {
@@ -425,6 +437,9 @@ impl App {
             rt_priority,
             no_rt,
             rt_hardening,
+            auto_core: None,
+            cpu_sleep,
+            transfer,
             stored_settings,
             cli_overrides,
             command_line_model,
@@ -439,8 +454,7 @@ impl App {
             rate_monitor: RateMonitor::new(),
             noise_measurement: None,
             seen_reconnects,
-            housekeeping_pinned: false,
-            housekeeping_attempts: 0,
+            housekeeping: Housekeeping::default(),
             dsp_history: VecDeque::with_capacity(120),
             model_gain_reload_request: None,
             missing_at_start: MissingAtStart::default(),
@@ -692,6 +706,15 @@ impl App {
         } else {
             self.rt_priority
         };
+        let (no_rt, rt_hardening, cpu_sleep, transfer) = match &*lock(&self.engine.active_config) {
+            Some(running) => (
+                running.no_rt,
+                running.rt_hardening,
+                running.cpu_sleep,
+                running.transfer,
+            ),
+            None => (self.no_rt, self.rt_hardening, self.cpu_sleep, self.transfer),
+        };
         Settings {
             version: crate::settings::SETTINGS_VERSION,
             device,
@@ -699,8 +722,11 @@ impl App {
             buffer,
             input_channel,
             rt_priority,
-            no_rt: self.no_rt,
-            rt_hardening: self.rt_hardening,
+            no_rt,
+            rt_hardening: rt_hardening == Hardening::On,
+            hardening: Some(rt_hardening),
+            cpu_sleep: Some(cpu_sleep),
+            transfer: Some(transfer),
             model,
             model_basename,
             model_hash,
@@ -798,6 +824,24 @@ impl App {
             self.replaced.rt_hardening,
             stored.rt_hardening,
         );
+        settings.hardening = Self::saved_value(
+            settings.hardening,
+            self.cli_overrides.rt_hardening,
+            self.replaced.rt_hardening,
+            stored.hardening,
+        );
+        settings.cpu_sleep = Self::saved_value(
+            settings.cpu_sleep,
+            self.cli_overrides.cpu_sleep,
+            self.replaced.cpu_sleep,
+            stored.cpu_sleep,
+        );
+        settings.transfer = Self::saved_value(
+            settings.transfer,
+            self.cli_overrides.transfer,
+            self.replaced.transfer,
+            stored.transfer,
+        );
         if self.cli_overrides.model && !self.replaced.model {
             settings.model = stored.model;
             settings.model_basename = stored.model_basename;
@@ -866,6 +910,18 @@ impl App {
             self.cli_overrides.rt_hardening,
             &self.rt_hardening,
             &self.config.rt_hardening,
+        );
+        Self::mark_replaced(
+            &mut self.replaced.cpu_sleep,
+            self.cli_overrides.cpu_sleep,
+            &self.cpu_sleep,
+            &self.config.cpu_sleep,
+        );
+        Self::mark_replaced(
+            &mut self.replaced.transfer,
+            self.cli_overrides.transfer,
+            &self.transfer,
+            &self.config.transfer,
         );
     }
 
@@ -1098,11 +1154,11 @@ impl App {
     /// differs from what it draws.
     fn page_len(&self) -> usize {
         match self.page {
-            Page::Amp => pages::amp::items(self).len(),
-            Page::Dsp => pages::dsp::items(self).len(),
-            Page::Cabinet => pages::cabinet::items(self).len(),
-            Page::Audio => pages::audio::items(self).len(),
-            Page::Model => pages::model::items(self).len(),
+            Page::Amp => pages::amp::ROWS.len(),
+            Page::Dsp => pages::dsp::rows(&self.engine.controls).len(),
+            Page::Cabinet => pages::cabinet::ROWS.len(),
+            Page::Audio => pages::audio::ROWS.len(),
+            Page::Model => pages::model::ROWS.len(),
             Page::Presets => pages::presets::items(self).len(),
             _ => pages::system::selectable_count(self.system_report.as_ref()),
         }
@@ -1144,10 +1200,7 @@ impl App {
                 alert.period_frames,
             ));
         }
-        if !self.housekeeping_pinned && self.housekeeping_attempts < 200 {
-            self.housekeeping_pinned = crate::rt::pin_housekeeping(&self.engine);
-            self.housekeeping_attempts = self.housekeeping_attempts.saturating_add(1);
-        }
+        self.housekeeping.follow(&self.engine);
         let telemetry = &self.engine.telemetry;
         self.dsp_load = self.load_meter.update(
             telemetry.blocks.load(Ordering::Relaxed),
@@ -1282,9 +1335,12 @@ impl App {
         }
         let audio_page = self.page == Page::Audio;
         let (list_area, info_area) = if audio_page {
-            if inner.height >= 7 + 8 {
-                let chunks =
-                    Layout::vertical([Constraint::Min(8), Constraint::Length(7)]).split(inner);
+            // Every setting first, then what the session got, in what is left.
+            let lines = self.page_len() as u16;
+            let left = inner.height.saturating_sub(lines).min(7);
+            if left >= 5 {
+                let chunks = Layout::vertical([Constraint::Min(lines), Constraint::Length(left)])
+                    .split(inner);
                 (chunks[0], Some(chunks[1]))
             } else {
                 (inner, None)
@@ -1312,7 +1368,7 @@ impl App {
             Page::Dsp => pages::dsp::items(self),
             Page::Cabinet => pages::cabinet::items(self),
             Page::Audio => pages::audio::items(self),
-            Page::Model => pages::model::items(self),
+            Page::Model => pages::model::items(),
             Page::Presets => pages::presets::items(self),
             _ => Vec::new(),
         };

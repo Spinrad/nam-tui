@@ -6,13 +6,14 @@
 
 use std::path::Path;
 
-use neural_amp_modeler_rs::rt_hardening::{select_optimal_cpu_with_receipt, CpuSelectionReason};
+use neural_amp_modeler_rs::rt_hardening::CpuSelectionReason;
 use serde::Serialize;
 
 use crate::alsa::devices;
 use crate::cli::Config;
 use crate::irs;
 use crate::models;
+use crate::rt::Hardening;
 use crate::system::collect::{CollectContext, Collector};
 use crate::system::rules::{self, CoreReason};
 use crate::system::strings;
@@ -374,21 +375,19 @@ fn check_passes(report: &Report, system: &SystemReport) -> bool {
 }
 
 fn collect_system_report(config: &Config) -> SystemReport {
-    let prediction = if config.rt_hardening {
-        select_optimal_cpu_with_receipt(config.rt_cpu)
-    } else {
-        None
-    };
+    let prediction = config
+        .rt_hardening
+        .applies(config.rt_cpu)
+        .then(|| crate::rt::predicted_audio_core(config.rt_cpu));
     let audio_core = prediction.as_ref().map(|receipt| receipt.selected_cpu);
-    let core = match (config.rt_hardening, prediction.as_ref()) {
-        (true, Some(receipt)) => predicted_core_check(
+    let core = match &prediction {
+        Some(receipt) => predicted_core_check(
             receipt.selected_cpu,
             &receipt.reason,
             receipt.is_nohz_full,
             &receipt.housekeeping_cpus,
         ),
-        (true, None) => rules::rt_core(None, None, false, &[]),
-        (false, _) => not_pinned_check(),
+        None => not_pinned_check(config.rt_hardening),
     };
     let mut report = Collector::real(collect_context(config, audio_core)).collect();
     report.checks.push(core);
@@ -419,12 +418,17 @@ fn predicted_core_check(
     check
 }
 
-fn not_pinned_check() -> SystemCheck {
+fn not_pinned_check(hardening: Hardening) -> SystemCheck {
+    let value = if hardening == Hardening::Auto {
+        "not pinned (hardening AUTO: no isolated CPU available)"
+    } else {
+        "not pinned (hardening off)"
+    };
     SystemCheck::new(
         "rt.core",
         "rt",
         Status::Info,
-        "not pinned (rt hardening off)",
+        value,
         "nam-rs",
         Permission::User,
         Scope::Both,
@@ -1449,11 +1453,19 @@ Sound
 
     #[test]
     fn rt_core_is_not_pinned_without_hardening() {
-        let check = not_pinned_check();
-        assert_eq!(check.status, Status::Info);
-        assert_eq!(check.value, "not pinned (rt hardening off)");
-        assert_eq!(check.recommendation_id, None);
-        assert_eq!(check.scope, Scope::Both);
+        for (hardening, value) in [
+            (Hardening::Off, "not pinned (hardening off)"),
+            (
+                Hardening::Auto,
+                "not pinned (hardening AUTO: no isolated CPU available)",
+            ),
+        ] {
+            let check = not_pinned_check(hardening);
+            assert_eq!(check.status, Status::Info);
+            assert_eq!(check.value, value);
+            assert_eq!(check.recommendation_id, None);
+            assert_eq!(check.scope, Scope::Both);
+        }
     }
 
     #[test]

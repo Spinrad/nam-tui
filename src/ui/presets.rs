@@ -97,7 +97,12 @@ impl App {
         self.input_channel = config.input_channel;
         self.rt_priority = config.rt_priority;
         self.no_rt = settings.no_rt;
-        self.rt_hardening = settings.rt_hardening;
+        // In a preset from 0.3, `false` is what nobody had touched.
+        if settings.hardening.is_some() || settings.rt_hardening {
+            self.rt_hardening = settings.hardening();
+        }
+        self.cpu_sleep = settings.cpu_sleep.unwrap_or(self.cpu_sleep);
+        self.transfer = settings.transfer.unwrap_or(self.transfer);
         self.device = config.device.clone();
         self.audio_dirty = true;
         let missing_model = match (&config.model, &settings.model) {

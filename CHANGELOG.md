@@ -4,6 +4,29 @@ All dates are UTC. Format: Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.4.0-dev.3] - 2026-12-28 "Der Finne" (pre-release)
+
+The third step of 0.4: nam-tui looks at the machine and makes the most of it by itself. The sound is that of dev.2, and so are its [known issues](docs/troubleshooting.md#known-issues): the next step puts the levels and the oversampling right.
+
+### Added
+
+- Model page: when a `.nam` file does not declare its sample rate, the rate is shown as assumed. nam-tui plays such a model at 48 kHz, as before; if it was captured at another rate, its tone is off.
+- Audio page: Transfer, `RW` or `MMAP`, chooses how blocks go to and from the card; `--transfer` does it for a session. `RW` stays the default. MMAP does not lower the latency, but [a fifth of the work of a block](docs/results.md#rw-or-mmap) is gone on our card, at 32 frames. `--trace` and `--metrics-json` say which one was used.
+- Audio page: CPU sleep, with `--cpu-sleep` for a session, is how deep the CPUs may sleep between two blocks when Hardening is on: `LIGHT`, `NONE` or `DEEP`. [What each one costs and brings](docs/results.md#how-deep-the-cpus-sleep), measured.
+- Audio page: Hardening has a third choice, `AUTO`, the default of a new installation: on when a CPU is isolated with `isolcpus=`, off otherwise, and the line says why. A setting saved by an earlier version stays `ON` or `OFF`, even if you never touched it: choose `AUTO` once. `--hardening` sets it for a session; `--rt-hardening` is still `ON`.
+- With hardening, the audio thread takes a CPU isolated with `isolcpus=` by itself. `--rt-cpu` is only needed to choose another one. Where `taskset` or a service already limits nam-tui to some CPUs, it stays on those.
+- The benchmark runs where you play: on the core that the audio thread would take, with the same limit on CPU sleep. Its report says where it ran and how fast the CPU was, at the end and at its lowest, and it warns when the CPU slowed down or when nam-tui is playing at the same time.
+- Documentation: a page with [every option](docs/options.md): where it is in the interface, on the command line and in `settings.json`, and what NeuralAmpModeler-rs offers that nam-tui leaves out, with the reasons.
+
+### Fixed
+
+- Hardening no longer keeps idle CPUs spinning at full speed. They may now sleep lightly: on our laptop, 14 °C less, and they wake up as fast. `NONE` brings the former behavior back.
+- After the computer had been suspended, the audio could stay silent while its core worked at full speed. nam-tui now restarts it.
+- Audio page: when the card refuses a configuration, Real-time and Hardening go back to what is running, like the other lines, and a change you did not apply with `a` is no longer saved.
+- Audio and System pages: after an audio restart, the audio core was listed as the one left to the other threads.
+- The interface and the loader follow the audio core when it changes, for example when Hardening is turned on during a session: they stay off it.
+- `--bench` without `--bench-cpu` reported the speed of CPU 0, wherever it ran.
+
 ## [0.4.0-dev.2] - 2026-12-28 "Der Finne" (pre-release)
 
 The second step of 0.4: the noise gate, redone, and the levels around the amp.

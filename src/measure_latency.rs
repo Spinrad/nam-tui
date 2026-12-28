@@ -532,7 +532,7 @@ fn run_with_output<W: Write, S: FnMut() -> bool>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alsa::pcm::{SampleFormat, StreamConfig};
+    use crate::alsa::pcm::{SampleFormat, StreamConfig, Transfer};
     use crate::audio::probe::{LatencyProbeSettings, Probe};
     use crate::shared::split_queues;
     use crate::shared::Controls;
@@ -640,6 +640,7 @@ mod tests {
             period: 256,
             buffer: 512,
             periods: 2,
+            transfer: Transfer::Rw,
         }
     }
 

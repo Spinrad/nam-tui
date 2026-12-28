@@ -12,11 +12,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::alsa::pcm::Transfer;
 use crate::audio::gate::{GateKind, GatePosition, GateSettings};
 use crate::cli::Config;
 use crate::irs::{is_cabinet_file, IrNormalize};
 use crate::models;
 use crate::nam::{OutputMode, DEFAULT_INTERFACE_DBU, MAX_INTERFACE_DBU, MIN_INTERFACE_DBU};
+use crate::rt::{CpuSleep, Hardening};
 use crate::shared::Controls;
 use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
 
@@ -150,7 +152,16 @@ pub struct Settings {
     pub input_channel: u32,
     pub rt_priority: i32,
     pub no_rt: bool,
+    /// Read when `hardening` is absent, as in a file from 0.3.
     pub rt_hardening: bool,
+    #[serde(default)]
+    pub hardening: Option<Hardening>,
+    /// These two are absent from the files of 0.3; a preset without them
+    /// changes nothing.
+    #[serde(default)]
+    pub cpu_sleep: Option<CpuSleep>,
+    #[serde(default)]
+    pub transfer: Option<Transfer>,
     pub model: Option<PathBuf>,
     /// Portable fallback when the absolute model path no longer exists.
     pub model_basename: Option<String>,
@@ -212,7 +223,10 @@ impl Default for Settings {
             input_channel: config.input_channel,
             rt_priority: config.rt_priority,
             no_rt: config.no_rt,
-            rt_hardening: config.rt_hardening,
+            rt_hardening: config.rt_hardening == Hardening::On,
+            hardening: Some(config.rt_hardening),
+            cpu_sleep: Some(config.cpu_sleep),
+            transfer: Some(config.transfer),
             model: None,
             model_basename: None,
             model_hash: None,
@@ -512,7 +526,9 @@ impl Settings {
         config.input_channel = self.input_channel.min(31);
         config.rt_priority = self.rt_priority.clamp(1, 99);
         config.no_rt = self.no_rt;
-        config.rt_hardening = self.rt_hardening;
+        config.rt_hardening = self.hardening();
+        config.cpu_sleep = self.cpu_sleep.unwrap_or(config.cpu_sleep);
+        config.transfer = self.transfer.unwrap_or(config.transfer);
         let mut model_roots = if config.models_dirs.is_empty() {
             default_models_dir.into_iter().collect()
         } else {
@@ -548,6 +564,14 @@ impl Settings {
             .cloned();
         config.ir_normalize = self.ir_normalization();
         config.interface_dbu = sanitize_interface_dbu(self.interface_dbu);
+    }
+
+    pub fn hardening(&self) -> Hardening {
+        match self.hardening {
+            Some(hardening) => hardening,
+            None if self.rt_hardening => Hardening::On,
+            None => Hardening::Off,
+        }
     }
 
     pub fn output_mode(&self) -> OutputMode {
@@ -1129,6 +1153,9 @@ mod tests {
             rt_priority: 70,
             no_rt: false,
             rt_hardening: true,
+            hardening: None,
+            cpu_sleep: None,
+            transfer: None,
             model: Some(PathBuf::from(
                 "/nonexistent/nam-tui-fixture/models/Fender Deluxe Reverb 67 Nomal.nam",
             )),
@@ -1181,6 +1208,9 @@ mod tests {
             rt_priority: 80,
             no_rt: true,
             rt_hardening: true,
+            hardening: None,
+            cpu_sleep: None,
+            transfer: None,
             model: Some(root.join("model.nam")),
             model_basename: Some("model.nam".to_string()),
             model_hash: Some("ab".repeat(32)),
@@ -1227,6 +1257,9 @@ mod tests {
         assert_eq!(actual.rt_priority, expected.rt_priority);
         assert_eq!(actual.no_rt, expected.no_rt);
         assert_eq!(actual.rt_hardening, expected.rt_hardening);
+        assert_eq!(actual.hardening, expected.hardening);
+        assert_eq!(actual.cpu_sleep, expected.cpu_sleep);
+        assert_eq!(actual.transfer, expected.transfer);
         assert_eq!(actual.model, expected.model);
         assert_eq!(actual.model_basename, expected.model_basename);
         assert_eq!(actual.model_hash, expected.model_hash);
@@ -1370,6 +1403,8 @@ mod tests {
         assert_eq!(loaded.rt_priority, defaults.rt_priority);
         assert_eq!(loaded.no_rt, defaults.no_rt);
         assert_eq!(loaded.rt_hardening, defaults.rt_hardening);
+        assert_eq!(loaded.cpu_sleep, None);
+        assert_eq!(loaded.transfer, None);
         assert_eq!(loaded.model, defaults.model);
         assert_eq!(loaded.model_basename, defaults.model_basename);
         assert_eq!(loaded.model_hash, defaults.model_hash);
@@ -1664,7 +1699,9 @@ mod tests {
             input_channel: 3,
             rt_priority: 80,
             no_rt: true,
-            rt_hardening: true,
+            hardening: Some(Hardening::On),
+            cpu_sleep: Some(CpuSleep::Deep),
+            transfer: Some(Transfer::Mmap),
             model: Some(model.clone()),
             ir: Some(ir.clone()),
             ir_normalize: false,
@@ -1682,7 +1719,7 @@ mod tests {
         assert_eq!(config.input_channel, 3);
         assert_eq!(config.rt_priority, 80);
         assert!(config.no_rt);
-        assert!(config.rt_hardening);
+        assert_eq!(config.rt_hardening, Hardening::On);
         assert_eq!(config.model.as_deref(), Some(model.as_path()));
         assert_eq!(config.initial_ir.as_deref(), Some(ir.as_path()));
         assert_eq!(config.ir_normalize, IrNormalize::Off);
@@ -1756,6 +1793,37 @@ mod tests {
             let value = serde_json::to_value(&settings).expect("json");
             assert_eq!(value["output_mode"], mode.as_str().to_lowercase());
             assert_eq!(settings.output_mode(), mode);
+        }
+    }
+
+    /// 0.3 knows `rt_hardening` alone, and its files have no `hardening`.
+    /// Without a file at all, hardening is automatic.
+    #[test]
+    fn the_hardening_reads_the_files_of_0_3() {
+        assert_eq!(Settings::default().hardening(), Hardening::Auto);
+        for (json, expected) in [
+            (r#"{"rt_hardening":true}"#, Hardening::On),
+            (r#"{"rt_hardening":false}"#, Hardening::Off),
+            (r#"{"rt_hardening":true,"hardening":"off"}"#, Hardening::Off),
+            (
+                r#"{"rt_hardening":false,"hardening":"auto"}"#,
+                Hardening::Auto,
+            ),
+            (r#"{"hardening":"later"}"#, Hardening::Auto),
+        ] {
+            let settings = serde_json::from_str::<Settings>(json).expect("settings");
+            assert_eq!(settings.hardening(), expected, "{json}");
+            let mut config = Config::default();
+            settings.apply_to_config(&mut config);
+            assert_eq!(config.rt_hardening, expected, "{json}");
+        }
+        for hardening in [Hardening::Off, Hardening::On, Hardening::Auto] {
+            let settings = Settings {
+                hardening: Some(hardening),
+                ..Settings::default()
+            };
+            let value = serde_json::to_value(&settings).expect("json");
+            assert_eq!(value["hardening"], hardening.label().to_lowercase());
         }
     }
 
@@ -2216,7 +2284,7 @@ mod tests {
         assert_eq!(config.input_channel, 0);
         assert_eq!(config.rt_priority, 70);
         assert!(!config.no_rt);
-        assert!(config.rt_hardening);
+        assert_eq!(config.rt_hardening, Hardening::On);
         assert_eq!(config.model, None);
         assert_eq!(config.initial_ir, None);
         assert_eq!(config.ir_normalize, IrNormalize::Peak);

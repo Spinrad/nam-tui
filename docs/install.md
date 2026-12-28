@@ -38,10 +38,10 @@ printf '@audio - rtprio 95\n@audio - memlock unlimited\n' |
   sudo tee /etc/security/limits.d/audio.conf
 ```
 
-With `--rt-hardening`, nam-tui also asks the CPU not to sleep deeply while it
+With [hardening](usage.md#real-time), nam-tui also asks the CPU not to sleep deeply while it
 plays (PM QoS), which needs write access to `/dev/cpu_dma_latency`. On one
-laptop this took the worst wake-up of the audio core from 1.7 ms to 16 µs. To
-allow the `audio` group:
+laptop, forbidding all sleep took the worst wake-up of the audio core from
+1.7 ms to 16 µs. To allow the `audio` group:
 
 ```sh
 echo 'KERNEL=="cpu_dma_latency", GROUP="audio", MODE="0660"' |
@@ -50,8 +50,9 @@ sudo udevadm control --reload &&
   sudo udevadm trigger --name-match=cpu_dma_latency
 ```
 
-The CPU uses a little more power while nam-tui runs, and goes back to normal
-once it stops.
+The CPU runs a little hotter while nam-tui runs, and goes back to normal once it
+stops. CPU sleep, on the Audio page, sets how far this goes: see [what it costs
+and what it brings](results.md#how-deep-the-cpus-sleep).
 
 On a Debian installed with a root password, your user may not be allowed to use
 `sudo`. Become root with `su -`, then run the commands of this page that start

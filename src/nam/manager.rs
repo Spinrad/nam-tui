@@ -85,6 +85,9 @@ pub(crate) fn publish_facts(
     telemetry.model_file_name.write(facts.file_name.as_bytes());
     telemetry.model_format.write(facts.format.as_bytes());
     telemetry
+        .model_rate_assumed
+        .store(facts.rate_assumed, Ordering::Relaxed);
+    telemetry
         .model_quality_steps
         .store(facts.quality_steps, Ordering::Relaxed);
     telemetry
@@ -2402,6 +2405,7 @@ mod tests {
         };
         facts.file_name = FixedText::from_text("stale.nam");
         facts.format = FixedText::from_text(".nam");
+        facts.rate_assumed = true;
         facts.quality_steps = 2;
         facts.quality_count = 3;
         facts.input_mult_adj = 1.5;
@@ -2414,6 +2418,7 @@ mod tests {
     fn assert_facts_are_empty(engine: &EngineShared) {
         let telemetry = &engine.telemetry;
         assert!(!telemetry.model_has_metadata.load(Ordering::Relaxed));
+        assert!(!telemetry.model_rate_assumed.load(Ordering::Relaxed));
         assert_eq!(telemetry.model_name.read(), "");
         assert_eq!(telemetry.model_author.read(), "");
         assert_eq!(telemetry.model_gear.read(), "");

@@ -12,6 +12,7 @@ mod audio;
 mod bench;
 mod check;
 mod cli;
+mod cli_options;
 mod device_spec;
 mod error;
 mod find_settings;
@@ -22,6 +23,8 @@ pub mod measure_latency;
 mod metrics;
 mod models;
 mod nam;
+#[cfg(test)]
+mod options;
 mod panic_hook;
 pub mod render;
 mod render_cli;
@@ -37,6 +40,7 @@ pub mod wav;
 
 pub use alloc_audit::{allocations, deallocations, enter_audio, leave_audio};
 pub use alsa::devices::{enumerate_cards, format_listing, CardInfo, DeviceInfo};
+pub use alsa::pcm::Transfer;
 pub use alsa::{install_error_handler, ErrorHandlerGuard};
 pub use audio::duplex::Duplex;
 pub use audio::probe::{LatencyProbe, LatencyProbeSettings, NoProbe, Probe};
@@ -51,7 +55,7 @@ pub use bench::run as run_bench;
 pub use check::{run as run_check, CheckInputs};
 pub use cli::{
     detect_help_or_version, detect_standalone, help_text, parse_from_with_base,
-    validate_rt_cpu_flags, CliOverrides, Config, Mode, ParseOutcome,
+    validate_cpu_sleep_flag, validate_rt_cpu_flags, CliOverrides, Config, Mode, ParseOutcome,
 };
 pub use error::{AppError, Result};
 pub use find_settings::{
@@ -74,7 +78,7 @@ pub use panic_hook::{
     captured_panic, install_panic_hook, panic_action, print_captured_panic, PanicAction,
 };
 pub use render_cli::{load_render_preset, run as run_render_wav};
-pub use rt::{allowed_cpus, apply_rt_cpu, remember_original_affinity, validate_rt_cpu};
+pub use rt::{allowed_cpus, apply_rt_cpu, remember_original_affinity, validate_rt_cpu, Hardening};
 pub use settings::Settings;
 pub use shared::{
     lock, split_queues, AudioQueues, Controls, EngineConfig, EngineShared, LoaderQueues, UiQueues,

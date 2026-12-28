@@ -1,14 +1,15 @@
 //! Direct `hw:` PCM access through libasound.
 //!
-//! The transfer strategy is RW (`snd_pcm_readi`/`snd_pcm_writei`) in
-//! not-blocking mode, with ALSA poll descriptors used for waiting.  This keeps
-//! one clearly visible copy per direction, which is easy to audit and can be
-//! compared with MMAP later without changing the rest of the engine.
+//! Two ways to move a block, both in not-blocking mode with ALSA poll
+//! descriptors used for waiting: RW (`snd_pcm_readi`/`snd_pcm_writei`), and
+//! MMAP (`snd_pcm_mmap_begin`/`snd_pcm_mmap_commit`), where nam-tui copies the
+//! block in the card's ring itself.  Everything else is the same for both.
 
 use std::ffi::CString;
 use std::fmt;
 
 use alsa_sys::*;
+use serde::{Deserialize, Serialize};
 
 use super::error_text;
 use crate::error::AppError;
@@ -86,6 +87,42 @@ impl SampleFormat {
     }
 }
 
+/// How blocks go to and from the card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Transfer {
+    Mmap,
+    /// Any other name too: settings from a later version still load.
+    #[default]
+    #[serde(other)]
+    Rw,
+}
+
+impl Transfer {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rw => "RW",
+            Self::Mmap => "MMAP",
+        }
+    }
+
+    /// The name used on the command line and in the settings.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "rw" => Some(Self::Rw),
+            "mmap" => Some(Self::Mmap),
+            _ => None,
+        }
+    }
+
+    fn access(self) -> snd_pcm_access_t {
+        match self {
+            Self::Rw => SND_PCM_ACCESS_RW_INTERLEAVED,
+            Self::Mmap => SND_PCM_ACCESS_MMAP_INTERLEAVED,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PcmError {
     pub operation: &'static str,
@@ -147,6 +184,8 @@ pub struct Request {
     pub input_channel: u32,
     pub min_capture_channels: u32,
     pub max_period: u32,
+    /// MMAP falls back on RW when the card refuses it.
+    pub transfer: Transfer,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -157,6 +196,7 @@ pub struct StreamConfig {
     pub period: u32,
     pub buffer: u32,
     pub periods: u32,
+    pub transfer: Transfer,
 }
 
 impl StreamConfig {
@@ -164,6 +204,13 @@ impl StreamConfig {
     pub fn frame_bytes(&self) -> usize {
         self.channels as usize * self.format.bytes_per_sample()
     }
+}
+
+/// A part of the card's ring, between `snd_pcm_mmap_begin` and its commit.
+struct MmapRegion {
+    start: *mut u8,
+    offset: snd_pcm_uframes_t,
+    frames: u32,
 }
 
 struct HwParams(*mut snd_pcm_hw_params_t);
@@ -267,17 +314,24 @@ impl Pcm {
                 period: request.period,
                 buffer: request.buffer,
                 periods: 0,
+                transfer: Transfer::Rw,
             },
             sw_params,
         };
 
-        let config = pcm.negotiate(request)?;
+        let config = with_rw_fallback(request.transfer, |transfer| {
+            pcm.negotiate(request, transfer)
+        })?;
         pcm.config = config;
         pcm.setup_software_params()?;
         Ok(pcm)
     }
 
-    fn negotiate(&mut self, request: &Request) -> Result<StreamConfig, PcmError> {
+    fn negotiate(
+        &mut self,
+        request: &Request,
+        transfer: Transfer,
+    ) -> Result<StreamConfig, PcmError> {
         let channel_candidates = self.channel_candidates(request)?;
         let formats = [
             SampleFormat::FloatLe,
@@ -288,7 +342,7 @@ impl Pcm {
 
         for format in formats {
             for &channels in &channel_candidates {
-                match self.try_configuration(format, channels, request) {
+                match self.try_configuration(format, channels, transfer, request) {
                     Ok(config) => return Ok(config),
                     Err(error) => last_error = keep_error(last_error, error),
                 }
@@ -321,6 +375,7 @@ impl Pcm {
         &mut self,
         format: SampleFormat,
         channels: u32,
+        transfer: Transfer,
         request: &Request,
     ) -> Result<StreamConfig, PcmError> {
         let params = HwParams::new()?;
@@ -332,13 +387,9 @@ impl Pcm {
         check(
             // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_set_access).
             unsafe {
-                snd_pcm_hw_params_set_access(
-                    self.handle,
-                    params.as_ptr(),
-                    SND_PCM_ACCESS_RW_INTERLEAVED,
-                )
+                snd_pcm_hw_params_set_access(self.handle, params.as_ptr(), transfer.access())
             },
-            "interleaved RW access selection",
+            "interleaved access selection",
         )?;
         check(
             // SAFETY: `params` is the live HwParams guard and `self.handle` follows the Pcm invariant; output values are local and the return is checked (snd_pcm_hw_params_set_format).
@@ -483,6 +534,7 @@ impl Pcm {
             period: actual_period as u32,
             buffer: actual_buffer as u32,
             periods,
+            transfer,
         })
     }
 
@@ -630,9 +682,15 @@ impl Pcm {
         // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_avail_update`; the return value is checked.
         let frames = unsafe { snd_pcm_avail_update(self.handle) };
         if frames < 0 {
-            Err(PcmError::new("PCM availability", frames as i32))
-        } else {
-            Ok(frames as u32)
+            return Err(PcmError::new("PCM availability", frames as i32));
+        }
+        // ALSA reports only an xrun above: after a suspend or an unplug, it
+        // would go on giving the last count.
+        // SAFETY: `self.handle` follows the Pcm invariant and remains alive for `snd_pcm_state`, which only reads it.
+        let state = unsafe { snd_pcm_state(self.handle) };
+        match lost_stream(state) {
+            Some(code) => Err(PcmError::new("PCM state", code)),
+            None => Ok(frames as u32),
         }
     }
 
@@ -716,8 +774,108 @@ impl Pcm {
         Ok(revents != 0)
     }
 
+    /// Reads up to `frames` frames, the way the stream was opened.
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    pub fn readi(&mut self, buffer: &mut [u8], frames: u32) -> Result<u32, PcmError> {
+    pub fn read(&mut self, buffer: &mut [u8], frames: u32) -> Result<u32, PcmError> {
+        match self.config.transfer {
+            Transfer::Rw => self.readi(buffer, frames),
+            Transfer::Mmap => self.mmap_read(buffer, frames),
+        }
+    }
+
+    /// Writes up to `frames` frames, the way the stream was opened.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn write(&mut self, buffer: &[u8], frames: u32) -> Result<u32, PcmError> {
+        match self.config.transfer {
+            Transfer::Rw => self.writei(buffer, frames),
+            Transfer::Mmap => self.mmap_write(buffer, frames),
+        }
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    fn mmap_read(&mut self, buffer: &mut [u8], frames: u32) -> Result<u32, PcmError> {
+        if buffer.len() < frames as usize * self.frame_bytes() {
+            return Err(PcmError::new("capture buffer", -libc::EINVAL));
+        }
+        let region = self.mmap_begin(frames)?;
+        let bytes = region.frames as usize * self.frame_bytes();
+        // SAFETY: `region` holds `bytes` bytes that the card has filled and leaves alone until the commit below; `mmap_begin` never returns more than `frames`, and `buffer` was checked against them. The ring and a Rust buffer never overlap.
+        unsafe { std::ptr::copy_nonoverlapping(region.start, buffer.as_mut_ptr(), bytes) };
+        self.mmap_commit(&region)
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    fn mmap_write(&mut self, buffer: &[u8], frames: u32) -> Result<u32, PcmError> {
+        if buffer.len() < frames as usize * self.frame_bytes() {
+            return Err(PcmError::new("playback buffer", -libc::EINVAL));
+        }
+        let region = self.mmap_begin(frames)?;
+        let bytes = region.frames as usize * self.frame_bytes();
+        // SAFETY: `region` holds `bytes` bytes that the card has played and leaves alone until the commit below; `mmap_begin` never returns more than `frames`, and `buffer` was checked against them. The ring and a Rust buffer never overlap.
+        unsafe { std::ptr::copy_nonoverlapping(buffer.as_ptr(), region.start, bytes) };
+        self.mmap_commit(&region)
+    }
+
+    /// The next part of the ring to read or to fill: at most `frames` frames,
+    /// fewer when the ring holds fewer or at its end.
+    ///
+    /// `snd_pcm_mmap_readi` and `snd_pcm_mmap_writei` would do all this, but
+    /// they start with a system call each time, which is what MMAP is there to
+    /// avoid.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    fn mmap_begin(&mut self, frames: u32) -> Result<MmapRegion, PcmError> {
+        // ALSA asks for this before each access; it also reports an xrun.
+        if self.avail_update()? == 0 {
+            return Err(PcmError::new("mapped PCM", -libc::EAGAIN));
+        }
+        let mut areas: *const snd_pcm_channel_area_t = std::ptr::null();
+        let mut offset: snd_pcm_uframes_t = 0;
+        let mut count = frames as snd_pcm_uframes_t;
+        check(
+            // SAFETY: the handle follows the Pcm invariant, only a stream opened with MMAP access comes here, and the three outputs are local.
+            unsafe { snd_pcm_mmap_begin(self.handle, &mut areas, &mut offset, &mut count) },
+            "opening the mapped area",
+        )?;
+        let frame_bits = self.frame_bytes() * 8;
+        // SAFETY: ALSA returned one area per channel, valid until the next hardware configuration; the pointer is checked first.
+        let first = unsafe { areas.as_ref() }.filter(|area| {
+            !area.addr.is_null() && area.step as usize == frame_bits && area.first % 8 == 0
+        });
+        let Some(first) = first else {
+            return Err(PcmError::new("mapped area layout", -libc::EINVAL));
+        };
+        if count == 0 {
+            return Err(PcmError::new("mapped PCM", -libc::EAGAIN));
+        }
+        let start = first.first as usize / 8 + offset as usize * self.frame_bytes();
+        Ok(MmapRegion {
+            // SAFETY: the first channel starts `first` bits into the ring and frames follow each other, so `offset` frames further is still in it.
+            start: unsafe { first.addr.cast::<u8>().add(start) },
+            offset,
+            frames: count as u32,
+        })
+    }
+
+    /// Hands the region back to the card and returns its length in frames.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    fn mmap_commit(&mut self, region: &MmapRegion) -> Result<u32, PcmError> {
+        // SAFETY: the handle follows the Pcm invariant, and the values are those of the `snd_pcm_mmap_begin` just before.
+        let result = unsafe {
+            snd_pcm_mmap_commit(
+                self.handle,
+                region.offset,
+                region.frames as snd_pcm_uframes_t,
+            )
+        };
+        if result < 0 {
+            Err(PcmError::new("closing the mapped area", result as i32))
+        } else {
+            Ok(result as u32)
+        }
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    fn readi(&mut self, buffer: &mut [u8], frames: u32) -> Result<u32, PcmError> {
         let needed = frames as usize * self.frame_bytes();
         if buffer.len() < needed {
             return Err(PcmError::new("capture buffer", -libc::EINVAL));
@@ -738,7 +896,7 @@ impl Pcm {
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    pub fn writei(&mut self, buffer: &[u8], frames: u32) -> Result<u32, PcmError> {
+    fn writei(&mut self, buffer: &[u8], frames: u32) -> Result<u32, PcmError> {
         let needed = frames as usize * self.frame_bytes();
         if buffer.len() < needed {
             return Err(PcmError::new("playback buffer", -libc::EINVAL));
@@ -780,6 +938,29 @@ impl Drop for Pcm {
         unsafe {
             snd_pcm_close(self.handle);
         }
+    }
+}
+
+/// The error of a state that a stream does not leave by itself.
+fn lost_stream(state: snd_pcm_state_t) -> Option<i32> {
+    match state {
+        SND_PCM_STATE_SUSPENDED => Some(-libc::ESTRPIPE),
+        SND_PCM_STATE_DISCONNECTED => Some(-libc::ENODEV),
+        _ => None,
+    }
+}
+
+/// Tries the wanted transfer, then RW when the card refuses MMAP.  When both
+/// fail, the reason is that of RW: MMAP is not what is wrong.
+fn with_rw_fallback<T>(
+    wanted: Transfer,
+    mut negotiate: impl FnMut(Transfer) -> Result<T, PcmError>,
+) -> Result<T, PcmError> {
+    match negotiate(wanted) {
+        Err(error) if wanted == Transfer::Mmap && !error.is_disconnected() => {
+            negotiate(Transfer::Rw)
+        }
+        result => result,
     }
 }
 
@@ -930,6 +1111,7 @@ mod tests {
             period: 128,
             buffer: 256,
             periods: 2,
+            transfer: Transfer::Rw,
         };
         assert_eq!(config.frame_bytes(), 8);
     }
@@ -1076,6 +1258,116 @@ mod tests {
     }
 
     #[test]
+    fn a_suspended_or_unplugged_stream_is_an_error() {
+        let error = |state| lost_stream(state).map(|code| PcmError::new("PCM state", code));
+        assert!(error(SND_PCM_STATE_SUSPENDED).is_some_and(|error| error.is_suspended()));
+        assert!(error(SND_PCM_STATE_DISCONNECTED).is_some_and(|error| error.is_disconnected()));
+        for state in [
+            SND_PCM_STATE_PREPARED,
+            SND_PCM_STATE_RUNNING,
+            SND_PCM_STATE_XRUN,
+        ] {
+            assert_eq!(lost_stream(state), None);
+        }
+    }
+
+    /// What `with_rw_fallback` answers, and what it tried, for a card that
+    /// answers `error` to each transfer in turn.
+    fn fallback(wanted: Transfer, errors: &[i32]) -> (Result<Transfer, i32>, Vec<Transfer>) {
+        let mut tried = Vec::new();
+        let result = with_rw_fallback(wanted, |transfer| {
+            let error = errors[tried.len()];
+            tried.push(transfer);
+            if error == 0 {
+                Ok(transfer)
+            } else {
+                Err(PcmError::new("interleaved access selection", error))
+            }
+        });
+        (result.map_err(|error| error.code), tried)
+    }
+
+    #[test]
+    fn mmap_falls_back_on_rw_and_rw_on_nothing() {
+        use Transfer::{Mmap, Rw};
+        const REFUSED: i32 = -libc::EINVAL;
+        const GONE: i32 = -libc::ENODEV;
+        assert_eq!(fallback(Mmap, &[0]), (Ok(Mmap), vec![Mmap]));
+        assert_eq!(fallback(Mmap, &[REFUSED, 0]), (Ok(Rw), vec![Mmap, Rw]));
+        // A card that is gone is waited for, not asked again.
+        assert_eq!(fallback(Mmap, &[GONE]), (Err(GONE), vec![Mmap]));
+        let busy = -libc::EBUSY;
+        assert_eq!(
+            fallback(Mmap, &[REFUSED, busy]),
+            (Err(busy), vec![Mmap, Rw])
+        );
+        assert_eq!(fallback(Rw, &[REFUSED]), (Err(REFUSED), vec![Rw]));
+    }
+
+    #[test]
+    fn a_transfer_goes_by_the_same_name_everywhere() {
+        for (transfer, name, label) in
+            [(Transfer::Rw, "rw", "RW"), (Transfer::Mmap, "mmap", "MMAP")]
+        {
+            assert_eq!(Transfer::from_name(name), Some(transfer));
+            assert_eq!(serde_json::to_value(transfer).expect("name"), name);
+            let read: Transfer = serde_json::from_value(name.into()).expect("transfer");
+            assert_eq!(read, transfer);
+            assert_eq!(transfer.label(), label);
+        }
+        assert_eq!(Transfer::from_name("MMAP"), None);
+        let later: Transfer = serde_json::from_value("io_uring".into()).expect("transfer");
+        assert_eq!(later, Transfer::Rw);
+    }
+
+    /// ALSA's `null` device, which plays nothing and records nothing.
+    fn null_pcm(stream: Stream, transfer: Transfer) -> Pcm {
+        let request = Request {
+            rate: 48_000,
+            period: 128,
+            buffer: 256,
+            input_channel: 0,
+            min_capture_channels: 2,
+            max_period: 1024,
+            transfer,
+        };
+        Pcm::open_hw("null", stream, &request).expect("open the null device")
+    }
+
+    #[test]
+    fn mmap_waits_when_the_ring_has_nothing_to_read_or_no_room() {
+        let mut capture = null_pcm(Stream::Capture, Transfer::Mmap);
+        let mut playback = null_pcm(Stream::Playback, Transfer::Mmap);
+        let mut block = vec![0; 256 * capture.frame_bytes()];
+        let error = capture.read(&mut block, 256).expect_err("empty ring");
+        assert!(error.is_again(), "{error}");
+        assert_eq!(playback.write(&block, 256).expect("fill the ring"), 256);
+        let error = playback.write(&block, 256).expect_err("full ring");
+        assert!(error.is_again(), "{error}");
+    }
+
+    #[test]
+    fn a_buffer_shorter_than_the_block_is_refused() {
+        for transfer in [Transfer::Rw, Transfer::Mmap] {
+            let mut capture = null_pcm(Stream::Capture, transfer);
+            let mut playback = null_pcm(Stream::Playback, transfer);
+            assert_eq!(capture.config().transfer, transfer);
+            let mut short = vec![0; 32 * capture.frame_bytes() - 1];
+            let error = capture.read(&mut short, 32).expect_err("short read");
+            assert_eq!(
+                (error.operation, error.code),
+                ("capture buffer", -libc::EINVAL)
+            );
+            let short = vec![0; 32 * playback.frame_bytes() - 1];
+            let error = playback.write(&short, 32).expect_err("short write");
+            assert_eq!(
+                (error.operation, error.code),
+                ("playback buffer", -libc::EINVAL)
+            );
+        }
+    }
+
+    #[test]
     fn the_virtual_pcm_negotiates_the_capture_minimum_through_the_query() {
         let request = Request {
             rate: 48_000,
@@ -1084,6 +1376,7 @@ mod tests {
             input_channel: 0,
             min_capture_channels: 2,
             max_period: 1024,
+            transfer: Transfer::Rw,
         };
         let pcm = Pcm::open_hw("null", Stream::Capture, &request).expect("open the null capture");
         assert!(pcm.config().channels >= 2);

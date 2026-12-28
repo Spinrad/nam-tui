@@ -8,47 +8,46 @@ use crate::models::is_nam_file;
 use crate::text::clean_text;
 use crate::ui::{control_item, shorten, theme, App};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Row {
+    Ir,
+    Cabinet,
+    Normalize,
+    Remove,
+}
+
+/// The lines of the page, from top to bottom.
+pub(crate) const ROWS: [Row; 4] = [Row::Ir, Row::Cabinet, Row::Normalize, Row::Remove];
+
 pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
-    let controls = &app.engine.controls;
-    let nam_cabinet = app.cab_path.as_deref().is_some_and(is_nam_file);
-    vec![
-        control_item(
-            "IR",
-            app.cab_path
-                .as_ref()
-                .and_then(|path| path.file_name())
-                .map(|name| clean_text(&name.to_string_lossy(), usize::MAX))
-                .unwrap_or_else(|| "none".to_string()),
-            theme::VALUE,
-            None,
-        ),
-        control_item(
-            "Cabinet",
-            if controls.cab_enabled() { "ON" } else { "OFF" }.to_string(),
-            if controls.cab_enabled() {
-                theme::ON
-            } else {
-                theme::OFF
-            },
-            None,
-        ),
-        control_item(
+    ROWS.into_iter().map(|row| item(app, row)).collect()
+}
+
+fn item(app: &App, row: Row) -> ListItem<'static> {
+    let (label, value, style) = match row {
+        Row::Ir => {
+            let name = app.cab_path.as_ref().and_then(|path| path.file_name());
+            let name = name.map_or_else(
+                || "none".to_string(),
+                |name| clean_text(&name.to_string_lossy(), usize::MAX),
+            );
+            ("IR", name, theme::VALUE)
+        }
+        Row::Cabinet if app.engine.controls.cab_enabled() => {
+            ("Cabinet", "ON".to_string(), theme::ON)
+        }
+        Row::Cabinet => ("Cabinet", "OFF".to_string(), theme::OFF),
+        Row::Normalize if app.cab_path.as_deref().is_some_and(is_nam_file) => {
+            ("Normalize", "(.wav only)".to_string(), theme::MUTED)
+        }
+        Row::Normalize => (
             "Normalize",
-            if nam_cabinet {
-                "(.wav only)"
-            } else {
-                app.cab_normalize.label()
-            }
-            .to_string(),
-            if nam_cabinet {
-                theme::MUTED
-            } else {
-                theme::VALUE
-            },
-            None,
+            app.cab_normalize.label().to_string(),
+            theme::VALUE,
         ),
-        control_item("Remove", "(press Enter)".to_string(), theme::MUTED, None),
-    ]
+        Row::Remove => ("Remove", "(press Enter)".to_string(), theme::MUTED),
+    };
+    control_item(label, value, style, None)
 }
 
 pub(crate) fn info(app: &App, area: Rect) -> Vec<Line<'static>> {

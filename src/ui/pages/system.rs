@@ -198,7 +198,7 @@ fn not_pinned_off() -> SystemCheck {
         "rt.core",
         "rt",
         Status::Info,
-        "not pinned (rt hardening off)",
+        "not pinned (hardening off)",
         "nam-rs",
         Permission::User,
         Scope::Both,
@@ -1060,7 +1060,7 @@ mod tests {
             .find(|check| check.id == "rt.core")
             .expect("rt.core");
         assert_eq!(core.status, Status::Info);
-        assert_eq!(core.value, "not pinned (rt hardening off)");
+        assert_eq!(core.value, "not pinned (hardening off)");
         assert_eq!(core.recommendation_id, None);
     }
 }

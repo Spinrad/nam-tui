@@ -2,7 +2,7 @@
 
 ## Overview
 
-nam-tui runs three threads around its engine, NeuralAmpModeler-rs (nam-rs
+nam-tui runs three threads around its engine, NeuralAmpModeler-rs ("the engine"
 below):
 
 1. **UI** (main thread): Ratatui/Crossterm. Reads telemetry, writes atomic
@@ -109,7 +109,8 @@ with the audio buffers, allocated before the streams start. Each cycle:
 2. If the frames waiting beyond the current block reach half a block (rounded
    down), drop the oldest frames and keep the most recent block
    (`discarded_frames` counter).
-3. Read exactly one block (`snd_pcm_readi`, partial transfers handled).
+3. Read exactly one block (`snd_pcm_readi`, or a copy from the mapped buffer
+   when Transfer is `MMAP`; partial transfers handled).
 4. Convert the selected capture channel to mono `f32`.
 5. Check that FTZ/DAZ are still set (`stmxcsr`); restore them only if they are
    missing, and count each restore in `ftz_restores`.
@@ -175,8 +176,8 @@ period. Nothing is applied until `a` is pressed.
 the user gain, and give one gain per sample, so the period changes nothing. The
 gate is off by default.
 
-- `NAM-RS` is nam-rs's `MusicalNoiseGate`, with the times it was built with. Its
-  gains go to the output of the amp, in front of the cabinet.
+- `NAM-RS` is the engine's `MusicalNoiseGate`, with the times it was built with.
+  Its gains go to the output of the amp, in front of the cabinet.
 - `NAM-TUI` compares the mean square of the input, over a time constant of 1 ms,
   with an open threshold and a close threshold (open threshold minus the
   hysteresis). It opens in a straight line, over the attack, and closes at a
@@ -200,11 +201,11 @@ counts as steady when its ten windows of 100 ms stay within 3 dB of each other.
 above the loudest level its own detector reached.
 
 Switching a gate on, off, to the other type or to the other position fades over
-10 ms, because nam-rs starts closed and stops at once. The next gate fades in
-before the last one fades out, so a closed gate lets nothing through on the way.
-`NAM-TUI` listens even when it is not applied: between its two thresholds, only
-what came before says whether it is open. The gate state in the telemetry is
-`CLOSED` when the gate takes more than 0.5 dB away.
+10 ms, because that of the engine starts closed and stops at once. The next gate
+fades in before the last one fades out, so a closed gate lets nothing through on
+the way. `NAM-TUI` listens even when it is not applied: between its two
+thresholds, only what came before says whether it is open. The gate state in the
+telemetry is `CLOSED` when the gate takes more than 0.5 dB away.
 
 The activation precision (`Standard` or `Fast`) is set on the audio thread with
 `set_activation_tls` before each block, and on the loader thread before the
@@ -336,8 +337,9 @@ Container sub-model switch with a prewarmed reference, over 10 ms windows. A
 FTZ/DAZ disabled as a positive control. The dispatch profile (`specialized` or
 `dyn`) is published in the JSON and on the Model page.
 
-With `--rt-hardening`, the UI and loader threads are pinned to the
-`housekeeping_cpus` returned by nam-rs when that list is not empty.
+With hardening, the UI and loader threads are pinned to the `housekeeping_cpus`
+returned by the engine when that list is not empty, and follow it from one
+session to the next.
 
 ## Offline render
 
@@ -380,14 +382,17 @@ view (`l`) shows the last 64, oldest first.
 
 ## Real-time setup
 
-`src/rt.rs` delegates to the nam-rs `rt_hardening` module: `mlockall_current`,
-`promote_sched_fifo`, `disable_thp`, `request_cpu_dma_latency`,
-`select_optimal_cpu_with_receipt`, `set_cpu_affinity` and
-`apply_housekeeping_affinity`. THP, PM QoS and CPU affinity are enabled by
-`--rt-hardening` or the persistent setting; scheduling follows `--no-rt` and
-`--rt-priority`. Memory is locked only when real time is requested and
-`RLIMIT_MEMLOCK` is unlimited: with `MCL_FUTURE`, a finite limit can turn a later
-allocation into an abort, so nam-tui logs why it did not lock instead.
+`src/rt.rs` delegates to the `rt_hardening` module of the engine:
+`mlockall_current`, `promote_sched_fifo`, `disable_thp`,
+`request_cpu_dma_latency`, `select_cpu_with_source`, `set_cpu_affinity` and
+`apply_housekeeping_affinity`. The engine prefers an isolated CPU, but only
+looks at those the thread may use, and Linux leaves isolated CPUs out of what a
+program inherits: nam-tui adds them to the choice, unless something else already
+restricted it. THP, PM QoS and CPU affinity are enabled by `Hardening`, decided
+when a session starts: `AUTO` looks for an isolated CPU. Scheduling follows
+`--no-rt` and `--rt-priority`. Memory is locked only when real time is requested
+and `RLIMIT_MEMLOCK` is unlimited: with `MCL_FUTURE`, a finite limit can turn a
+later allocation into an abort, so nam-tui logs why it did not lock instead.
 
 Audio buffers, the dry delay line and the ALSA duplex are prepared per session.
 Each model owns its own 2× and 4× oversampling engines, allocated by the loader
@@ -478,10 +483,9 @@ Presets are JSON files in `$XDG_CONFIG_HOME/nam-tui/presets/` (default
 portable hash, IR, gains, gate, quality, adaptive modes, period and buffer,
 device, RT priority and hardening. The Presets page loads a preset or saves the
 current state under a validated name (at most 64 characters, no path separator).
-A preset holds what plays, values given on the command line included; Real-time
-and Hardening are saved as shown, applied or not. `settings.json` keeps those
-values out, except the device, until another value has been applied during the
-session.
+A preset holds what plays, values given on the command line included.
+`settings.json` keeps those values out, except the device, until another value
+has been applied during the session.
 
 ## Persistence and rollback
 
@@ -551,7 +555,7 @@ The quality target is an atomic value between 0 and 1 set by the UI.
   installed, then the two are crossfaded over 10 ms and the old one is retired.
 - Models without slimmable support show "fixed", and no reload is
   started.
-- The nam-rs `AdaptiveCompute` state machine runs in the manager:
+- The engine's `AdaptiveCompute` state machine runs in the manager:
   - `Off`: no adaptation;
   - `Conservative`: `Full → Reduced` above 70% load, `Reduced → Minimal`
     above 85%, recovery below 35% and 42.5%;
@@ -650,9 +654,9 @@ telemetry shows it.
 - Input and output gains: atomic targets, 10 ms smoothing (see Gain smoothing).
 - Model calibration: fixed multipliers applied around the model, read from its
   metadata when it loads. `Calibrate input`, `Output mode` and the interface
-  level are part of the load request. The loader keeps the multipliers nam-rs
-  computed for its defaults (input calibrated at 12 dBu, output normalized),
-  uses 1.0 for a gain that is off, and calls nam-rs's
+  level are part of the load request. The loader keeps the multipliers the
+  engine computed for its defaults (input calibrated at 12 dBu, output
+  normalized), uses 1.0 for a gain that is off, and calls its
   `compute_calibration_gains` for the rest. When one of them changes, the
   interface reloads the playing model, so the change arrives through the usual
   model crossfade; the audio loop itself does not change.
@@ -682,7 +686,7 @@ telemetry shows it.
 - `x86-64-v3` on x86_64 (AVX2, FMA, BMI1/2, F16C, LZCNT, MOVBE).
   NeuralAmpModeler-rs also supports NEON on aarch64; nam-tui has not been built
   or tested there yet.
-- Linux ≥ 6.3, for the `memfd` delay lines of nam-rs (`MFD_NOEXEC_SEAL`, in
+- Linux ≥ 6.3, for the `memfd` delay lines of the engine (`MFD_NOEXEC_SEAL`, in
   its `src/dsp/mirror_buf/posix.rs`; documented in its README).
 - Rust ≥ 1.99 to build.
 
@@ -691,6 +695,11 @@ telemetry shows it.
 - `src/main.rs`: startup, thread creation, shutdown.
 - `src/lib.rs`: the library the binary and the integration tests share.
 - `src/cli.rs`: command-line parsing and validation.
+- `src/cli_options.rs`: the command-line options and their help, for the parser,
+  `--help` and the documentation.
+- `src/options.rs`: the list of every option, compiled for the tests only. They
+  compare it with the interface, the command line, the settings and the engine,
+  and write [the page of options](options.md) from it.
 - `src/device_spec.rs`: short device names turned into `hw:` names.
 - `src/models.rs`, `src/irs.rs`: scanning the model and IR directories.
 - `src/text.rs`: cleaning text read from files before it is displayed.
@@ -700,7 +709,7 @@ telemetry shows it.
 - `src/check.rs`: `--check`.
 - `src/system/`: the System page and the `--check` report: collectors, parsers,
   rules and the texts shown.
-- `src/rt.rs`: real-time setup through nam-rs.
+- `src/rt.rs`: real-time setup through the engine.
 - `src/audio/engine.rs`: session loop and `BlockProcessor`.
 - `src/audio/duplex.rs`: PCM startup, waits and recovery.
 - `src/audio/card.rs`: after an unplug, the card to wait for, found by its
@@ -751,10 +760,9 @@ telemetry shows it.
 
 ## Deliberate non-goals (for now)
 
-- No ALSA MMAP access yet (to be measured against read/write access).
 - No extra software FIFO between capture and playback.
 - No other audio backend.
 - No MIDI or footswitch control yet.
 - No IRQ priority, CPU governor or PREEMPT_RT change, ever, from nam-tui
-  itself. PM QoS, THP and CPU affinity are only applied with `--rt-hardening`.
+  itself. PM QoS, THP and CPU affinity are only applied with hardening.
 - No LV2, Lilv or external plugin host.

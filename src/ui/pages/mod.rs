@@ -50,6 +50,7 @@ pub(super) struct PageData {
     pub(super) period_frames: u32,
     pub(super) sample_rate: u32,
     pub(super) model_rate: u32,
+    pub(super) model_rate_assumed: bool,
     pub(super) model_has_metadata: bool,
     pub(super) declared: DeclaredFacts,
     pub(super) model_name: String,
@@ -74,11 +75,9 @@ pub(super) struct PageData {
 impl PageData {
     pub(super) fn new(app: &App) -> Self {
         let cost = app.engine.telemetry.model_cost_ns();
-        let model_rate = app
-            .engine
-            .telemetry
-            .model_sample_rate
-            .load(Ordering::Relaxed);
+        let telemetry = &app.engine.telemetry;
+        let model_rate = telemetry.model_sample_rate.load(Ordering::Relaxed);
+        let model_rate_assumed = telemetry.model_rate_assumed.load(Ordering::Relaxed);
         let period_frames = app.engine.telemetry.period_frames.load(Ordering::Relaxed);
         let sample_rate = app.engine.telemetry.sample_rate.load(Ordering::Relaxed);
         let model_has_metadata = app
@@ -200,6 +199,7 @@ impl PageData {
             period_frames,
             sample_rate,
             model_rate,
+            model_rate_assumed,
             model_has_metadata,
             declared,
             model_name,

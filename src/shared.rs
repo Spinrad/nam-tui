@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::alsa::pcm::Transfer;
 use crate::audio::cab::CabCommand;
 use crate::audio::cab::CabConvolver;
 use crate::audio::gate::{
@@ -21,6 +22,7 @@ use crate::nam::{
     LoadOutcome, LoadRequest, LoadedNam, OutputMode, DEFAULT_INTERFACE_DBU, MAX_INTERFACE_DBU,
     MIN_INTERFACE_DBU,
 };
+use crate::rt::{CpuSleep, Hardening};
 use crate::telemetry::Telemetry;
 use crate::text::clean_text;
 use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
@@ -34,7 +36,9 @@ pub struct EngineConfig {
     pub input_channel: u32,
     pub rt_priority: i32,
     pub no_rt: bool,
-    pub rt_hardening: bool,
+    pub rt_hardening: Hardening,
+    pub cpu_sleep: CpuSleep,
+    pub transfer: Transfer,
     pub rt_cpu: Option<usize>,
     pub initial_model: Option<PathBuf>,
 }
@@ -571,6 +575,8 @@ pub struct EngineShared {
     pub housekeeping_cpus: Mutex<Vec<usize>>,
     /// Device actually opened by the current audio session.
     pub active_device: Mutex<String>,
+    /// The configuration of that session.
+    pub active_config: Mutex<Option<EngineConfig>>,
     /// Set by the engine when a rejected reconfiguration fell back to the
     /// previous session; the UI consumes it to resynchronise its drafts.
     pub rollback: AtomicBool,
@@ -595,6 +601,7 @@ impl EngineShared {
             desired_model: Mutex::new(None),
             housekeeping_cpus: Mutex::new(Vec::new()),
             active_device: Mutex::new(String::new()),
+            active_config: Mutex::new(None),
             rollback: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             logs: Mutex::new(LogRing::new(64)),

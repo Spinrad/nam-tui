@@ -2,12 +2,14 @@
 
 use std::hint::black_box;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use neural_amp_modeler_rs::common::spsc::RtStatusFlags;
 use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
 use neural_amp_modeler_rs::models::{NamModel, StaticModel};
 use neural_amp_modeler_rs::prelude::*;
+use neural_amp_modeler_rs::rt_hardening::PmQosGuard;
 use serde::Serialize;
 
 use crate::audio::cab::CabConvolver;
@@ -16,10 +18,12 @@ use crate::audio::trace::STAGE_STATS_CLOCK_READS;
 use crate::cli::Config;
 use crate::error::{AppError, Result};
 use crate::models;
+use crate::rt::{self, CpuSleep, Hardening};
+use crate::system::collect::{CpuSpeed, SysRoot};
 
 const BLOCKS: [usize; 6] = [16, 32, 64, 128, 256, 512];
 const PASSES: usize = 5;
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 const WARMUP_BLOCKS: usize = 8;
 const MIN_AUDIO_SECONDS: f64 = 1.0;
 const CONTAINER_TARGET: f32 = 0.25;
@@ -36,16 +40,29 @@ struct Report {
     model: String,
     variant: &'static str,
     sample_rate: u32,
-    bench_cpu: Option<usize>,
-    cpu_governor: String,
+    #[serde(flatten)]
+    cpu: CpuReport,
     clock_source: String,
-    cpu_cur_freq_khz: u64,
     tsc_hz_est: f64,
     timer_overhead_ns: f64,
     stage_timer_overhead_ns: f64,
     cases: Vec<Case>,
     container: Option<ContainerReport>,
     silence: SilenceReport,
+}
+
+/// Where the benchmark ran and at what speed.
+#[derive(Debug, Serialize)]
+struct CpuReport {
+    /// `None` when Linux chose, and changed its mind as it liked.
+    bench_cpu: Option<usize>,
+    cpu_isolated: bool,
+    cpu_sleep: &'static str,
+    cpu_governor: String,
+    cpu_cur_freq_khz: u64,
+    cpu_lowest_freq_khz: u64,
+    cpu_max_freq_khz: u64,
+    warnings: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -105,9 +122,8 @@ struct Window {
 
 pub fn run(config: &Config) -> Result<()> {
     let system = SystemSnapshot::capture();
-    if let Some(cpu) = config.bench_cpu {
-        pin_bench_cpu(cpu)?;
-    }
+    let mut place = Place::like_a_session(config)?;
+    eprintln!("{}", place.description());
     let (mut model, model_label, variant, rate) = load_model(config, &system)?;
     model
         .set_max_buffer_size(crate::audio::MAX_MODEL_BLOCK as usize)
@@ -126,18 +142,23 @@ pub fn run(config: &Config) -> Result<()> {
     let mut cases = Vec::new();
     for block in BLOCKS {
         cases.push(measure_process(&mut model, rate, block)?);
+        place.note_speed();
     }
     let silence = SilenceReport {
         ftz_on: measure_silence(&mut model, rate, true)?,
         ftz_off: measure_silence(&mut model, rate, false)?,
     };
+    place.note_speed();
     let container = if matches!(model.as_ref(), StaticModel::Container(_)) {
         Some(measure_container(config, &system, rate)?)
     } else {
         None
     };
-    let (cpu_governor, cpu_cur_freq_khz) = cpu_state(config.bench_cpu.unwrap_or(0));
-    let clock_source = crate::system::collect::SysRoot::default().clocksource();
+    let cpu = place.report();
+    for warning in &cpu.warnings {
+        eprintln!("Warning: {warning}");
+    }
+    let clock_source = SysRoot::default().clocksource();
     let report = Report {
         schema_version: SCHEMA_VERSION,
         host_arch: std::env::consts::ARCH,
@@ -145,10 +166,8 @@ pub fn run(config: &Config) -> Result<()> {
         model: model_label,
         variant,
         sample_rate: rate,
-        bench_cpu: config.bench_cpu,
-        cpu_governor,
+        cpu,
         clock_source,
-        cpu_cur_freq_khz,
         tsc_hz_est,
         timer_overhead_ns,
         stage_timer_overhead_ns: stage_timer_overhead(timer_overhead_ns),
@@ -608,16 +627,127 @@ fn estimate_tsc_hz() -> f64 {
     }
 }
 
-fn cpu_state(cpu: usize) -> (String, u64) {
-    let base = format!("/sys/devices/system/cpu/cpu{cpu}");
-    let governor = std::fs::read_to_string(format!("{base}/cpufreq/scaling_governor"))
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-    let freq = std::fs::read_to_string(format!("{base}/cpufreq/scaling_cur_freq"))
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(0);
-    (governor, freq)
+/// The core and the settings of a session, for as long as the benchmark runs.
+///
+/// The thread stays in normal scheduling: under `SCHED_FIFO`, Linux stops a
+/// thread that never waits for a twentieth of the time.
+struct Place {
+    /// The CPU it is pinned to, or `None` when Linux chooses.
+    cpu: Option<usize>,
+    isolated: bool,
+    cpu_sleep: CpuSleep,
+    speed: CpuSpeed,
+    lowest_khz: u64,
+    warnings: Vec<String>,
+    _pm_qos: Option<PmQosGuard>,
+}
+
+impl Place {
+    fn like_a_session(config: &Config) -> Result<Self> {
+        let root = SysRoot::default();
+        let mut place = Self {
+            cpu: None,
+            isolated: false,
+            cpu_sleep: CpuSleep::Deep,
+            speed: CpuSpeed::default(),
+            lowest_khz: u64::MAX,
+            warnings: Vec::new(),
+            _pm_qos: None,
+        };
+        if config.rt_hardening.applies(config.rt_cpu) {
+            let rt_status = RtStatusFlags::new();
+            let hardening = Hardening::On;
+            let report = rt::prepare(true, hardening, config.cpu_sleep, config.rt_cpu, &rt_status);
+            if report.hardening_succeeded & rt::HARDENING_AFFINITY != 0 {
+                place.cpu = usize::try_from(rt_status.rt_target_cpu.load(Ordering::Relaxed)).ok();
+            }
+            if report.pm_qos.is_some() {
+                place.cpu_sleep = config.cpu_sleep;
+            }
+            (place.warnings).extend(refused_sleep_warning(
+                report.hardening_failed,
+                config.cpu_sleep,
+            ));
+            place._pm_qos = report.pm_qos;
+        }
+        if let Some(cpu) = config.bench_cpu {
+            pin_bench_cpu(cpu)?;
+            place.cpu = Some(cpu);
+        }
+        let isolated = root.cpu_list("devices/system/cpu/isolated");
+        place.isolated = place.cpu.is_some_and(|cpu| isolated.contains(&cpu));
+        if let Some(process) = root.playing_process(std::process::id()) {
+            place.warnings.push(format!(
+                "nam-tui is playing at the same time (process {process}): it slows the benchmark down."
+            ));
+        }
+        Ok(place)
+    }
+
+    fn description(&self) -> String {
+        let sleep = self.cpu_sleep.label();
+        match self.cpu {
+            Some(cpu) if self.isolated => {
+                format!("Benchmark on CPU {cpu} (isolated), CPU sleep {sleep}.")
+            }
+            Some(cpu) => format!("Benchmark on CPU {cpu}, CPU sleep {sleep}."),
+            None => format!("Benchmark on the CPU that Linux chooses, CPU sleep {sleep}."),
+        }
+    }
+
+    /// To call right after some work, while the CPU still runs at full speed.
+    fn note_speed(&mut self) {
+        // SAFETY: `sched_getcpu` takes no argument and only returns a number.
+        let current = usize::try_from(unsafe { libc::sched_getcpu() }).unwrap_or(0);
+        let root = SysRoot::default();
+        let cpu = self.cpu.unwrap_or(current);
+        self.speed = root.cpu_speed(cpu);
+        if (root.cpu_list("devices/system/cpu/nohz_full")).contains(&cpu) {
+            // The kernel measures the speed at each tick, and this CPU has none
+            // while it works: the figure would be an old one.
+            self.speed.current_khz = 0;
+        }
+        self.lowest_khz = self.lowest_khz.min(self.speed.current_khz);
+    }
+
+    fn report(mut self) -> CpuReport {
+        self.warnings
+            .extend(slow_cpu_warning(self.lowest_khz, self.speed.max_khz));
+        CpuReport {
+            bench_cpu: self.cpu,
+            cpu_isolated: self.isolated,
+            cpu_sleep: self.cpu_sleep.label(),
+            cpu_governor: self.speed.governor,
+            cpu_cur_freq_khz: self.speed.current_khz,
+            cpu_lowest_freq_khz: self.lowest_khz,
+            cpu_max_freq_khz: self.speed.max_khz,
+            warnings: self.warnings,
+        }
+    }
+}
+
+/// Without its limit, CPU sleep is that of `DEEP`: say that it was not chosen.
+fn refused_sleep_warning(failed: u8, wanted: CpuSleep) -> Option<String> {
+    (failed & rt::HARDENING_PM_QOS != 0).then(|| {
+        format!(
+            "CPU sleep {} was refused, so it is DEEP, as in a session: nam-tui cannot write to /dev/cpu_dma_latency.",
+            wanted.label()
+        )
+    })
+}
+
+/// Under half of its maximum, a busy CPU is being held back.  A speed of 0 is
+/// one that the system does not give.
+fn slow_cpu_warning(lowest_khz: u64, max_khz: u64) -> Option<String> {
+    if lowest_khz == 0 || lowest_khz.saturating_mul(2) >= max_khz {
+        return None;
+    }
+    let ghz = |khz: u64| khz as f64 / 1_000_000.0;
+    Some(format!(
+        "the CPU went down to {:.1} GHz, of {:.1} GHz at most: do not compare this result with others.",
+        ghz(lowest_khz),
+        ghz(max_khz)
+    ))
 }
 
 fn pin_bench_cpu(cpu: usize) -> Result<()> {
@@ -735,7 +865,106 @@ mod tests {
         let json = serde_json::to_value(case).expect("json");
         assert_eq!(json["ns_per_sample_worst_pass"], 3.0);
         assert!(json.get("ns_per_sample_p95").is_none());
-        assert_eq!(SCHEMA_VERSION, 3);
+        assert_eq!(SCHEMA_VERSION, 4);
+    }
+
+    fn place(cpu: Option<usize>, isolated: bool) -> Place {
+        Place {
+            cpu,
+            isolated,
+            cpu_sleep: CpuSleep::Light,
+            speed: CpuSpeed {
+                governor: "performance".to_string(),
+                current_khz: 3_500_000,
+                max_khz: 3_700_000,
+            },
+            lowest_khz: 1_000_000,
+            warnings: Vec::new(),
+            _pm_qos: None,
+        }
+    }
+
+    #[test]
+    fn the_benchmark_says_where_it_runs() {
+        for (cpu, isolated, expected) in [
+            (
+                Some(6),
+                true,
+                "Benchmark on CPU 6 (isolated), CPU sleep LIGHT.",
+            ),
+            (Some(2), false, "Benchmark on CPU 2, CPU sleep LIGHT."),
+            (
+                None,
+                false,
+                "Benchmark on the CPU that Linux chooses, CPU sleep LIGHT.",
+            ),
+        ] {
+            assert_eq!(place(cpu, isolated).description(), expected);
+        }
+    }
+
+    #[test]
+    fn a_cpu_under_half_its_speed_is_a_warning() {
+        let warning = slow_cpu_warning(400_000, 3_700_000).expect("400 MHz");
+        assert!(warning.starts_with("the CPU went down to 0.4 GHz, of 3.7 GHz at most"));
+        assert_eq!(slow_cpu_warning(1_850_000, 3_700_000), None);
+        assert!(slow_cpu_warning(1_849_999, 3_700_000).is_some());
+        // The system does not say.
+        assert_eq!(slow_cpu_warning(0, 3_700_000), None);
+        assert_eq!(slow_cpu_warning(400_000, 0), None);
+    }
+
+    #[test]
+    fn a_refused_limit_on_cpu_sleep_is_a_warning() {
+        assert_eq!(refused_sleep_warning(0, CpuSleep::Light), None);
+        let others = rt::HARDENING_THP | rt::HARDENING_AFFINITY;
+        assert_eq!(refused_sleep_warning(others, CpuSleep::Light), None);
+        let warning = refused_sleep_warning(rt::HARDENING_PM_QOS, CpuSleep::Light);
+        assert!(warning
+            .expect("a warning")
+            .starts_with("CPU sleep LIGHT was refused, so it is DEEP"));
+    }
+
+    #[test]
+    fn the_lowest_speed_is_kept() {
+        let mut place = place(None, false);
+        place.lowest_khz = u64::MAX;
+        place.note_speed();
+        assert_eq!(place.lowest_khz, place.speed.current_khz);
+        place.lowest_khz = 0;
+        place.note_speed();
+        assert_eq!(place.lowest_khz, 0);
+    }
+
+    /// Like the audio thread: pinned with hardening, free without.
+    #[test]
+    fn the_benchmark_takes_the_place_of_a_session() {
+        std::thread::spawn(|| {
+            let allowed = rt::allowed_cpus();
+            let mut config = Config {
+                rt_hardening: Hardening::Off,
+                ..Config::default()
+            };
+            let free = Place::like_a_session(&config).expect("free");
+            assert_eq!((free.cpu, free.cpu_sleep), (None, CpuSleep::Deep));
+            assert!(!free.isolated);
+
+            config.rt_hardening = Hardening::On;
+            let core = rt::predicted_audio_core(None).selected_cpu;
+            let session = Place::like_a_session(&config).expect("hardened");
+            assert_eq!(session.cpu, Some(core));
+            assert_eq!(rt::allowed_cpus(), [core]);
+
+            let other = allowed.into_iter().find(|cpu| *cpu != core);
+            let other = other.unwrap_or(core);
+            config.bench_cpu = Some(other);
+            let chosen = Place::like_a_session(&config).expect("chosen");
+            assert_eq!(chosen.cpu, Some(other));
+            config.bench_cpu = Some(100_000);
+            assert!(Place::like_a_session(&config).is_err());
+        })
+        .join()
+        .expect("the benchmark's thread");
     }
 
     #[test]
@@ -759,10 +988,8 @@ mod tests {
             model: "model.nam".to_string(),
             variant: "Linear",
             sample_rate: 48_000,
-            bench_cpu: Some(2),
-            cpu_governor: "performance".to_string(),
+            cpu: place(Some(2), true).report(),
             clock_source: "hpet".to_string(),
-            cpu_cur_freq_khz: 3_500_000,
             tsc_hz_est: 1.0,
             timer_overhead_ns: 1.0,
             stage_timer_overhead_ns: 1.0,
@@ -776,6 +1003,13 @@ mod tests {
         let json = serde_json::to_value(&report).expect("json");
         assert_eq!(json["clock_source"], "hpet");
         assert_eq!(json["cpu_governor"], "performance");
-        assert_eq!(json["schema_version"], 3);
+        assert_eq!(json["bench_cpu"], 2);
+        assert_eq!(json["cpu_isolated"], true);
+        assert_eq!(json["cpu_sleep"], "LIGHT");
+        assert_eq!(json["cpu_cur_freq_khz"], 3_500_000);
+        assert_eq!(json["cpu_lowest_freq_khz"], 1_000_000);
+        assert_eq!(json["cpu_max_freq_khz"], 3_700_000);
+        assert_eq!(json["warnings"].as_array().map(Vec::len), Some(1));
+        assert_eq!(json["schema_version"], 4);
     }
 }

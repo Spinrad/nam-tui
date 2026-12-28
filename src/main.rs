@@ -27,11 +27,11 @@ use nam_tui::{
     load_render_preset, lock, measure_latency, parse_from_with_base, parse_trace, perfetto_json,
     prepare_find_settings_controls, print_captured_panic, remember_original_affinity, run_bench,
     run_check, run_engine, run_engine_with_probe, run_find_settings, run_headless, run_render_wav,
-    run_ui, split_queues, trace_capacity, trace_summary, validate_rt_cpu_flags, write_snapshot,
-    write_tsv, AppError, AudioQueues, CheckInputs, Config, EngineConfig, EngineShared, EngineState,
-    LatencyProbe, LatencyProbeSettings, LoaderQueues, Mode, MonotonicClock, NoTrace, ParseOutcome,
-    Result, RingTrace, Settings, StageStats, StopReason, SysRoot, TraceHeader, TraceRow,
-    TraceStateCell,
+    run_ui, split_queues, trace_capacity, trace_summary, validate_cpu_sleep_flag,
+    validate_rt_cpu_flags, write_snapshot, write_tsv, AppError, AudioQueues, CheckInputs, Config,
+    EngineConfig, EngineShared, EngineState, LatencyProbe, LatencyProbeSettings, LoaderQueues,
+    Mode, MonotonicClock, NoTrace, ParseOutcome, Result, RingTrace, Settings, StageStats,
+    StopReason, SysRoot, TraceHeader, TraceRow, TraceStateCell,
 };
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +150,7 @@ fn write_trace(engine: &EngineShared, config: &Config, output: Option<&TraceOutp
         rate: config.rate,
         period: config.period,
         periods: Some(config.buffer / config.period.max(1)),
+        transfer: Some(engine.telemetry.transfer_text().to_string()),
         pid: std::process::id(),
         tid: engine.telemetry.rt_tid.load(Ordering::Relaxed),
         kernel: Some(kernel_release()),
@@ -262,6 +263,8 @@ fn run_measure_latency_mode(config: Config, settings: Settings) -> Result<RunFai
         rt_priority: config.rt_priority,
         no_rt: config.no_rt,
         rt_hardening: config.rt_hardening,
+        cpu_sleep: config.cpu_sleep,
+        transfer: config.transfer,
         rt_cpu: config.rt_cpu,
         initial_model: Some(initial_model.clone()),
     };
@@ -448,6 +451,8 @@ fn run() -> Result<RunFailures> {
 
     validate_rt_cpu_flags(config.rt_cpu, config.rt_hardening, config.no_rt)
         .map_err(AppError::cli)?;
+    let hardened = config.rt_hardening.applies(config.rt_cpu);
+    validate_cpu_sleep_flag(config.cli_overrides, hardened).map_err(AppError::cli)?;
     if let Some(cpu) = config.rt_cpu {
         apply_rt_cpu(cpu).map_err(AppError::cli)?;
     }
@@ -524,6 +529,8 @@ fn run() -> Result<RunFailures> {
         rt_priority: config.rt_priority,
         no_rt: config.no_rt,
         rt_hardening: config.rt_hardening,
+        cpu_sleep: config.cpu_sleep,
+        transfer: config.transfer,
         rt_cpu: config.rt_cpu,
         initial_model,
     };
@@ -889,7 +896,9 @@ mod tests {
             input_channel: 0,
             rt_priority: 70,
             no_rt: true,
-            rt_hardening: false,
+            rt_hardening: nam_tui::Hardening::Off,
+            cpu_sleep: Default::default(),
+            transfer: Default::default(),
             rt_cpu: None,
             initial_model: None,
         }

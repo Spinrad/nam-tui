@@ -17,7 +17,7 @@ use neural_amp_modeler_rs::models::NamModel;
 
 use crate::alloc_audit;
 use crate::alsa::devices;
-use crate::alsa::pcm::StreamConfig;
+use crate::alsa::pcm::{StreamConfig, Transfer};
 use crate::audio::buffers::Buffers;
 use crate::audio::cab::{CabCommand, CabSlot};
 use crate::audio::card::{device_card_name, device_card_number, AsoundRoot};
@@ -814,6 +814,7 @@ fn run_inner<T: Tracer, P: Probe>(
         config.buffer,
         config.input_channel,
         probe.min_capture_channels(config.input_channel),
+        config.transfer,
     )
     .map_err(SessionFailure::setup)?;
     let capture_config = duplex.capture_config();
@@ -829,6 +830,7 @@ fn run_inner<T: Tracer, P: Probe>(
     // is closed under SCHED_OTHER, including on an early return.
     let _normal_scheduling = rt::NormalSchedulingGuard::new();
     *lock(&engine.active_device) = config.device.clone();
+    *lock(&engine.active_config) = Some(config.clone());
     duplex.update_telemetry(&engine);
     engine
         .telemetry
@@ -836,7 +838,7 @@ fn run_inner<T: Tracer, P: Probe>(
         .store(config.input_channel, Ordering::Relaxed);
 
     engine.log(format!(
-        "Capture {}: {} Hz, {} channels, {}, period {}, buffer {} ({} periods)",
+        "Capture {}: {} Hz, {} channels, {}, period {}, buffer {} ({} periods), {}",
         duplex.capture_name(),
         capture_config.rate,
         capture_config.channels,
@@ -844,9 +846,10 @@ fn run_inner<T: Tracer, P: Probe>(
         capture_config.period,
         capture_config.buffer,
         capture_config.periods,
+        capture_config.transfer.label(),
     ));
     engine.log(format!(
-        "Playback {}: {} Hz, {} channels, {}, period {}, buffer {} ({} periods)",
+        "Playback {}: {} Hz, {} channels, {}, period {}, buffer {} ({} periods), {}",
         duplex.playback_name(),
         playback_config.rate,
         playback_config.channels,
@@ -854,6 +857,7 @@ fn run_inner<T: Tracer, P: Probe>(
         playback_config.period,
         playback_config.buffer,
         playback_config.periods,
+        playback_config.transfer.label(),
     ));
     engine.log(format!(
         "Effective processing block: {} frames",
@@ -865,6 +869,10 @@ fn run_inner<T: Tracer, P: Probe>(
             config.period
         ));
     }
+    if mmap_refused(config.transfer, [capture_config, playback_config]) {
+        engine.log(MMAP_REFUSED.to_string());
+        engine.telemetry.notice.write(MMAP_REFUSED.as_bytes());
+    }
     if capture_config.channels > 1 {
         engine.log(format!(
             "Multichannel capture: channel {} selected.",
@@ -875,7 +883,13 @@ fn run_inner<T: Tracer, P: Probe>(
     let mut buffers = Buffers::new();
     let mut dry_delay = DelayLine::with_capacity(4096, 0);
 
-    let mut report = rt::prepare(config.no_rt, config.rt_hardening, config.rt_cpu, rt_status);
+    let mut report = rt::prepare(
+        config.no_rt,
+        config.rt_hardening,
+        config.cpu_sleep,
+        config.rt_cpu,
+        rt_status,
+    );
     let _pm_qos = report.pm_qos.take();
     publish_rt_text(&engine, &report);
     *lock(&engine.housekeeping_cpus) = report.housekeeping_cpus.clone();
@@ -1038,6 +1052,13 @@ fn fatal_session(engine: &EngineShared, failure: &SessionFailure) {
     engine.set_fatal(failure.error.to_string());
 }
 
+/// The card keeps working, the other way: this is a warning, not an error.
+const MMAP_REFUSED: &str = "MMAP refused by the card: using RW";
+
+fn mmap_refused(wanted: Transfer, streams: [StreamConfig; 2]) -> bool {
+    streams.iter().any(|stream| stream.transfer != wanted)
+}
+
 fn same_settings(left: &EngineConfig, right: &EngineConfig) -> bool {
     left.device == right.device
         && left.period == right.period
@@ -1047,6 +1068,8 @@ fn same_settings(left: &EngineConfig, right: &EngineConfig) -> bool {
         && left.rt_priority == right.rt_priority
         && left.no_rt == right.no_rt
         && left.rt_hardening == right.rt_hardening
+        && left.cpu_sleep == right.cpu_sleep
+        && left.transfer == right.transfer
         && left.rt_cpu == right.rt_cpu
 }
 
@@ -1957,6 +1980,27 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn a_card_refuses_mmap_when_one_of_its_streams_does() {
+        let stream = |transfer| StreamConfig {
+            rate: 48_000,
+            channels: 2,
+            format: crate::alsa::pcm::SampleFormat::S32Le,
+            period: 32,
+            buffer: 64,
+            periods: 2,
+            transfer,
+        };
+        let refused =
+            |wanted, capture, playback| mmap_refused(wanted, [stream(capture), stream(playback)]);
+        use Transfer::{Mmap, Rw};
+        assert!(refused(Mmap, Rw, Rw));
+        assert!(refused(Mmap, Mmap, Rw));
+        assert!(refused(Mmap, Rw, Mmap));
+        assert!(!refused(Mmap, Mmap, Mmap));
+        assert!(!refused(Rw, Rw, Rw));
+    }
+
+    #[test]
     fn duplex_log_names_the_usable_devices() {
         let engine = EngineShared::new();
         log_duplex_devices(&engine);
@@ -1987,7 +2031,9 @@ mod tests {
             input_channel: 0,
             rt_priority: 70,
             no_rt: false,
-            rt_hardening: false,
+            rt_hardening: crate::rt::Hardening::Off,
+            cpu_sleep: Default::default(),
+            transfer: Default::default(),
             rt_cpu: None,
             initial_model: None,
         };
@@ -2775,7 +2821,9 @@ mod tests {
             input_channel: 0,
             rt_priority: 70,
             no_rt: true,
-            rt_hardening: false,
+            rt_hardening: crate::rt::Hardening::Off,
+            cpu_sleep: Default::default(),
+            transfer: Default::default(),
             rt_cpu: None,
             initial_model: None,
         }

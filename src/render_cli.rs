@@ -171,7 +171,7 @@ pub fn run(config: &Config, settings: &Settings, preset: Option<&Settings>) -> R
     }
     if prepared.options.raw_model_gains {
         eprintln!(
-            "warning: the model's input calibration and output normalisation are left out (--raw-model-gains)"
+            "warning: the model's input calibration and output normalization are left out (--raw-model-gains)"
         );
     }
     if prepared.options.bypass {

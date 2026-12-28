@@ -269,6 +269,8 @@ pub struct ModelFacts {
     pub training_delay_warnings: TrainingDelayWarnings,
     pub file_name: FixedText,
     pub format: FixedText,
+    /// True when the file declares no sample rate: nam-rs assumes 48 kHz.
+    pub rate_assumed: bool,
     /// Number of breakpoints (quality transition points).
     pub quality_steps: u8,
     /// Number of discrete qualities: breakpoints + 1, 0 when fixed.
@@ -301,6 +303,7 @@ impl ModelFacts {
             training_delay_warnings: TrainingDelayWarnings::default(),
             file_name: FixedText::from_text(""),
             format: FixedText::from_text(""),
+            rate_assumed: false,
             quality_steps: 0,
             quality_count: 0,
             input_mult_adj: 1.0,

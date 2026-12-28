@@ -6,7 +6,7 @@
 //! filtered, so its peak is not 1.0 even when the two paths line up.
 
 use super::*;
-use crate::alsa::pcm::SampleFormat;
+use crate::alsa::pcm::{SampleFormat, Transfer};
 use crate::audio::align::{
     band_lag, guitar_band_noise, measure_ir_delay, measure_resampler_delay, ALIGN_NOISE_LEN,
     ALIGN_RMS_DB, ALIGN_SEED, ALIGN_SKIP,
@@ -246,6 +246,7 @@ fn run_case(spec: &CaseSpec, input: &[f32], initial_bypass: bool) -> Run {
         period: BLOCK,
         buffer: BLOCK * 2,
         periods: 2,
+        transfer: Transfer::Rw,
     };
     let needed = BLOCK as usize * 8;
     let mut left = Vec::with_capacity(input.len());

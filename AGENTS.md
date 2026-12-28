@@ -37,6 +37,7 @@ Rules for coding agents (and humans) working on nam-tui. Read them before changi
 - Never push, publish a tag or create a release. Never commit secrets, personal paths or host names.
 - Keep commits atomic and commit messages factual.
 - Settings and preset files written by earlier versions must keep loading: never change a serialized key.
+- A new option goes in the list of `src/options.rs`, whose tests name what is missing. Then `cargo test --lib options::regenerate_the_documentation -- --ignored --exact` updates `docs/options.md`.
 
 ## Scope
 

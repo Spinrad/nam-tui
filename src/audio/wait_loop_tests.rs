@@ -127,7 +127,9 @@ fn config(device: &str, period: u32) -> EngineConfig {
         input_channel: 0,
         rt_priority: 70,
         no_rt: true,
-        rt_hardening: false,
+        rt_hardening: crate::rt::Hardening::Off,
+        cpu_sleep: Default::default(),
+        transfer: Default::default(),
         rt_cpu: None,
         initial_model: None,
     }

@@ -72,6 +72,14 @@ fn reported_failure(failures: &[ErrorKind]) -> Option<ErrorKind> {
     }
 }
 
+/// What the kernel says of the speed of a CPU.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CpuSpeed {
+    pub governor: String,
+    pub current_khz: u64,
+    pub max_khz: u64,
+}
+
 impl SysRoot {
     fn read(&self, base: &Path, relative: &str) -> Result<String, ErrorKind> {
         std::fs::read_to_string(base.join(relative)).map_err(|error| error.kind())
@@ -94,6 +102,40 @@ impl SysRoot {
         self.sys("devices/system/clocksource/clocksource0/current_clocksource")
             .map(|value| value.trim().to_string())
             .unwrap_or_default()
+    }
+
+    /// The speeds are 0 where the system does not say, as in a virtual machine.
+    pub fn cpu_speed(&self, cpu: usize) -> CpuSpeed {
+        let read = |file: &str| {
+            self.sys(&format!("devices/system/cpu/cpu{cpu}/cpufreq/{file}"))
+                .map(|value| value.trim().to_string())
+                .unwrap_or_default()
+        };
+        CpuSpeed {
+            governor: read("scaling_governor"),
+            current_khz: read("scaling_cur_freq").parse().unwrap_or(0),
+            max_khz: read("cpuinfo_max_freq").parse().unwrap_or(0),
+        }
+    }
+
+    /// Another nam-tui with a running audio thread, by process number.
+    pub fn playing_process(&self, own: u32) -> Option<u32> {
+        let named = |path: PathBuf, name: &str| {
+            std::fs::read_to_string(path).is_ok_and(|comm| comm.trim() == name)
+        };
+        let processes = std::fs::read_dir(&self.proc).ok()?.flatten();
+        let mut processes = processes.filter_map(|entry| {
+            let number = entry.file_name().to_str()?.parse::<u32>().ok()?;
+            Some((number, entry.path()))
+        });
+        let playing = processes.find(|(number, path)| {
+            *number != own
+                && named(path.join("comm"), "nam-tui")
+                && std::fs::read_dir(path.join("task")).is_ok_and(|tasks| {
+                    (tasks.flatten()).any(|task| named(task.path().join("comm"), "nam-audio"))
+                })
+        });
+        playing.map(|(number, _)| number)
     }
 
     /// Parses a CPU list under `/sys`, or returns an empty list when unreadable
@@ -971,6 +1013,43 @@ mod tests {
         let collector = Collector::new(temp.root(), context());
         let processes = collector.scan_processes();
         collector.servers(&processes)
+    }
+
+    #[test]
+    fn the_cpu_speed_is_that_of_the_cpu_asked_for() {
+        let temp = TempRoot::new();
+        for (cpu, governor, current) in [
+            (0, "powersave\n", "400000\n"),
+            (6, "performance\n", "3600000\n"),
+        ] {
+            let folder = format!("devices/system/cpu/cpu{cpu}/cpufreq");
+            temp.write("sys", &format!("{folder}/scaling_governor"), governor);
+            temp.write("sys", &format!("{folder}/scaling_cur_freq"), current);
+            temp.write("sys", &format!("{folder}/cpuinfo_max_freq"), "3700000\n");
+        }
+        let expected = CpuSpeed {
+            governor: "performance".to_string(),
+            current_khz: 3_600_000,
+            max_khz: 3_700_000,
+        };
+        assert_eq!(temp.root().cpu_speed(6), expected);
+        assert_eq!(temp.root().cpu_speed(1), CpuSpeed::default());
+    }
+
+    #[test]
+    fn a_playing_nam_tui_is_found_by_its_audio_thread() {
+        let temp = TempRoot::new();
+        let process = |number: u32, name: &str, thread: &str| {
+            temp.write("proc", &format!("{number}/comm"), &format!("{name}\n"));
+            let task = format!("{number}/task/{}/comm", number + 1);
+            temp.write("proc", &task, &format!("{thread}\n"));
+        };
+        process(10, "nam-tui", "nam-loader");
+        process(20, "guitarix", "nam-audio");
+        assert_eq!(temp.root().playing_process(1), None);
+        process(30, "nam-tui", "nam-audio");
+        assert_eq!(temp.root().playing_process(1), Some(30));
+        assert_eq!(temp.root().playing_process(30), None);
     }
 
     fn clocksource_check(temp: &TempRoot) -> SystemCheck {

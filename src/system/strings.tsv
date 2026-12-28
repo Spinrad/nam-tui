@@ -38,7 +38,7 @@ note	unknown.absent	Not available on this system.
 recommendation	preempt.low	This kernel is not fully preemptible, so the audio thread can wait behind kernel work. Use a kernel with full, lazy or RT preemption, or add preempt=full to the kernel command line if the kernel supports PREEMPT_DYNAMIC.
 recommendation	clocksource.slow	Reading the clock is slow on this source (hundreds of nanoseconds or more, against tens on tsc), so the timings of --metrics, --trace and --bench come out longer than the processing really takes. The kernel may have set the TSC aside at boot: dmesg | grep -i clocksource says why.
 recommendation	isolcpus.absent	Optional: isolcpus= keeps other tasks off the audio core. Add isolcpus=<core> to the kernel command line, with the same core in nohz_full=.
-recommendation	isolcpus.miss	isolcpus= is set, but the audio thread is not on an isolated core. Start nam-tui with --rt-cpu and one of the isolated cores.
+recommendation	isolcpus.miss	isolcpus= is set, but the audio thread is not on an isolated core. nam-tui takes one by itself unless --rt-cpu names another core, or taskset or a service keeps it off them.
 recommendation	nohz_full.absent	Optional: nohz_full= stops the scheduler tick on the audio core while it runs a single task. Add nohz_full=<core> to the kernel command line.
 recommendation	nohz_full.miss	nohz_full= is set, but it does not include the audio core. Add the audio core to the list, or start nam-tui with --rt-cpu and a listed core.
 recommendation	rcu_nocbs.absent	Optional: rcu_nocbs= moves RCU callbacks off the audio core. Cores listed in nohz_full= get this automatically.

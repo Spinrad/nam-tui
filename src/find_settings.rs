@@ -1061,6 +1061,8 @@ fn live_attempt(
         rt_priority: config.rt_priority,
         no_rt: config.no_rt,
         rt_hardening: config.rt_hardening,
+        cpu_sleep: config.cpu_sleep,
+        transfer: config.transfer,
         rt_cpu: config.rt_cpu,
         initial_model: None,
     };

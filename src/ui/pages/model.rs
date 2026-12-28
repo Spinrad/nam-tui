@@ -14,12 +14,27 @@ use crate::ui::{adaptive_state_label, control_item, theme, wrap_segments, App};
 
 use super::PageData;
 
-pub(crate) fn items(_app: &App) -> Vec<ListItem<'static>> {
-    vec![
-        control_item("Choose", "Enter".to_string(), theme::VALUE, None),
-        control_item("Rescan", "Enter".to_string(), theme::MUTED, None),
-        control_item("Details", "Enter".to_string(), theme::MUTED, None),
-    ]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Row {
+    Choose,
+    Rescan,
+    Details,
+}
+
+/// The lines of the page, from top to bottom.
+pub(crate) const ROWS: [Row; 3] = [Row::Choose, Row::Rescan, Row::Details];
+
+pub(crate) fn items() -> Vec<ListItem<'static>> {
+    ROWS.into_iter().map(item).collect()
+}
+
+fn item(row: Row) -> ListItem<'static> {
+    let (label, style) = match row {
+        Row::Choose => ("Choose", theme::VALUE),
+        Row::Rescan => ("Rescan", theme::MUTED),
+        Row::Details => ("Details", theme::MUTED),
+    };
+    control_item(label, "Enter".to_string(), style, None)
 }
 
 /// Percentage of the active period occupied by `us_per_block`.
@@ -83,6 +98,8 @@ pub(crate) fn info(app: &App, area: Rect, data: &PageData) -> Vec<Line<'static>>
     let architecture = format!("Architecture: {arch} / {topology}, {profile}");
     let rate = if data.model_rate == 0 {
         "unknown".to_string()
+    } else if data.model_rate_assumed {
+        format!("{} Hz, assumed", data.model_rate)
     } else {
         format!("{} Hz", data.model_rate)
     };
@@ -261,10 +278,20 @@ fn details_lines(app: &App, data: &PageData) -> Vec<Line<'static>> {
         "Architecture",
         Some(format!("{arch} / {topology}, {profile}")),
     ));
-    lines.push(field_line(
-        "Rate",
-        (data.model_rate > 0).then(|| format!("{} Hz", data.model_rate)),
-    ));
+    if data.model_rate_assumed && data.model_rate > 0 {
+        lines.push(Line::from(vec![
+            label_span("Rate"),
+            ratatui::text::Span::styled(
+                format!("{} Hz, assumed: the file does not say", data.model_rate),
+                theme::WARNING,
+            ),
+        ]));
+    } else {
+        lines.push(field_line(
+            "Rate",
+            (data.model_rate > 0).then(|| format!("{} Hz", data.model_rate)),
+        ));
+    }
     lines.push(field_line(
         "Quality",
         Some(quality_label(data.model_quality_count)),

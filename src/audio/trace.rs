@@ -556,6 +556,8 @@ pub struct TraceHeader {
     pub period: u32,
     /// The requested number of periods.
     pub periods: Option<u32>,
+    /// How blocks moved: `RW`, `MMAP`, or one each way.
+    pub transfer: Option<String>,
     /// The process ID of nam-tui.
     pub pid: u32,
     /// The kernel thread ID of the audio thread, as `--metrics-json` reports.
@@ -666,6 +668,10 @@ impl<C: Clock> RingTrace<C> {
     pub fn rows(&self, mut header: TraceHeader) -> (TraceHeader, Vec<TraceRow>) {
         header.blocks = Some(self.blocks());
         header.stop = self.stop_reason();
+        if header.stop == StopReason::Restart {
+            // Read at the end of the session: that of the new configuration.
+            header.transfer = None;
+        }
         let rows = self
             .recorded()
             .iter()
@@ -751,6 +757,12 @@ pub fn trace_tsv(header: &TraceHeader, rows: &[TraceRow]) -> String {
     if let Some(periods) = header.periods {
         out.push_str(&format!("# periods={}\n", periods));
     }
+    if let Some(transfer) = &header.transfer {
+        out.push_str(&format!(
+            "# transfer={}\n",
+            clean_text(transfer, usize::MAX)
+        ));
+    }
     out.push_str(&format!("# pid={}\n", header.pid));
     out.push_str(&format!("# tid={}\n", header.tid));
     if let Some(kernel) = &header.kernel {
@@ -834,12 +846,19 @@ pub fn trace_summary(header: &TraceHeader, rows: &[TraceRow]) -> String {
             }
         }
     }
+    let transfer = header
+        .transfer
+        .as_deref()
+        .map_or_else(String::new, |transfer| {
+            format!(", {}", clean_text(transfer, usize::MAX))
+        });
     let mut out = format!(
-        "nam-tui trace: {} blocks, {:.1} s, period {} at {} Hz (budget {:.1} µs), {}\n",
+        "nam-tui trace: {} blocks, {:.1} s, period {} at {} Hz{} (budget {:.1} µs), {}\n",
         complete,
         seconds,
         header.period,
         header.rate,
+        transfer,
         budget_us,
         header.stop.message()
     );
@@ -1042,6 +1061,7 @@ pub fn parse_trace(
         Some((line, value)) => Some(parse_header_number(line, "periods", value)?),
         None => None,
     };
+    let transfer = header_field(&fields, "transfer").map(|(_, value)| value.to_string());
     let kernel = header_field(&fields, "kernel").map(|(_, value)| value.to_string());
     let clock_source = header_field(&fields, "clock_source").map(|(_, value)| value.to_string());
     let blocks = match header_field(&fields, "blocks") {
@@ -1105,6 +1125,7 @@ pub fn parse_trace(
             rate,
             period,
             periods,
+            transfer,
             pid,
             tid,
             kernel,
@@ -1488,6 +1509,17 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_leaves_the_transfer_out_of_the_header() {
+        let mut header = literal_header();
+        header.transfer = Some("MMAP".to_string());
+        let mut trace = ring(FakeClock::new(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]), 2);
+        mark_block(&mut trace, 128);
+        assert_eq!(trace.rows(header.clone()).0.transfer, header.transfer);
+        trace.reset();
+        assert_eq!(trace.rows(header).0.transfer, None);
+    }
+
+    #[test]
     fn ring_trace_reset_before_the_first_block_keeps_recording() {
         let mut trace = ring(FakeClock::new(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]), 2);
         trace.reset();
@@ -1675,6 +1707,7 @@ mod tests {
             rate: 48_000,
             period: 128,
             periods: Some(2),
+            transfer: None,
             pid: 4_242,
             tid: 12_345,
             kernel: Some("6.8.0-test".to_string()),
@@ -1808,6 +1841,20 @@ mod tests {
             trace_summary(&header, &rows),
             trace.summary(&literal_header())
         );
+    }
+
+    #[test]
+    fn the_transfer_is_written_read_back_and_shown() {
+        let trace = two_literal_blocks();
+        let mut header = literal_header();
+        header.transfer = Some("MMAP in, RW out".to_string());
+        let text = trace.tsv(&header);
+        assert!(text.contains("# periods=2\n# transfer=MMAP in, RW out\n# pid="));
+        let (read, rows) = parse_trace(&text).expect("a valid trace");
+        assert_eq!(read, header);
+        let summary = trace_summary(&read, &rows);
+        let expected = "period 128 at 48000 Hz, MMAP in, RW out (budget 2666.7 µs), ";
+        assert!(summary.contains(expected), "{summary}");
     }
 
     #[test]

@@ -2,59 +2,88 @@
 
 use std::sync::atomic::Ordering;
 
+use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::ListItem;
 
-use crate::rt::{HARDENING_AFFINITY, HARDENING_ALL, HARDENING_PM_QOS, HARDENING_THP};
+use crate::rt::{Hardening, HARDENING_AFFINITY, HARDENING_PM_QOS, HARDENING_THP};
 use crate::ui::{control_item, shorten, theme, App};
 
 use super::PageData;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Row {
+    Device,
+    Period,
+    Periods,
+    Buffer,
+    Channel,
+    Transfer,
+    RtPriority,
+    RealTime,
+    Hardening,
+    CpuSleep,
+}
+
+/// The lines of the page, from top to bottom.
+pub(crate) const ROWS: [Row; 10] = [
+    Row::Device,
+    Row::Period,
+    Row::Periods,
+    Row::Buffer,
+    Row::Channel,
+    Row::Transfer,
+    Row::RtPriority,
+    Row::RealTime,
+    Row::Hardening,
+    Row::CpuSleep,
+];
+
 pub(crate) fn items(app: &App) -> Vec<ListItem<'static>> {
-    vec![
-        control_item("Device", shorten(&app.device, 24), theme::VALUE, None),
-        control_item(
-            "Period",
-            format!("{} frames", app.period),
-            theme::VALUE,
-            None,
-        ),
-        control_item("Periods", format!("{}", app.periods), theme::VALUE, None),
-        control_item(
-            "Buffer",
-            format!("{} frames", app.buffer),
-            theme::VALUE,
-            None,
-        ),
-        control_item(
-            "Channel",
-            format!("{}", app.input_channel),
-            theme::VALUE,
-            None,
-        ),
-        control_item(
-            "RT priority",
-            format!("{}", app.rt_priority),
-            theme::VALUE,
-            None,
-        ),
-        control_item(
-            "Real-time",
-            if app.no_rt { "OFF" } else { "ON" }.to_string(),
-            if app.no_rt { theme::OFF } else { theme::ON },
-            None,
-        ),
-        control_item(
-            "Hardening",
-            if app.rt_hardening { "ON" } else { "OFF" }.to_string(),
-            if app.rt_hardening {
-                theme::WARNING_STRONG
-            } else {
-                theme::OFF
-            },
-            None,
-        ),
-    ]
+    ROWS.into_iter().map(|row| item(app, row)).collect()
+}
+
+fn item(app: &App, row: Row) -> ListItem<'static> {
+    let (label, value, style) = match row {
+        Row::Device => ("Device", shorten(&app.device, 24), theme::VALUE),
+        Row::Period => ("Period", format!("{} frames", app.period), theme::VALUE),
+        Row::Periods => ("Periods", app.periods.to_string(), theme::VALUE),
+        Row::Buffer => ("Buffer", format!("{} frames", app.buffer), theme::VALUE),
+        Row::Channel => ("Channel", app.input_channel.to_string(), theme::VALUE),
+        Row::Transfer => ("Transfer", app.transfer.label().to_string(), theme::VALUE),
+        Row::RtPriority => ("RT priority", app.rt_priority.to_string(), theme::VALUE),
+        Row::RealTime if app.no_rt => ("Real-time", "OFF".to_string(), theme::OFF),
+        Row::RealTime => ("Real-time", "ON".to_string(), theme::ON),
+        Row::Hardening => ("Hardening", hardening_text(app), hardening_style(app)),
+        Row::CpuSleep if app.hardening_applies() => {
+            ("CPU sleep", app.cpu_sleep.label().to_string(), theme::VALUE)
+        }
+        Row::CpuSleep => ("CPU sleep", "(needs Hardening)".to_string(), theme::MUTED),
+    };
+    control_item(label, value, style, None)
+}
+
+fn hardening_text(app: &App) -> String {
+    match (app.rt_hardening, app.auto_core) {
+        (Hardening::Auto, Some(expected)) => {
+            // The system may have refused the expected core.
+            let telemetry = &app.engine.telemetry;
+            let hardened = telemetry.rt_hardening.load(Ordering::Relaxed);
+            let running = usize::try_from(telemetry.rt_cpu.load(Ordering::Relaxed));
+            let cpu = running.ok().filter(|_| hardened).unwrap_or(expected);
+            format!("AUTO (on: CPU {cpu})")
+        }
+        (Hardening::Auto, None) => "AUTO (off: no isolated CPU)".to_string(),
+        (hardening, _) => hardening.label().to_string(),
+    }
+}
+
+fn hardening_style(app: &App) -> Style {
+    if app.hardening_applies() {
+        theme::WARNING_STRONG
+    } else {
+        theme::OFF
+    }
 }
 
 fn hardening_step_names(mask: u8) -> String {
@@ -75,14 +104,14 @@ fn hardening_step_names(mask: u8) -> String {
     }
 }
 
-/// The status field of the Audio page "Applied" line.  With hardening on every
-/// step is attempted, so no failure means every step succeeded.
+/// The status field of the Audio page "Applied" line.  With CPU sleep on
+/// `DEEP`, PM QoS is neither asked for nor named.
 fn applied_status(hardening: bool, succeeded: u8, failed: u8) -> String {
     if !hardening {
         return "off".to_string();
     }
     if failed == 0 {
-        return hardening_step_names(HARDENING_ALL);
+        return hardening_step_names(succeeded);
     }
     format!(
         "{} • failed: {} (see Log)",
@@ -124,7 +153,6 @@ fn rt_selection(app: &App) -> String {
 pub(crate) fn info_wrapped(app: &App, data: &PageData, width: usize) -> Vec<Line<'static>> {
     let telemetry = &app.engine.telemetry;
     vec![
-        Line::from("Device: Enter opens the duplex hw: PCMs."),
         Line::from(format!(
             "Target: {}  P{}  {} periods  B{}",
             shorten(&app.device, 18),
@@ -133,11 +161,12 @@ pub(crate) fn info_wrapped(app: &App, data: &PageData, width: usize) -> Vec<Line
             app.buffer
         )),
         Line::from(format!(
-            "Effective: P{}  B{}  ({} p.)  channel {}{}",
+            "Effective: P{}  B{}  ({} p.)  ch{}  •  {}{}",
             telemetry.period_frames.load(Ordering::Relaxed),
             telemetry.buffer_frames.load(Ordering::Relaxed),
             telemetry.periods.load(Ordering::Relaxed),
             telemetry.input_channel.load(Ordering::Relaxed),
+            telemetry.transfer_text(),
             data.audio_dirty
         )),
         Line::from(format!(
@@ -187,6 +216,14 @@ mod tests {
         assert_eq!(
             applied_status(true, HARDENING_ALL, 0),
             "THP/PM QoS/affinity"
+        );
+    }
+
+    #[test]
+    fn applied_status_leaves_out_a_step_that_was_not_asked_for() {
+        assert_eq!(
+            applied_status(true, HARDENING_THP | HARDENING_AFFINITY, 0),
+            "THP/affinity"
         );
     }
 

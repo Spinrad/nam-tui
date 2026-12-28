@@ -1,21 +1,21 @@
 # nam-tui
 
-**Minimal TUI for nam-rs, straight to ALSA.**
+**Minimal TUI for NeuralAmpModeler-rs, straight to ALSA.**
 *Chasing latency with an army of bots and zero illusions.*
 
 [![CI](https://github.com/Spinrad/nam-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/Spinrad/nam-tui/actions/workflows/ci.yml)
 [![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
 [![Stable: 0.3.0](https://img.shields.io/badge/stable-0.3.0-brightgreen.svg)](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0)
-[![Pre-release: 0.4.0-dev.2](https://img.shields.io/badge/pre--release-0.4.0--dev.2-orange.svg)](https://github.com/Spinrad/nam-tui/releases/tag/v0.4.0-dev.2)
+[![Pre-release: 0.4.0-dev.3](https://img.shields.io/badge/pre--release-0.4.0--dev.3-orange.svg)](https://github.com/Spinrad/nam-tui/releases/tag/v0.4.0-dev.3)
 
 nam-tui plays [Neural Amp
 Modeler](https://github.com/sdatkinson/neural-amp-modeler) models in a Linux
 terminal. It runs the
-[NeuralAmpModeler-rs](https://github.com/fabiohl/NeuralAmpModeler-rs) engine
-(nam-rs for short) on a real-time thread and talks to the sound card directly
-through ALSA (`hw:`), with no JACK, PipeWire or PulseAudio in between. The goal
-is a small, measurable guitar processor that exposes the engine's options and
-the Linux real-time settings around it.
+[NeuralAmpModeler-rs](https://github.com/fabiohl/NeuralAmpModeler-rs) engine on a
+real-time thread and talks to the sound card directly through ALSA (`hw:`), with
+no JACK, PipeWire or PulseAudio in between. The goal is a small, measurable
+guitar processor that exposes the engine's options and the Linux real-time
+settings around it.
 
 nam-tui is a learning project: a way to understand real-time audio, Linux
 scheduling, Neural Amp Modeler and Rust by building a guitar processor that aims
@@ -35,16 +35,17 @@ What is checked, and how to check it again: [How we know it works](docs/engineer
 
 | Version | Channel | What's in it | Files |
 |---|---|---|---|
-| [**0.4.0-dev.2**](https://github.com/Spinrad/nam-tui/releases/tag/v0.4.0-dev.2) "Der Finne" | Pre-release (beta) | Two noise gates that leave your pick attack alone and set themselves above your noise, output modes, and the peak of your guitar at the interface and at the model. With the new cabinet of dev.1: no latency, `.nam` cabinets, IRs one arrow key away. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.4.0-dev.2/nam-tui-0.4.0-dev.2-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.4.0-dev.2/nam-tui-0.4.0-dev.2-linux-x86_64.tar.gz.sha256) |
+| [**0.4.0-dev.3**](https://github.com/Spinrad/nam-tui/releases/tag/v0.4.0-dev.3) "Der Finne" | Pre-release (beta) | A kernel started for real-time audio is noticed and used, with nothing to type; a cooler CPU for the same wake-ups; MMAP transfers; a benchmark that runs where you play. With the noise gates of dev.2 and the cabinet without latency of dev.1. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.4.0-dev.3/nam-tui-0.4.0-dev.3-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.4.0-dev.3/nam-tui-0.4.0-dev.3-linux-x86_64.tar.gz.sha256) |
 | [**0.3.0**](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0) "Finländaren" | Stable | No more clicks when you change the cabinet IR, sessions that survive an unplugged card, a file browser, a System page that reads your kernel, and latency measured instead of guessed. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0/nam-tui-0.3.0-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0/nam-tui-0.3.0-linux-x86_64.tar.gz.sha256) |
 
 **0.3.0** is the one to take, and the quickest way to find out what your kernel
-really thinks of you: the quick start below installs it. **0.4.0-dev.2** is for
+really thinks of you: the quick start below installs it. **0.4.0-dev.3** is for
 those who want the new cabinet and the new gates now. The pages in `docs/`
 follow it; for 0.3.0, read [its
 own](https://github.com/Spinrad/nam-tui/blob/v0.3.0/README.md). What changed is
-in the [changelog](CHANGELOG.md), and older versions are on the [releases
-page](https://github.com/Spinrad/nam-tui/releases).
+in the [changelog](CHANGELOG.md). What we know to be wrong, in 0.3.0 too, is in
+the [known issues](docs/troubleshooting.md#known-issues). Older versions are on
+the [releases page](https://github.com/Spinrad/nam-tui/releases).
 
 ## Screenshots
 
@@ -186,6 +187,7 @@ To build it yourself, see [Build from source](docs/install.md#build-from-source)
   archive, build from source
 - [Using nam-tui](docs/usage.md): first start, pages and keys, model gains,
   command-line options
+- [Every option](docs/options.md): the complete list, for reference
 - [Measuring](docs/measure.md): system check, smallest period, real latency,
   benchmark, trace
 - [Measured results](docs/results.md): latency, CPU load and where the time goes,

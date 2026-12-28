@@ -17,11 +17,14 @@ use crate::nam::manager::publish_facts;
 use crate::shared::{split_queues, AudioQueues};
 use crate::system::{Permission, Scope, Status, SystemCheck};
 use crate::telemetry::{EngineState, ModelState};
+use crate::ui::pages::audio;
 use crate::ui::pages::dsp::{rows, Row};
-use crate::ui::widgets::wrapped_lines;
+use crate::ui::widgets::{wrapped_lines, CONTROL_LABEL_WIDTH};
 use neural_amp_modeler_rs::common::params::SlimOverride;
 use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
+use ratatui::widgets::{List, Widget};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Mutex, OnceLock};
@@ -340,11 +343,15 @@ fn write_screen_captures() {
         .telemetry
         .rt_isolated
         .store(true, Ordering::Relaxed);
-    app.rt_hardening = true;
+    app.rt_hardening = Hardening::On;
     app.engine
         .telemetry
         .rt_hardening
         .store(true, Ordering::Relaxed);
+    app.engine
+        .telemetry
+        .rt_hardening_succeeded
+        .store(crate::rt::HARDENING_ALL, Ordering::Relaxed);
     app.engine.telemetry.rt_reason.write(b"isolated core");
     app.engine.telemetry.rt_housekeeping.write(b"0-1");
     app.engine.telemetry.mlock.store(true, Ordering::Relaxed);
@@ -475,6 +482,64 @@ fn level_bar_is_bounded_and_shows_signal() {
     assert_eq!(level_bar(1.0).chars().filter(|c| *c == '#').count(), 10);
     assert_eq!(level_db(0.0), "—");
     assert_eq!(level_db(1.0), "+0.0");
+}
+
+/// The name of each page of settings, with the labels of all its lines as the
+/// screen shows them.
+pub(crate) fn page_lines() -> Vec<(&'static str, Vec<String>)> {
+    let app = test_app();
+    app.engine.controls.set_gate_kind(GateKind::NamTui);
+    app.engine.controls.set_gate_release_auto(true);
+    let pages = Page::ALL.into_iter().filter_map(|page| {
+        let items = match page {
+            Page::Amp => pages::amp::items(&app),
+            Page::Dsp => pages::dsp::items(&app),
+            Page::Cabinet => pages::cabinet::items(&app),
+            Page::Audio => pages::audio::items(&app),
+            Page::Model => pages::model::items(),
+            // Files to load, and facts to read.
+            Page::Presets | Page::System => return None,
+        };
+        Some((page, items))
+    });
+    let labels = pages.map(|(page, items)| {
+        let area = Rect::new(0, 0, CONTROL_LABEL_WIDTH as u16, items.len() as u16);
+        let mut buffer = Buffer::empty(area);
+        Widget::render(List::new(items), area, &mut buffer);
+        let label = |y| {
+            let cells = (0..area.width).map(|x| buffer[(x, y)].symbol());
+            cells.collect::<String>().trim_end().to_string()
+        };
+        (page.label(), (0..area.height).map(label).collect())
+    });
+    labels.collect()
+}
+
+#[test]
+fn the_switches_show_their_state() {
+    let mut app = test_app();
+    for on in [true, false] {
+        let state = if on { "ON" } else { "OFF" };
+        app.no_rt = !on;
+        app.rt_hardening = if on { Hardening::On } else { Hardening::Off };
+        app.engine.controls.set_cab_enabled(on);
+        for (page, label) in [
+            (Page::Audio, "Real-time"),
+            (Page::Audio, "Hardening"),
+            (Page::Cabinet, "Cabinet"),
+        ] {
+            app.page = page;
+            let line = format!("{label:<CONTROL_LABEL_WIDTH$}{state} ");
+            let text = render_size(&mut app, 120, 40);
+            assert!(text.contains(&line), "missing {line:?} in\n{text}");
+        }
+    }
+}
+
+/// The position of a line of the Audio page.
+fn audio_line(row: audio::Row) -> usize {
+    let position = audio::ROWS.iter().position(|other| *other == row);
+    position.unwrap_or_else(|| panic!("no {row:?} line"))
 }
 
 /// Goes to a line of the DSP page; ours is the gate with every line.
@@ -1114,6 +1179,23 @@ fn wrap_segments_splits_at_field_separators() {
     assert!(wrap_segments(&[], 10).is_empty());
 }
 
+/// Every setting of the Audio page shows, whatever the session has to say.
+#[test]
+fn the_audio_page_shows_every_line_at_100_by_30() {
+    let mut app = worst_case_audio_app();
+    app.page = Page::Audio;
+    let text = render_size(&mut app, 100, 30);
+    for (page, lines) in page_lines() {
+        for line in lines.iter().filter(|_| page == Page::Audio.label()) {
+            assert!(
+                text.contains(&format!(" {line:<CONTROL_LABEL_WIDTH$}")),
+                "{line} in\n{text}"
+            );
+        }
+    }
+    assert!(text.contains("Applied: "), "{text}");
+}
+
 fn worst_case_audio_app() -> App {
     let mut app = screen_app("audio");
     app.device = "hw:CARD=LongCardXYZ".to_string();
@@ -1121,13 +1203,17 @@ fn worst_case_audio_app() -> App {
     app.periods = 8;
     app.buffer = 8192;
     app.audio_dirty = true;
-    app.rt_hardening = true;
+    app.rt_hardening = Hardening::On;
     let telemetry = &app.engine.telemetry;
     telemetry.period_frames.store(1024, Ordering::Relaxed);
     telemetry.buffer_frames.store(8192, Ordering::Relaxed);
     telemetry.periods.store(8, Ordering::Relaxed);
     telemetry.input_channel.store(0, Ordering::Relaxed);
     telemetry.rt_hardening.store(true, Ordering::Relaxed);
+    let every_step = crate::rt::HARDENING_ALL;
+    telemetry
+        .rt_hardening_succeeded
+        .store(every_step, Ordering::Relaxed);
     telemetry.rt_cpu.store(1023, Ordering::Relaxed);
     telemetry.rt_tid.store(4194304, Ordering::Relaxed);
     telemetry.rt_sched_err.store(-1, Ordering::Relaxed);
@@ -1173,7 +1259,7 @@ fn audio_page_names_hardening_once() {
 #[test]
 fn audio_panel_reports_the_session_hardening_flag() {
     let mut app = screen_app("audio");
-    app.rt_hardening = true;
+    app.rt_hardening = Hardening::On;
     app.engine
         .telemetry
         .rt_hardening
@@ -1249,9 +1335,7 @@ fn audio_page_edits_rt_and_latency() {
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
     assert_eq!(app.period, 192);
-    for _ in 0..4 {
-        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    }
+    app.selected_control = audio_line(audio::Row::RtPriority);
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
     assert_eq!(app.rt_priority, 75);
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
@@ -1259,7 +1343,7 @@ fn audio_page_edits_rt_and_latency() {
     assert!(app.no_rt);
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(app.rt_hardening);
+    assert_eq!(app.rt_hardening, Hardening::On);
     app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
     let pending = lock(&app.engine.pending_config)
         .take()
@@ -1267,7 +1351,7 @@ fn audio_page_edits_rt_and_latency() {
     assert_eq!(pending.period, 192);
     assert_eq!(pending.rt_priority, 75);
     assert!(pending.no_rt);
-    assert!(pending.rt_hardening);
+    assert_eq!(pending.rt_hardening, Hardening::On);
 }
 
 #[test]
@@ -1659,30 +1743,68 @@ fn normalize_reloads_the_ir_or_stays_as_it_is() {
 }
 
 #[test]
-fn arrows_toggle_hardening_like_real_time() {
+fn arrows_step_hardening_both_ways() {
     let mut app = test_app();
     for _ in 0..3 {
         app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     }
     assert_eq!(app.page, Page::Audio);
-    app.selected_control = 6;
+    app.selected_control = audio_line(audio::Row::RealTime);
     let real_time = app.no_rt;
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
     assert_eq!(app.no_rt, !real_time);
     assert!(app.audio_dirty);
-    app.selected_control = 7;
-    let hardening = app.rt_hardening;
-    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-    assert_eq!(app.rt_hardening, !hardening);
-    assert!(app.audio_dirty);
-    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-    assert_eq!(app.rt_hardening, hardening);
-    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    app.selected_control = audio_line(audio::Row::Hardening);
+    for (key, hardening) in [
+        (KeyCode::Right, Hardening::On),
+        (KeyCode::Right, Hardening::Off),
+        (KeyCode::Right, Hardening::Auto),
+        (KeyCode::Left, Hardening::Off),
+        (KeyCode::Left, Hardening::On),
+    ] {
+        app.audio_dirty = false;
+        app.handle_key(KeyEvent::new(key, KeyModifiers::NONE));
+        assert_eq!(app.rt_hardening, hardening);
+        assert!(app.audio_dirty);
+        let status = format!("Hardening: {} (press a to apply)", hardening.label());
+        assert_eq!(app.status, status);
+    }
     app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
-    let pending = lock(&app.engine.pending_config)
-        .take()
-        .expect("pending config");
-    assert_eq!(pending.rt_hardening, !hardening);
+    let pending = lock(&app.engine.pending_config).take();
+    assert_eq!(pending.expect("pending").rt_hardening, Hardening::On);
+}
+
+/// `AUTO` says what it does on this machine, and CPU sleep follows.
+#[test]
+fn automatic_hardening_names_the_core_or_the_reason() {
+    let mut app = test_app();
+    app.page = Page::Audio;
+    app.rt_hardening = Hardening::Auto;
+    app.auto_core = None;
+    app.selected_control = audio_line(audio::Row::Hardening);
+    let text = render_size(&mut app, 80, 24);
+    assert!(text.contains("AUTO (off: no isolated CPU)"), "{text}");
+    app.selected_control = audio_line(audio::Row::CpuSleep);
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.status, "CPU sleep: turn Hardening on first.");
+
+    app.auto_core = Some(6);
+    let text = render_size(&mut app, 120, 40);
+    assert!(
+        text.contains("Hardening        AUTO (on: CPU 6) "),
+        "{text}"
+    );
+    assert!(text.contains("CPU sleep        LIGHT "), "{text}");
+
+    // The core that the session really got.
+    let telemetry = &app.engine.telemetry;
+    telemetry.rt_cpu.store(4, Ordering::Relaxed);
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("AUTO (on: CPU 6) "), "{text}");
+    let telemetry = &app.engine.telemetry;
+    telemetry.rt_hardening.store(true, Ordering::Relaxed);
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("AUTO (on: CPU 4) "), "{text}");
 }
 
 #[test]
@@ -1737,6 +1859,24 @@ fn minimum_size_stays_readable() {
     assert!(!text.contains("Terminal too small"));
 }
 
+/// What the session runs with: each switch away from its default.
+fn running_switches() -> crate::shared::EngineConfig {
+    crate::shared::EngineConfig {
+        device: "hw:2,0".to_string(),
+        period: 256,
+        buffer: 512,
+        rate: 48_000,
+        input_channel: 1,
+        rt_priority: 70,
+        no_rt: true,
+        rt_hardening: Hardening::On,
+        cpu_sleep: CpuSleep::Deep,
+        transfer: Transfer::Mmap,
+        rt_cpu: None,
+        initial_model: None,
+    }
+}
+
 #[test]
 fn rollback_sync_clears_the_flag_and_refreshes_audio_fields() {
     let (mut app, _audio) = test_app_with_queues();
@@ -1757,6 +1897,7 @@ fn rollback_sync_clears_the_flag_and_refreshes_audio_fields() {
         .rt_priority
         .store(70, Ordering::Relaxed);
     *lock(&app.engine.active_device) = "hw:2,0".to_string();
+    *lock(&app.engine.active_config) = Some(running_switches());
     app.engine.rollback.store(true, Ordering::Release);
     app.period = 128;
     app.buffer = 256;
@@ -1769,6 +1910,10 @@ fn rollback_sync_clears_the_flag_and_refreshes_audio_fields() {
     assert_eq!(app.periods, 2);
     assert_eq!(app.input_channel, 1);
     assert_eq!(app.device, "hw:2,0");
+    assert!(app.no_rt);
+    assert_eq!(app.rt_hardening, Hardening::On);
+    assert_eq!(app.cpu_sleep, CpuSleep::Deep);
+    assert_eq!(app.transfer, Transfer::Mmap);
     assert!(!app.audio_dirty);
 }
 
@@ -2055,7 +2200,7 @@ fn load_preset_applies_every_field() {
         input_channel: 3,
         rt_priority: 80,
         no_rt: true,
-        rt_hardening: true,
+        hardening: Some(Hardening::On),
         device: "hw:9,0".to_string(),
         input_db: -3.5,
         gate_enabled: true,
@@ -2077,7 +2222,7 @@ fn load_preset_applies_every_field() {
     assert_eq!(app.input_channel, 3);
     assert_eq!(app.rt_priority, 80);
     assert!(app.no_rt);
-    assert!(app.rt_hardening);
+    assert_eq!(app.rt_hardening, Hardening::On);
     assert_eq!(app.device, "hw:9,0");
     assert!(app.audio_dirty);
     assert_eq!(app.engine.controls.input_db(), -3.5);
@@ -2089,6 +2234,148 @@ fn load_preset_applies_every_field() {
     );
     assert!(matches!(audio.cab_requests.pop(), Some(CabCommand::Clear)));
     assert!(audio.commands.pop().is_none());
+}
+
+#[test]
+fn a_preset_from_before_these_options_keeps_the_current_ones() {
+    let dir = TempDir::new("preset-options");
+    let newer = Settings::default();
+    let older = Settings {
+        hardening: None,
+        cpu_sleep: None,
+        transfer: None,
+        ..Settings::default()
+    };
+    for (name, settings) in [("a-newer", newer), ("b-older", older)] {
+        settings
+            .save_preset(Some(dir.path()), name)
+            .expect("save preset");
+    }
+    let (mut app, _audio, _ir_dir) = app_with_presets(dir.path());
+    app.transfer = Transfer::Mmap;
+    app.cpu_sleep = CpuSleep::Deep;
+    app.rt_hardening = Hardening::On;
+    app.load_preset(1);
+    assert_eq!(app.rt_hardening, Hardening::On);
+    assert_eq!(app.transfer, Transfer::Mmap);
+    assert_eq!(app.cpu_sleep, CpuSleep::Deep);
+    app.load_preset(0);
+    assert_eq!(app.rt_hardening, Hardening::Auto);
+    assert_eq!(app.transfer, Transfer::Rw);
+    assert_eq!(app.cpu_sleep, CpuSleep::Light);
+}
+
+#[test]
+fn transfer_changes_with_the_arrows_and_enter_and_waits_for_a() {
+    let mut app = test_app();
+    app.page = Page::Audio;
+    app.selected_control = audio_line(audio::Row::Transfer);
+    for (key, transfer) in [
+        (KeyCode::Right, Transfer::Mmap),
+        (KeyCode::Left, Transfer::Rw),
+        (KeyCode::Enter, Transfer::Mmap),
+    ] {
+        app.audio_dirty = false;
+        app.handle_key(KeyEvent::new(key, KeyModifiers::NONE));
+        assert_eq!(app.transfer, transfer);
+        assert!(app.audio_dirty);
+        let status = format!("Transfer: {} (press a to apply)", transfer.label());
+        assert_eq!(app.status, status);
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+    let pending = lock(&app.engine.pending_config).take();
+    assert_eq!(pending.expect("pending").transfer, Transfer::Mmap);
+    assert_eq!(app.current_settings().transfer, Some(Transfer::Mmap));
+}
+
+#[test]
+fn cpu_sleep_steps_both_ways_and_needs_hardening() {
+    let mut app = test_app();
+    app.page = Page::Audio;
+    app.selected_control = audio_line(audio::Row::CpuSleep);
+    app.rt_hardening = Hardening::Off;
+    app.audio_dirty = false;
+    let text = render_size(&mut app, 120, 40);
+    assert!(
+        text.contains("CPU sleep        (needs Hardening)"),
+        "{text}"
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.cpu_sleep, CpuSleep::Light);
+    assert_eq!(app.status, "CPU sleep: turn Hardening on first.");
+    assert!(!app.audio_dirty);
+
+    app.rt_hardening = Hardening::On;
+    for (key, sleep) in [
+        (KeyCode::Right, CpuSleep::Deep),
+        (KeyCode::Right, CpuSleep::None),
+        (KeyCode::Left, CpuSleep::Deep),
+        (KeyCode::Left, CpuSleep::Light),
+        (KeyCode::Enter, CpuSleep::Deep),
+    ] {
+        app.audio_dirty = false;
+        app.handle_key(KeyEvent::new(key, KeyModifiers::NONE));
+        assert_eq!(app.cpu_sleep, sleep);
+        assert!(app.audio_dirty);
+        let status = format!("CPU sleep: {} (press a to apply)", sleep.label());
+        assert_eq!(app.status, status);
+    }
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("CPU sleep        DEEP "), "{text}");
+    app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+    let pending = lock(&app.engine.pending_config).take();
+    assert_eq!(pending.expect("pending").cpu_sleep, CpuSleep::Deep);
+    assert_eq!(app.current_settings().cpu_sleep, Some(CpuSleep::Deep));
+}
+
+#[test]
+fn a_command_line_cpu_sleep_or_transfer_is_saved_only_once_changed() {
+    let config = Config {
+        cpu_sleep: CpuSleep::None,
+        transfer: Transfer::Mmap,
+        cli_overrides: CliOverrides {
+            cpu_sleep: true,
+            transfer: true,
+            ..CliOverrides::default()
+        },
+        ..Config::default()
+    };
+    let mut app = app_with_cli(Settings::default(), config);
+    assert_eq!(app.transfer, Transfer::Mmap);
+    assert_eq!(app.cpu_sleep, CpuSleep::None);
+    let saved = app.current_settings();
+    assert_eq!(saved.transfer, Some(Transfer::Rw));
+    assert_eq!(saved.cpu_sleep, Some(CpuSleep::Light));
+    // Another value, then the same as on the command line: a choice now.
+    for (transfer, sleep) in [
+        (Transfer::Rw, CpuSleep::Deep),
+        (Transfer::Mmap, CpuSleep::None),
+    ] {
+        app.transfer = transfer;
+        app.cpu_sleep = sleep;
+        app.audio_dirty = true;
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        let saved = app.current_settings();
+        assert_eq!(saved.transfer, Some(transfer));
+        assert_eq!(saved.cpu_sleep, Some(sleep));
+    }
+}
+
+#[test]
+fn the_audio_page_says_which_transfer_each_stream_got() {
+    let mut app = screen_app("audio");
+    for (capture, playback, text) in [
+        (false, false, "RW"),
+        (true, true, "MMAP"),
+        (true, false, "MMAP in, RW out"),
+        (false, true, "RW in, MMAP out"),
+    ] {
+        let telemetry = &app.engine.telemetry;
+        telemetry.capture_mmap.store(capture, Ordering::Relaxed);
+        telemetry.playback_mmap.store(playback, Ordering::Relaxed);
+        let screen = render_size(&mut app, 120, 40);
+        assert!(screen.contains(&format!("ch0  •  {text} ")), "{screen}");
+    }
 }
 
 #[test]
@@ -4397,7 +4684,7 @@ fn each_command_line_field_keeps_the_saved_value() {
         input_channel: 3,
         rt_priority: 80,
         no_rt: false,
-        rt_hardening: false,
+        hardening: Some(Hardening::Off),
         ..Settings::default()
     };
     let config = Config {
@@ -4406,7 +4693,7 @@ fn each_command_line_field_keeps_the_saved_value() {
         input_channel: 1,
         rt_priority: 55,
         no_rt: true,
-        rt_hardening: true,
+        rt_hardening: Hardening::On,
         cli_overrides: CliOverrides {
             period: true,
             buffer: true,
@@ -4430,6 +4717,7 @@ fn each_command_line_field_keeps_the_saved_value() {
     assert_eq!(saved.input_channel, 3, "input channel");
     assert_eq!(saved.rt_priority, 80, "RT priority");
     assert!(!saved.rt_hardening, "RT hardening");
+    assert_eq!(saved.hardening, Some(Hardening::Off), "hardening");
     assert!(!saved.no_rt, "no RT");
 }
 
@@ -4453,9 +4741,7 @@ fn a_real_time_change_in_the_interface_is_saved() {
         app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     }
     assert_eq!(app.page, Page::Audio);
-    for _ in 0..6 {
-        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    }
+    app.selected_control = audio_line(audio::Row::RealTime);
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert!(!app.no_rt, "Real-time must be on after the toggle");
     app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
@@ -4496,7 +4782,12 @@ fn a_running_session_saves_the_negotiated_audio_values() {
     app.buffer = 256;
     app.input_channel = 0;
     app.rt_priority = 70;
+    *lock(&app.engine.active_config) = Some(running_switches());
     let saved = app.current_settings();
+    assert!(saved.no_rt && saved.rt_hardening, "running switches");
+    assert_eq!(saved.hardening, Some(Hardening::On), "running hardening");
+    assert_eq!(saved.cpu_sleep, Some(CpuSleep::Deep), "running CPU sleep");
+    assert_eq!(saved.transfer, Some(Transfer::Mmap), "running transfer");
     assert_eq!(saved.period, 192, "negotiated period");
     assert_eq!(saved.buffer, 768, "negotiated buffer");
     assert_eq!(saved.input_channel, 2, "negotiated input channel");
@@ -4702,7 +4993,7 @@ fn cli_values_stay_out_of_settings_until_another_value_is_applied() {
     app.change_period(1.0, false);
     assert_eq!(app.period, 96);
     app.page = Page::Audio;
-    app.selected_control = 5;
+    app.selected_control = audio_line(audio::Row::RtPriority);
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
     assert_eq!(app.rt_priority, 60);
 
@@ -5333,7 +5624,7 @@ fn every_page_reports_the_controls_it_draws() {
             Page::Dsp => super::pages::dsp::items(&app).len(),
             Page::Cabinet => super::pages::cabinet::items(&app).len(),
             Page::Audio => super::pages::audio::items(&app).len(),
-            Page::Model => super::pages::model::items(&app).len(),
+            Page::Model => super::pages::model::items().len(),
             Page::Presets => super::pages::presets::items(&app).len(),
             Page::System => super::pages::system::selectable_count(app.system_report.as_ref()),
         };
@@ -6153,6 +6444,26 @@ fn model_details_without_metadata_say_so() {
     assert!(text.contains("  Format        .nam"), "{text}");
     assert!(text.contains("  Quality       fixed"), "{text}");
     assert!(!text.contains("  Name          "), "{text}");
+}
+
+#[test]
+fn the_model_page_says_when_the_rate_is_assumed() {
+    let mut app = screen_app("model");
+    let telemetry = &app.engine.telemetry;
+    telemetry.model_rate_assumed.store(true, Ordering::Relaxed);
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("•  48000 Hz, assumed"), "{text}");
+
+    app.details_open = true;
+    let line = "  Rate          48000 Hz, assumed: the file does not say";
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains(line), "{text}");
+
+    // No rate at all: nothing was assumed.
+    let telemetry = &app.engine.telemetry;
+    telemetry.model_sample_rate.store(0, Ordering::Relaxed);
+    let text = render_size(&mut app, 120, 40);
+    assert!(text.contains("  Rate          unknown"), "{text}");
 }
 
 #[test]
@@ -7964,7 +8275,7 @@ fn audio_channel_arrows_step_by_one_and_clamp() {
 fn audio_rt_priority_arrows_use_steps_direction_and_bounds() {
     let mut app = test_app();
     app.page = Page::Audio;
-    app.selected_control = 5;
+    app.selected_control = audio_line(audio::Row::RtPriority);
     app.adjust_page(1.0, KeyModifiers::NONE);
     assert_eq!(app.rt_priority, 75);
     assert!(app.audio_dirty);

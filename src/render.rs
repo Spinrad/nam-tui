@@ -14,7 +14,7 @@ use neural_amp_modeler_rs::common::spsc::RtStatusFlags;
 use neural_amp_modeler_rs::dsp::utils::DelayLine;
 use neural_amp_modeler_rs::prelude::*;
 
-use crate::alsa::pcm::{SampleFormat, StreamConfig};
+use crate::alsa::pcm::{SampleFormat, StreamConfig, Transfer};
 use crate::audio::buffers::Buffers;
 use crate::audio::cab::{build_cab_convolver, CabConvolver, CabSlot};
 use crate::audio::engine::BlockProcessor;
@@ -223,6 +223,7 @@ pub fn render_wav(options: &RenderOptions) -> Result<RenderReport> {
         period: options.period,
         buffer: options.period.saturating_mul(2),
         periods: 2,
+        transfer: Transfer::Rw,
     };
 
     let frames = input.samples.len();

@@ -1,9 +1,9 @@
 [package]
 name = "nam-tui"
-version = "0.4.0-dev.2"
+version = "0.4.0-dev.3"
 edition = "2021"
 rust-version = "1.99"
-description = "Minimal TUI for nam-rs, straight to ALSA. Chasing latency."
+description = "Minimal TUI for NeuralAmpModeler-rs, straight to ALSA. Chasing latency."
 authors = ["Vincent Bonnevialle"]
 repository = "https://github.com/Spinrad/nam-tui"
 license = "BSD-3-Clause"

@@ -2,7 +2,7 @@
 
 [Check the system](#check-the-system) · [Find the period](#find-the-period) ·
 [Measure the latency](#measure-the-latency) · [Benchmark](#benchmark) ·
-[Metrics](#metrics) · [Trace](#trace)
+[Metrics](#metrics) · [Trace](#trace) · [RW or MMAP](#rw-or-mmap)
 
 nam-tui comes with its own measuring tools, so that a setting is kept because it
 works on your machine, not because a forum said so. In the examples, replace
@@ -22,7 +22,7 @@ a recommendation. `--check --json` prints the same report as JSON.
 
 The **System** page shows it inside nam-tui, with the lines that need a running
 session. Both only read: nam-tui never writes your system's configuration. With
-`--rt-hardening`, it does ask for a low CPU wake-up latency (PM QoS) and turns
+hardening, it does ask for a low CPU wake-up latency (PM QoS) and turns
 transparent huge pages off for itself, only while it runs. The bots asked for
 more. We said *non*.
 
@@ -94,12 +94,20 @@ reports the median, minimum and worst-pass cost per sample and the share of the
 block budget. `scripts/bench.sh`, from a source checkout, builds a release
 binary, runs `perf stat` when it is allowed and writes timestamped JSON files.
 In a release archive from 0.3.0-dev.4, `./run-bench.sh` runs the archive's
-binary with the options you give it, such as `--model model.nam`, and writes
-`bench-<UTC time>.json` in the current directory.
+binary, with hardening like `run.sh`, with the options you give it, such as
+`--model model.nam`, and writes `bench-<UTC time>.json` in the current directory.
 
-`--bench-cpu N` runs the benchmark on one CPU. The JSON report gives the speed
-of that CPU (`cpu_cur_freq_khz`): look at it before you compare two reports, as
-[a slowed-down CPU](results.md#when-the-cpu-gives-up) changes everything.
+The benchmark takes the place of a session: with
+[hardening](usage.md#real-time), the core that the audio thread would take and
+the same limit on CPU sleep; without, the CPU that Linux chooses. It says which
+one before it starts, and `--bench-cpu N` chooses another.
+
+The JSON report keeps these conditions, and the speed of that CPU: at the end, at
+its lowest and at most (`cpu_cur_freq_khz`, `cpu_lowest_freq_khz`,
+`cpu_max_freq_khz`). nam-tui warns when the CPU went down to less than half its
+speed, as [a slowed-down CPU](results.md#when-the-cpu-gives-up) changes
+everything, and when another nam-tui is playing. A speed of 0 is one that the
+system does not give, as for a CPU in `nohz_full=`.
 
 ## Metrics
 
@@ -153,3 +161,35 @@ While a session records a trace, the title of the screen shows `TRACE`, then
 `TRACE full` when the buffer is full, or `TRACE stopped` after an audio restart.
 The Log view (`l`) says where the file will be written; nam-tui writes it when
 it quits.
+
+## RW or MMAP
+
+Transfer, on the Audio page or with `--transfer`, chooses how blocks go to and
+from the card. The sound is the same, sample for sample.
+
+- `RW`, the default: nam-tui asks the kernel to copy each block, with a system
+  call each time.
+- `MMAP`: the card's buffer is mapped in nam-tui's memory, and nam-tui copies the
+  block itself. If the card refuses, nam-tui says so and uses `RW`.
+
+MMAP has a reputation. Before writing it, we read what the kernel and alsa-lib
+do, and lowered our expectations. A little too much, it turned out:
+
+- **It cannot lower the latency.** A block still waits for its period, the buffer
+  and the USB transfer. MMAP only saves some work of the CPU.
+- **It saves CPU time.** On our card, at 32 frames, a block takes 43 µs of work
+  instead of 53, out of the 667 it has ([the figures](results.md#rw-or-mmap)).
+- **On a USB card, one system call stays.** In its low-latency mode, the default,
+  the driver (`snd-usb-audio`) asks to be told of each write, and only a system
+  call can do that. To read and write a block, `RW` makes three, `MMAP` one.
+- Another kind of card may gain more. We have not tried one.
+
+To know what it does on yours, record a trace of each, with nothing else changed:
+
+```sh
+nam-tui --device <CARD> --headless --duration 12 --transfer rw --trace rw.tsv
+nam-tui --device <CARD> --headless --duration 12 --transfer mmap --trace mmap.tsv
+```
+
+The first line of each report says which transfer the card accepted. Compare the
+`read`, `write` and `busy` lines, then the xruns of a longer session.

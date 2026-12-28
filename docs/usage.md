@@ -144,6 +144,10 @@ it, what was measured at load, and the calibration applied, in a Details panel
 that scrolls. The model's cost is shown as a share of the audio block. When the
 file declares nothing, the page says so instead of guessing.
 
+A `.nam` file that does not declare its sample rate is played at 48 kHz, and the
+page says `48000 Hz, assumed`. If the model was captured at another rate, its
+tone is off, and only the person who made it can tell.
+
 The model selector shows the declared metadata of the highlighted file before
 you load it, when the terminal has room for it (from 39 rows). Text that comes
 from a model file is cleaned before it is displayed, so a creative metadata
@@ -188,8 +192,9 @@ when you change guitar, pickup or the gain of the interface.
 
 Gate type chooses between two gates, each with its own threshold:
 
-- `NAM-RS`, the gate of NeuralAmpModeler-rs, applied after the amp. It turns the
-  sound down more and more as the guitar falls below the threshold. Soft on
+- `NAM-RS`, the gate of NeuralAmpModeler-rs, applied after the amp. (The name is
+  only short for the engine: the `nam-rs` crate is another project.) It turns
+  the sound down more and more as the guitar falls below the threshold. Soft on
   notes that die away, and nothing else to set.
 - `NAM-TUI`, our own. It opens, waits and closes, quicker than the other when
   you stop, and everything can be set:
@@ -251,10 +256,28 @@ seconds, and read it:
 ## Real time
 
 With the [permissions](install.md#real-time-permissions) in place, the audio
-thread runs under SCHED_FIFO with its memory locked. `--rt-hardening` adds more
-through NeuralAmpModeler-rs (nam-rs): audio core selection and pinning, PM QoS,
-transparent huge pages off. The Audio page shows which of these steps the
-session actually got. `--rt-cpu N` chooses the audio core yourself.
+thread runs under SCHED_FIFO with its memory locked. Hardening, on the Audio
+page, adds more through NeuralAmpModeler-rs: audio core selection and pinning,
+PM QoS, transparent huge pages off. The page shows which of these steps the
+session actually got.
+
+- `AUTO`, the default of a new installation: on when the kernel keeps a CPU away
+  from the rest of the system (`isolcpus=`), off otherwise. The line says which,
+  and why. At startup, nam-tui only reads a few files of the kernel for this:
+  nothing is tried or measured. If you come from an earlier version, your setting
+  is still `ON` or `OFF`: choose `AUTO` once and press `a`.
+- `ON` and `OFF` are always the same. `--rt-hardening` is `ON` for a session, and
+  `--hardening` takes any of the three.
+
+The audio thread takes an isolated CPU when there is one. Without any, the
+engine picks a suitable core. `--rt-cpu N` chooses another, and turns `AUTO` on.
+Where `taskset` or a service already limits nam-tui to some CPUs, nam-tui stays
+on those.
+
+CPU sleep, on the same page or with `--cpu-sleep`, is how deep the CPUs may sleep
+between two blocks when hardening is on: `LIGHT` by default, `NONE` for no sleep
+at all, `DEEP` to leave it to the system. [We measured all
+three](results.md#how-deep-the-cpus-sleep). `NONE` heats a laptop for nothing.
 
 Once the audio thread runs in real time, it does not allocate, lock, log or
 touch the disk. If `SCHED_FIFO` is refused, the thread stays in normal
@@ -272,54 +295,17 @@ To choose the period, and to see what your system does to the audio, see
 
 ## Command-line options
 
-The main options:
-
-```text
---device <CARD>      Sound card: name, number or hw: PCM (see --list-devices)
---period N           Period in frames (8-1024, default: 128); the buffer keeps
-                     its number of periods
---buffer N           Buffer in frames (default: 256, 2-8 periods)
---periods N          Instead of --buffer: buffer = period × N (2-8)
---model PATH         Initial model
---models-dir DIR     Model folder, instead of the default (repeatable)
---ir PATH            Initial IR; turns the cabinet on
---ir-dir DIR         IR folder, instead of the default (repeatable)
---input-channel N    Input channel of the card, from 0 (0-31, default: 0)
---interface-dbu DB   Interface level at 0 dBFS, in dBu (-60 to 60, default: 12)
---no-rt              Run without real-time scheduling
---rt-priority N      SCHED_FIFO priority (1-99, default: 70)
---rt-hardening       Real-time hardening through nam-rs
---rt-cpu N           Pin the audio thread to CPU N (needs --rt-hardening)
---headless           Run the session without the interface; stop with Ctrl-C
---duration N         With --headless, stop after N seconds (1-86400)
---find-settings      Find the smallest period your card keeps (5 to 15 min)
---measure-latency    Measure the real latency with two cables (about 1 min)
---check              System and startup check, without starting the UI
---check --json       The same check, as JSON
---list-devices       List ALSA cards and hardware PCMs
---metrics-json PATH  Write per-stage timings as JSON
---trace PATH         Record when each stage of each block ends, as TSV
---trace-seconds N    How long --trace records (1-300, default: 10); at most
-                     64 MiB of trace: longer is refused at small periods
---trace-report PATH  Print the summary of a --trace file
---trace-export PATH  Write a --trace file as Perfetto JSON to stdout
---bench              Offline benchmark, no audio device needed
---render-wav IN OUT  Run a WAV file through the chain, no audio device needed
---preset NAME        With --render-wav, start from a saved preset
---raw-model-gains    With --render-wav, leave out the model's gains
-```
+`nam-tui --help` lists them. [Every option](options.md) shows the same list, with
+the settings of the interface and their names in `settings.json`.
 
 `--check`, `--list-devices`, `--bench`, `--trace-report`, `--trace-export`,
 `--render-wav`, `--headless`, `--find-settings` and `--measure-latency` exclude
 each other. `--headless` runs the same session as the interface, with the same
 options, and prints a summary when it stops; it does not save settings.
 `--trace` cannot be combined with `--metrics`, `--metrics-json` or any of these
-modes but `--headless`. `--rt-cpu` needs `--rt-hardening` and is refused with
-`--no-rt`. It also takes a CPU isolated with `isolcpus=`: the kernel leaves
-isolated CPUs out of the set every program inherits, so nam-tui adds that one to
-its own. Options apply to the session only; only the device is saved. nam-tui
-exits with 0 on success and 1 on an error or a failed check. `nam-tui --help`
-lists every option.
+modes but `--headless`. `--rt-cpu` is refused with Hardening `OFF` and with
+`--no-rt`. Options apply to the session only; only the device is saved. nam-tui
+exits with 0 on success and 1 on an error or a failed check.
 
 ## Good to know
 

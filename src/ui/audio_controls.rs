@@ -50,6 +50,12 @@ impl App {
         if rt_priority > 0 {
             self.rt_priority = rt_priority;
         }
+        if let Some(running) = &*lock(&self.engine.active_config) {
+            self.no_rt = running.no_rt;
+            self.rt_hardening = running.rt_hardening;
+            self.cpu_sleep = running.cpu_sleep;
+            self.transfer = running.transfer;
+        }
         self.audio_dirty = false;
         self.status =
             "Configuration refused: restored the previous audio configuration.".to_string();
@@ -142,6 +148,8 @@ impl App {
             rt_priority: self.rt_priority,
             no_rt: self.no_rt,
             rt_hardening: self.rt_hardening,
+            cpu_sleep: self.cpu_sleep,
+            transfer: self.transfer,
             rt_cpu: self.config.rt_cpu,
             initial_model: None,
         };

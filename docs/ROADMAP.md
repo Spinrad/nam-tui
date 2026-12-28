@@ -108,7 +108,7 @@ Completing the engine's options and the tuning helpers moved to 0.4, so that
   and then it costs nothing: a script checks the block processing in the release
   binary.
 - **The bypass lines up with the processed signal**: the delays of a resampled
-  or late-starting impulse response and of the nam-rs resampler are measured
+  or late-starting impulse response and of the engine's resampler are measured
   when they load, instead of trusted.
 - **A hardware bench**: a first version. `--find-settings` finds the smallest
   period your card keeps with your model and IR; a setting fails on any xrun,
@@ -146,6 +146,10 @@ Studying how the reference NAM implementations handle impulse responses and
 levels showed that ours deserves a redesign, not patches. It moves to 0.4,
 together with the gain chain, which touches the same code.
 
+The order of what is left: the new engine and the levels first, then everything
+that needs the interface to drive the audio engine (the Measure page, gapless
+presets, recording), and the new interface last.
+
 ### Left over from 0.3
 
 - **Kernel events next to ours**: bpftrace scripts that record interrupts,
@@ -166,24 +170,32 @@ option. Oops. Catching up, except the gain chain and the impulse responses,
 which have their own part below:
 
 - Skipping inference when the gate is closed, for a gate placed before the amp.
-- Faster preset browsing, optional `.nam` → `.namb` conversion
-  (sub-millisecond loading).
-- Memory-mapped ALSA transfers as an option, with the measurement against the
-  current mode published.
+- Memory-mapped ALSA transfers as an option
+  ([done](measure.md#rw-or-mmap)), with the measurement against the current mode
+  ([done](results.md#rw-or-mmap)).
 - The engine's own telemetry, compared with ours.
 - Using the engine's helpers where we had reinvented them (CPU lists, IR
   validation, error codes, crash diagnostics).
-- One declarative list of options that feeds the interface, the command line,
-  the settings file and the help, with a test that every engine option is in
-  it or listed as not applicable, with the reason.
-- **NeuralAmpModeler-rs 5.0**, once it is published: the tests compare its sound
-  and its cost with 4.0 before nam-tui switches.
-- A warning when a model does not declare its sample rate (48 kHz is assumed
-  today). NeuralAmpModeler-rs does not say yet whether the rate was declared
-  or assumed; we will ask for it.
+- One list of every option, checked against the interface, the command line,
+  the settings file, the help and NeuralAmpModeler-rs, with the reason for each
+  engine option left out (done: [every option](options.md)).
+- **NeuralAmpModeler-rs 5.0**, published on 28 December 2026. The switch comes
+  alone: the tests compare its sound and its cost with 4.0, and nothing else
+  changes that day. What it brings comes after, one piece at a time.
+- A warning when a model does not declare its sample rate, and 48 kHz is
+  assumed (done).
 
 ### Tune
 
+- **Hardening on `AUTO`**: nam-tui notices a kernel started for real-time audio
+  and uses it, with nothing to type (done).
+- **The benchmark where you play**: on the audio core by itself, with the
+  conditions of the run in its report (done).
+- **`--compare`**: any option against itself with another value (`RW` and
+  `MMAP`, CPU sleep, hardening), one after the other and several times over, then
+  a table and a verdict, *no difference* included.
+- **The machine at a glance**, on top of the System page: ready for real time or
+  not, which CPU plays, which ones do the rest, and what is missing.
 - **A Measure page**: finding the period, the real latency, the benchmark and
   the trace, started from the interface instead of the command line, with their
   progress. The last results stay on the page, with their date and settings, so
@@ -202,6 +214,35 @@ which have their own part below:
   written. nam-tui itself never runs as root. The bots asked again. Still
   *non*.
 
+### Levels and oversampling, put right
+
+A talk with the developer of another project showed us a few blind spots. We
+checked them in our code, and most were real. Until they are fixed, [here is
+what to know](troubleshooting.md#known-issues).
+
+- **A test of the sound you get by default**: a guitar, a real amp model, a real
+  IR and the settings of a new installation, checked for clipping, level and
+  tone. It comes first, to show the defects, then to show that they are gone.
+- **IRs at a sane level**: Normalize starts on `LOUDNESS` on a new installation.
+  `PEAK`, the current default, can add 10 dB and clip the output. Saved settings
+  and presets keep theirs.
+- **The Interface level belongs to the interface**, not to a preset: loading a
+  preset will no longer change it.
+- **`Lat` without the block it counts twice.** What is left between it and [the
+  cable](hardware-testing.md#measured-latency) is then the same at every period:
+  the fixed part of the card.
+- **The pad and the input switches of your interface**, explained where you set
+  its level. Later, maybe, an interface recognized by its USB identifier, with
+  the levels of a published table, if its author agrees.
+- **Loudness measured, not believed**: `NORMALIZED` trusts the figure written in
+  the model, and the way it is computed has changed. nam-tui will measure each
+  model once, and remember it.
+- **Oversampling that keeps the tone.** Today, a model runs at a higher rate
+  than the one it learned, which moves its response up by an octave at 2× and
+  two at 4×. The engine now has a better way, which replaces ours.
+- **An output limiter and a filter against DC**, as options, once the levels are
+  right. A limiter that hides a wrong level fixes nothing.
+
 ### The sound path
 
 - **Impulse responses, redone**: a cabinet without latency (done: the engine
@@ -218,12 +259,15 @@ which have their own part below:
   that shows the chain layer by layer: interface (dBu at 0 dBFS), model (the
   level it was trained at), guitar (an optional trim per guitar), preset.
   Interface calibration with a loopback cable, guided guitar level measurement.
-  Defaults stay exactly what you hear today.
+  Saved settings stay exactly what you hear today.
 - **The noise gate, redone** (done): the engine's, or ours, before or after the
   amp, and a threshold that sets itself above your noise.
 - **A library of models and IRs**: give it folders, nam-tui reads what each
   file declares and measures what it can (cost, response peak, calibration),
-  then lets you search and filter. The files stay the truth.
+  then lets you search and filter. The files stay the truth. An IR that has moved
+  is found again by its name, as models are.
+- **More from an IR**: a low cut and a high cut, and several IRs blended into one
+  when they load, which costs no more to play than one.
 - **A new interface**: a layout designed from text mock-ups at 120 × 40 and
   80 × 24, meters with a dB scale, peak hold and a clip light, shown next to the
   calibration they depend on, a **stage mode** (a read-only screen of its own:
@@ -238,16 +282,24 @@ which have their own part below:
   how far back the model listens, in samples and milliseconds. Nothing
   estimated. An exception to the rule above, on purpose: it does not change
   the sound, it tells you what you are playing through.
-- **Gapless preset changes.** Like the Measure page, they need the interface to
-  start and stop the audio engine itself, so they come together.
+- **One layer of commands**: today, an action belongs to a page and a line of
+  the interface. MIDI, a pedal, scripts, the Measure page and the stage mode
+  need the same actions without the page.
+- **Gapless preset changes**: the gains, the gate and the model change together,
+  and when several presets are asked for in a row, the last one wins. Like the
+  Measure page, they need the interface to start and stop the audio engine
+  itself, so they come together.
+- **Presets at the same volume**, so that changing one does not change how loud
+  you are.
 - **Recording**: the dry guitar, the processed sound, or both at once, as WAV
   files. The audio thread only copies samples into memory reserved beforehand;
   another thread writes the files, and a recording that loses samples says so.
-  A dry take goes straight into `--render-wav`, to try other models on it.
+  A dry take goes straight into `--render-wav`, to try other models on it. The
+  processed sound is taken before the limiter.
 - **Latency classes per preset**: **Live** (the lowest stable setting measured
-  for that model on that machine) and **Studio** (margin first, big models, 4×
-  oversampling). Switching between them says up front whether the audio has to
-  restart.
+  for that model on that machine) and **Studio** (margin first, big models, and
+  4× oversampling once it keeps the tone). Switching between them says up front
+  whether the audio has to restart.
 - **MIDI and a pedal**: preset changes over MIDI (program change) or a
   footswitch, then bypass and the main settings.
 
@@ -262,8 +314,10 @@ Two big pieces that need the 0.4 sound path to be settled first.
   is what the models are for. A generic parameter editor built from what each
   plugin declares, plugin latency counted in the measurements, and first an
   offline prototype outside nam-tui that loads one plugin, logs everything it
-  asks of its host and measures its cost per block. VST3: not planned. LV2:
-  maybe [someday](#calf-plugins).
+  asks of its host and measures its cost per block. Plugins are scanned in a
+  process of their own, so that a bad one cannot take nam-tui down, and their
+  delay is measured, not only believed. VST3: not planned. LV2: maybe
+  [someday](#calf-plugins).
 - **Stereo output**: one guitar in, two outputs or more, for impulse responses
   recorded with two microphones, models with several output channels and stereo
   effects. It touches the whole audio path (buffers, the dry signal, the
@@ -285,7 +339,7 @@ recording.
 NeuralAmpModeler-rs stays the default. Beside it, a choice of engines:
 [NeuralAmpModelerCore](https://github.com/sdatkinson/NeuralAmpModelerCore), the
 original in C++, and experimental forks of it, for parametric models for
-example. Each is used as published, like nam-rs, and marked as experimental when
+example. Each is used as published, like ours, and marked as experimental when
 it is. The point is to play the same guitar through several engines and to
 measure the sound, the cost and the latency of each. A C++ engine must follow
 the rules of the audio thread too, and our allocation counter only sees Rust: it

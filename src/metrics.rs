@@ -41,6 +41,7 @@ struct ConfigSnapshot {
 #[derive(Serialize)]
 struct AudioSnapshot {
     blocks: u64,
+    transfer: &'static str,
     measured_rate_hz: u32,
     process_total_ns: u64,
     process_last_ns: u64,
@@ -164,7 +165,7 @@ impl Snapshot {
         let rt_hardening = if session_active {
             t.rt_hardening.load(Ordering::Relaxed)
         } else {
-            config.rt_hardening
+            config.rt_hardening.applies(config.rt_cpu)
         };
         let rt_priority = if session_active {
             t.rt_priority.load(Ordering::Relaxed)
@@ -192,6 +193,7 @@ impl Snapshot {
             },
             audio: AudioSnapshot {
                 blocks,
+                transfer: t.transfer_text(),
                 measured_rate_hz: t.measured_rate_hz.load(Ordering::Relaxed),
                 process_total_ns: t.process_total_ns.load(Ordering::Relaxed),
                 process_last_ns: t.last_process_ns.load(Ordering::Relaxed),
@@ -417,7 +419,7 @@ mod tests {
     fn snapshot_uses_session_values_only_while_a_session_is_active() {
         let config = Config {
             input_channel: 1,
-            rt_hardening: false,
+            rt_hardening: crate::rt::Hardening::Off,
             rt_priority: 40,
             ..Config::default()
         };

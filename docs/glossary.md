@@ -57,8 +57,8 @@ thread: such a thread runs as soon as it is ready, before every ordinary
 program, until it waits again.
 
 **CPU isolation (`isolcpus`).** A boot parameter that keeps ordinary work off
-some CPUs. Giving one of them to the audio thread (`--rt-cpu`) leaves it alone
-with the audio.
+some CPUs. Hardening, on `AUTO`, notices them: the audio thread takes one and has
+it to itself.
 
 **Governor.** The kernel's policy for the CPU frequency. `performance` keeps it
 high; `schedutil` lowers it when the CPU is idle, and raising it again takes
@@ -67,7 +67,8 @@ frequency with the others.
 
 **C-states, PM QoS.** C-states are the CPU's sleep states: the deeper, the
 longer it takes to wake up. A PM QoS request (`/dev/cpu_dma_latency`) asks the
-kernel to keep wake-ups short for as long as it is held.
+kernel to keep wake-ups short for as long as it is held. CPU sleep, on the Audio
+page, sets it.
 
 **SMT.** Simultaneous multithreading, or Hyper-Threading: two logical CPUs share
 one core, so a busy sibling can slow the audio thread down.

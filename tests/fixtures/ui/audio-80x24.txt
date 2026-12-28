@@ -7,15 +7,15 @@
 │ Loader active  •  Loads 4/0  •  Audio alloc 0/0                              │|
 └─────────────────────────────── engine running ───────────────────────────────┘|
  Amp | DSP | Cabinet | Audio | Model | Presets | System                         |
-┌────────────────────────────── Settings — Audio ──────────────────────────────┐|
+┌────────────────────────── Settings — Audio (2/10) ───────────────────────────┐|
 │   Device           hw:CARD=U192k,DEV=0                                       │|
 │ > Period           128 frames                                                │|
 │   Periods          2                                                         │|
 │   Buffer           256 frames                                                │|
 │   Channel          0                                                         │|
+│   Transfer         RW                                                        │|
 │   RT priority      70                                                        │|
 │   Real-time        ON                                                        │|
-│   Hardening        OFF                                                       │|
 └──────────────────────────────────────────────────────────────────────────────┘|
 ┌ Status ──────────────────────────────────────────────────────────────────────┐|
 │ > Ready.                                                                     │|

@@ -548,7 +548,7 @@ fn render_wav_warns_when_raw_model_gains_are_left_out() {
     assert!(run.status.success(), "{:?}", run.status);
     assert_eq!(
         String::from_utf8_lossy(&run.stderr),
-        "warning: the model's input calibration and output normalisation are left out (--raw-model-gains)\n"
+        "warning: the model's input calibration and output normalization are left out (--raw-model-gains)\n"
     );
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert!(
@@ -1425,4 +1425,36 @@ fn render_wav_wavenet_guitar_di_is_deterministic() {
         "two renders of the guitar DI through wavenet_small differ"
     );
     remove_guitar_di_root(root);
+}
+
+/// Whatever the machine, the benchmark says where it ran and reports it.
+#[test]
+fn the_benchmark_reports_where_it_ran() {
+    let root = temporary_directory("bench");
+    let run = |hardening: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_nam-tui"))
+            .args(["--bench", "--hardening", hardening])
+            .env("XDG_CONFIG_HOME", &root)
+            .env("XDG_DATA_HOME", &root)
+            .env("HOME", &root)
+            .output()
+            .expect("run nam-tui");
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+        (report, String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+
+    let (report, stderr) = run("off");
+    assert!(report["bench_cpu"].is_null(), "{report}");
+    assert!(
+        stderr.starts_with("Benchmark on the CPU that Linux chooses, CPU sleep DEEP."),
+        "{stderr}"
+    );
+    let (report, stderr) = run("on");
+    let cpu = report["bench_cpu"].as_u64().expect("a pinned CPU");
+    assert!(
+        stderr.starts_with(&format!("Benchmark on CPU {cpu}")),
+        "{stderr}"
+    );
+    let _ = fs::remove_dir_all(root);
 }

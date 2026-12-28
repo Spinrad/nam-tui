@@ -6,10 +6,13 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use crate::alsa::pcm::Transfer;
 use crate::audio::trace::{trace_capacity, TRACE_LIMIT_BYTES};
+use crate::cli_options;
 use crate::error::{AppError, Result};
 use crate::models;
 use crate::nam::{DEFAULT_INTERFACE_DBU, MAX_INTERFACE_DBU, MIN_INTERFACE_DBU};
+use crate::rt::{CpuSleep, Hardening};
 
 pub const DEFAULT_DEVICE: &str = "hw:0,0";
 pub const DEFAULT_PERIOD: u32 = 128;
@@ -31,6 +34,8 @@ pub struct CliOverrides {
     pub rt_priority: bool,
     pub no_rt: bool,
     pub rt_hardening: bool,
+    pub cpu_sleep: bool,
+    pub transfer: bool,
     pub model: bool,
     pub model_search_paths: bool,
     pub interface_dbu: bool,
@@ -54,7 +59,9 @@ pub struct Config {
     pub check: bool,
     pub json: bool,
     pub no_rt: bool,
-    pub rt_hardening: bool,
+    pub rt_hardening: Hardening,
+    pub cpu_sleep: CpuSleep,
+    pub transfer: Transfer,
     pub rt_cpu: Option<usize>,
     pub rt_priority: i32,
     pub metrics: bool,
@@ -101,7 +108,9 @@ impl Default for Config {
             check: false,
             json: false,
             no_rt: false,
-            rt_hardening: false,
+            rt_hardening: Hardening::Auto,
+            cpu_sleep: CpuSleep::Light,
+            transfer: Transfer::Rw,
             rt_cpu: None,
             rt_priority: DEFAULT_RT_PRIORITY,
             metrics: false,
@@ -321,20 +330,8 @@ impl Config {
     }
 
     fn validate_render(&self) -> Result<()> {
-        const ACKNOWLEDGED: [&str; 10] = [
-            "--render-wav",
-            "--preset",
-            "--ir",
-            "--raw-model-gains",
-            "--model",
-            "--models-dir",
-            "--period",
-            "--input-channel",
-            "--interface-dbu",
-            "--rate",
-        ];
         for option in &self.given_options {
-            if !ACKNOWLEDGED.contains(&option.as_str()) {
+            if cli_options::find(option).is_none_or(|option| !option.renders) {
                 return Err(AppError::cli(format!(
                     "{option} has no effect with --render-wav"
                 )));
@@ -408,21 +405,10 @@ where
             None => (text, None),
         };
 
-        let takes_no_value = matches!(
-            name,
-            "--list-devices"
-                | "--check"
-                | "--json"
-                | "--no-rt"
-                | "--rt-hardening"
-                | "--metrics"
-                | "--bench"
-                | "--headless"
-                | "--find-settings"
-                | "--measure-latency"
-                | "--raw-model-gains"
-        );
-        if takes_no_value && inline_value.is_some() {
+        let Some(option) = cli_options::find(name) else {
+            return Err(unknown_option(name));
+        };
+        if option.value.is_empty() && inline_value.is_some() {
             return Err(AppError::usage(format!("{name} takes no value")));
         }
 
@@ -524,8 +510,29 @@ where
                 config.cli_overrides.no_rt = true;
             }
             "--rt-hardening" => {
-                config.rt_hardening = true;
+                config.rt_hardening = Hardening::On;
                 config.cli_overrides.rt_hardening = true;
+            }
+            "--hardening" => {
+                let value = take_value("--hardening")?;
+                let parsed = value.to_str().and_then(Hardening::from_name);
+                config.rt_hardening =
+                    parsed.ok_or_else(|| AppError::usage("--hardening expects auto, on or off"))?;
+                config.cli_overrides.rt_hardening = true;
+            }
+            "--cpu-sleep" => {
+                let value = take_value("--cpu-sleep")?;
+                let parsed = value.to_str().and_then(CpuSleep::from_name);
+                config.cpu_sleep = parsed
+                    .ok_or_else(|| AppError::usage("--cpu-sleep expects none, light or deep"))?;
+                config.cli_overrides.cpu_sleep = true;
+            }
+            "--transfer" => {
+                let value = take_value("--transfer")?;
+                let parsed = value.to_str().and_then(Transfer::from_name);
+                config.transfer =
+                    parsed.ok_or_else(|| AppError::usage("--transfer expects rw or mmap"))?;
+                config.cli_overrides.transfer = true;
             }
             "--rt-cpu" => {
                 let value = take_value("--rt-cpu")?;
@@ -596,11 +603,7 @@ where
             "--raw-model-gains" => {
                 config.raw_model_gains = true;
             }
-            other => {
-                return Err(AppError::usage(format!(
-                    "unknown option \"{other}\" (see --help)"
-                )));
-            }
+            other => return Err(unknown_option(other)),
         }
 
         index += 1;
@@ -679,6 +682,10 @@ where
     }
 }
 
+fn unknown_option(name: &str) -> AppError {
+    AppError::usage(format!("unknown option \"{name}\" (see --help)"))
+}
+
 fn parse_u32(value: &OsString, option: &str) -> Result<u32> {
     value
         .to_str()
@@ -689,7 +696,7 @@ fn parse_u32(value: &OsString, option: &str) -> Result<u32> {
 /// Rejects `--rt-cpu` combinations that cannot pin the audio thread.
 pub fn validate_rt_cpu_flags(
     rt_cpu: Option<usize>,
-    rt_hardening: bool,
+    rt_hardening: Hardening,
     no_rt: bool,
 ) -> std::result::Result<(), String> {
     if rt_cpu.is_none() {
@@ -698,8 +705,19 @@ pub fn validate_rt_cpu_flags(
     if no_rt {
         return Err("--rt-cpu cannot be used with --no-rt.".to_string());
     }
-    if !rt_hardening {
+    if rt_hardening == Hardening::Off {
         return Err("--rt-cpu requires --rt-hardening.".to_string());
+    }
+    Ok(())
+}
+
+/// Rejects `--cpu-sleep` where it would do nothing.
+pub fn validate_cpu_sleep_flag(
+    overrides: CliOverrides,
+    hardened: bool,
+) -> std::result::Result<(), String> {
+    if overrides.cpu_sleep && !hardened {
+        return Err("--cpu-sleep requires --rt-hardening.".to_string());
     }
     Ok(())
 }
@@ -707,62 +725,12 @@ pub fn validate_rt_cpu_flags(
 pub fn help_text() -> String {
     format!(
         "\
-nam-tui {version} — minimal TUI for nam-rs, straight to ALSA
+nam-tui {version} — NAM guitar processor, straight to ALSA
 
 USAGE: nam-tui [--device <CARD>] [OPTIONS]
 
 OPTIONS:
-  --device <CARD>     Sound card: a name (U192k) or number (4), optionally with
-                      a device (U192k,1), or a full hw: PCM (default: hw:0,0;
-                      see --list-devices)
-  --period N          Period in frames (default: {period}, max {max_block});
-                      the buffer keeps its number of periods
-  --buffer N          Buffer in frames (default: {buffer}, 2-8 periods)
-  --periods N         Shortcut: buffer = period x N (2-8)
-  --rate N            Sample rate; only 48000 is supported
-                      (models at other rates are resampled)
-  --model PATH        Initial model (default: first model found)
-  --models-dir DIR    Model directory (repeatable)
-  --ir PATH           Initial cabinet IR; turns the cabinet on
-  --ir-dir DIR        Cabinet IR directory (repeatable)
-  --input-channel N   Captured input channel, 0-31 (default: 0)
-  --interface-dbu DB  Your interface's input level at 0 dBFS, in dBu, for the
-                      model's input calibration (-60 to 60, default: 12)
-  --list-devices      List ALSA cards and hw: PCMs
-  --check             Startup check (does not start the UI)
-  --json              With --check, print the report as JSON on stdout
-  --no-rt             Run without real-time scheduling (SCHED_FIFO)
-  --rt-hardening      Real-time hardening through nam-rs: audio core
-                      selection and pinning, PM QoS, transparent huge pages off
-  --rt-cpu N          Pin the audio thread to CPU N instead of letting nam-rs
-                      choose one (requires --rt-hardening)
-  --headless          Run the session without the interface; stop with Ctrl-C
-  --duration N        With --headless, stop after N seconds (1-86400)
-  --find-settings     Find the smallest period your card keeps, then offer to
-                      save it (needs the card, 5 to 15 minutes)
-  --measure-latency   Measure the latency from input 1 to output 1, with two
-                      cables (needs the card, about a minute)
-  --rt-priority N     SCHED_FIFO priority (1-99, default: {priority})
-  --metrics           Enable per-stage timers
-  --metrics-json PATH Enable timers and write a JSON snapshot
-                      (implies --metrics)
-  --trace PATH         Record when each stage of each block ends, as TSV
-  --trace-seconds N    How long --trace records (1-300, default: 10); at most
-                       64 MiB of trace: longer is refused at small periods
-  --trace-report PATH  Print the summary of a --trace file
-  --trace-export PATH  Write a --trace file as Perfetto JSON to stdout
-  --bench             Offline benchmark, no audio device needed
-  --bench-json PATH   Write the benchmark result as JSON (implies --bench)
-  --bench-cpu N       Pin the benchmark thread to CPU N
-  --render-wav IN OUT Process the WAV file IN through the same chain as a
-                      session and write OUT (32-bit float, mono); no audio
-                      device needed
-  --preset NAME       With --render-wav, start from a saved preset
-  --raw-model-gains   With --render-wav, leave out the model's input
-                      calibration and output normalisation
-  -h, --help          Show this help
-  -V, --version       Show the version
-
+{options}
 Saved settings (settings.json) replace these defaults; options given on the
 command line replace both for this session and are not saved, except --device.
 
@@ -776,10 +744,7 @@ nam-tui talks to ALSA directly; no sound server
 (JACK, PipeWire, PulseAudio) is involved.
 ",
         version = crate::version::display(),
-        period = DEFAULT_PERIOD,
-        buffer = DEFAULT_BUFFER,
-        max_block = MAX_BLOCK_LENGTH,
-        priority = DEFAULT_RT_PRIORITY,
+        options = cli_options::options_help(),
     )
 }
 
@@ -878,10 +843,65 @@ mod tests {
     }
 
     #[test]
+    fn cpu_sleep_takes_three_names_and_needs_hardening() {
+        for (name, sleep) in [
+            ("none", CpuSleep::None),
+            ("light", CpuSleep::Light),
+            ("deep", CpuSleep::Deep),
+        ] {
+            let config = parse(&["--cpu-sleep", name]).expect(name);
+            assert_eq!(config.cpu_sleep, sleep);
+            assert!(config.cli_overrides.cpu_sleep);
+            assert_eq!(validate_cpu_sleep_flag(config.cli_overrides, true), Ok(()));
+            let refused = Err("--cpu-sleep requires --rt-hardening.".to_string());
+            assert_eq!(
+                validate_cpu_sleep_flag(config.cli_overrides, false),
+                refused
+            );
+        }
+        assert_eq!(
+            validate_cpu_sleep_flag(CliOverrides::default(), false),
+            Ok(())
+        );
+        let error = parse(&["--cpu-sleep", "C1"]).expect_err("C1");
+        assert!(error
+            .to_string()
+            .contains("--cpu-sleep expects none, light or deep"));
+    }
+
+    #[test]
+    fn transfer_takes_rw_or_mmap() {
+        for (name, transfer) in [("rw", Transfer::Rw), ("mmap", Transfer::Mmap)] {
+            let config = parse(&["--transfer", name]).expect(name);
+            assert_eq!(config.transfer, transfer);
+            assert!(config.cli_overrides.transfer);
+        }
+        let error = parse(&["--transfer", "dma"]).expect_err("dma");
+        assert!(error.to_string().contains("--transfer expects rw or mmap"));
+    }
+
+    #[test]
     fn parses_rt_hardening_flag() {
         let config = parse(&["--rt-hardening"]).expect("hardening");
-        assert!(config.rt_hardening);
+        assert_eq!(config.rt_hardening, Hardening::On);
+        assert!(config.cli_overrides.rt_hardening);
         assert!(!config.no_rt);
+    }
+
+    #[test]
+    fn hardening_takes_auto_on_or_off_and_is_automatic_by_default() {
+        let config = parse(&[]).expect("no option");
+        assert_eq!(config.rt_hardening, Hardening::Auto);
+        assert!(!config.cli_overrides.rt_hardening);
+        for mode in [Hardening::Auto, Hardening::On, Hardening::Off] {
+            let config = parse(&["--hardening", &mode.label().to_lowercase()]).expect("mode");
+            assert_eq!(config.rt_hardening, mode);
+            assert!(config.cli_overrides.rt_hardening);
+        }
+        let error = parse(&["--hardening", "maybe"]).expect_err("maybe");
+        assert!(error
+            .to_string()
+            .contains("--hardening expects auto, on or off"));
     }
 
     #[test]
@@ -920,16 +940,20 @@ mod tests {
 
     #[test]
     fn rt_cpu_flag_combinations() {
-        assert_eq!(validate_rt_cpu_flags(None, false, false), Ok(()));
+        use Hardening::{Auto, Off, On};
+        assert_eq!(validate_rt_cpu_flags(None, Off, false), Ok(()));
         assert_eq!(
-            validate_rt_cpu_flags(Some(3), false, false),
+            validate_rt_cpu_flags(Some(3), Off, false),
             Err("--rt-cpu requires --rt-hardening.".to_string())
         );
-        assert_eq!(validate_rt_cpu_flags(Some(3), true, false), Ok(()));
-        assert_eq!(
-            validate_rt_cpu_flags(Some(3), false, true),
-            Err("--rt-cpu cannot be used with --no-rt.".to_string())
-        );
+        assert_eq!(validate_rt_cpu_flags(Some(3), On, false), Ok(()));
+        assert_eq!(validate_rt_cpu_flags(Some(3), Auto, false), Ok(()));
+        for hardening in [Off, On, Auto] {
+            assert_eq!(
+                validate_rt_cpu_flags(Some(3), hardening, true),
+                Err("--rt-cpu cannot be used with --no-rt.".to_string())
+            );
+        }
     }
 
     #[test]
@@ -937,7 +961,7 @@ mod tests {
         let help = help_text();
         assert!(help.contains("--rt-cpu N"));
         assert!(help.contains(
-            "Pin the audio thread to CPU N instead of letting nam-rs\n                      choose one (requires --rt-hardening)"
+            "Pin the audio thread to CPU N instead of letting the\n                      engine choose one (not with --hardening off)"
         ));
     }
 
@@ -1094,8 +1118,8 @@ mod tests {
     fn help_documents_headless_after_rt_cpu() {
         let help = help_text();
         let expected = concat!(
-            "  --rt-cpu N          Pin the audio thread to CPU N instead of letting nam-rs\n",
-            "                      choose one (requires --rt-hardening)\n",
+            "  --rt-cpu N          Pin the audio thread to CPU N instead of letting the\n",
+            "                      engine choose one (not with --hardening off)\n",
             "  --headless          Run the session without the interface; stop with Ctrl-C\n",
             "  --duration N        With --headless, stop after N seconds (1-86400)\n",
             "  --find-settings     Find the smallest period your card keeps, then offer to\n",
@@ -1417,13 +1441,13 @@ mod tests {
     fn help_documents_trace() {
         let help = help_text();
         assert!(help
-            .contains("  --trace PATH         Record when each stage of each block ends, as TSV"));
+            .contains("  --trace PATH        Record when each stage of each block ends, as TSV"));
         assert!(help.contains(
-            "  --trace-seconds N    How long --trace records (1-300, default: 10); at most\n                       64 MiB of trace: longer is refused at small periods"
+            "  --trace-seconds N   How long --trace records (1-300, default: 10); at most\n                      64 MiB of trace: longer is refused at small periods"
         ));
-        assert!(help.contains("  --trace-report PATH  Print the summary of a --trace file"));
+        assert!(help.contains("  --trace-report PATH Print the summary of a --trace file"));
         assert!(
-            help.contains("  --trace-export PATH  Write a --trace file as Perfetto JSON to stdout")
+            help.contains("  --trace-export PATH Write a --trace file as Perfetto JSON to stdout")
         );
     }
 
@@ -1716,10 +1740,10 @@ mod tests {
             "                      device needed\n",
             "  --preset NAME       With --render-wav, start from a saved preset\n",
             "  --raw-model-gains   With --render-wav, leave out the model's input\n",
-            "                      calibration and output normalisation\n",
+            "                      calibration and output normalization\n",
         );
         assert!(help.contains(expected), "{help}");
-        let bench = "  --bench-cpu N       Pin the benchmark thread to CPU N\n";
+        let bench = "  --bench-cpu N       Run the benchmark on CPU N instead of the audio core\n";
         let position = help.find(bench).expect("bench lines");
         assert_eq!(
             &help[position + bench.len()..position + bench.len() + expected.len()],

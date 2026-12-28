@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use nam_tui::wav;
-use nam_tui::Duplex;
+use nam_tui::{Duplex, Transfer};
 use neural_amp_modeler_rs::common::spsc::RtStatusFlags;
 
 const SAMPLE_RATE: u32 = 48_000;
@@ -725,18 +725,30 @@ fn loopback_open_recover_and_reopen() {
     }
     let rt = RtStatusFlags::new();
     let device = "hw:Loopback,0,0";
-    let mut duplex = Duplex::open(device, 48_000, 128, 256, 0).expect("open loopback");
+    for transfer in [Transfer::Rw, Transfer::Mmap] {
+        open_recover_and_reopen(device, transfer, &rt);
+    }
+}
+
+fn open_recover_and_reopen(device: &str, transfer: Transfer, rt: &RtStatusFlags) {
+    let open = || {
+        Duplex::open_with_capture_channels(device, 48_000, 128, 256, 0, 1, transfer)
+            .expect("open loopback")
+    };
+    let mut duplex = open();
+    assert_eq!(duplex.capture_config().transfer, transfer);
+    assert_eq!(duplex.playback_config().transfer, transfer);
     let block = duplex.block();
     let frame_bytes = duplex.playback_config().channels as usize
         * duplex.playback_config().format.bytes_per_sample();
     let silence = vec![0u8; block as usize * frame_bytes * 2];
     duplex.arm(&silence).expect("arm");
     duplex
-        .recover_rt(&silence, true, 0, &rt)
+        .recover_rt(&silence, true, 0, rt)
         .expect("recover xrun");
     drop(duplex);
 
-    let reopened = Duplex::open(device, 48_000, 128, 256, 0).expect("reopen loopback");
+    let reopened = open();
     assert_eq!(reopened.block(), block);
     drop(reopened);
 }
@@ -748,8 +760,12 @@ fn loopback_matches_render_sample_by_sample() {
         panic!("snd-aloop is not loaded: run `sudo modprobe snd-aloop` first");
     }
     require_loopback_realtime_limits();
-    for model in ["linear.nam", "wavenet_small.nam"] {
-        compare_loopback_with_render(model);
+    for (model, transfer) in [
+        ("linear.nam", "rw"),
+        ("linear.nam", "mmap"),
+        ("wavenet_small.nam", "rw"),
+    ] {
+        compare_loopback_with_render(model, transfer);
     }
 }
 
@@ -757,7 +773,7 @@ fn loopback_matches_render_sample_by_sample() {
     clippy::too_many_lines,
     reason = "one test in order: play the signal, record it, render it, align it and compare it sample by sample"
 )]
-fn compare_loopback_with_render(model_name: &str) {
+fn compare_loopback_with_render(model_name: &str, transfer: &str) {
     let root = temporary_directory(&format!("match-{}", model_name.trim_end_matches(".nam")));
     let model = fixture_model(model_name);
     let input_path = root.join("input.wav");
@@ -784,6 +800,8 @@ fn compare_loopback_with_render(model_name: &str) {
             .arg("hw:Loopback,0,0")
             .arg("--model")
             .arg(&model)
+            .arg("--transfer")
+            .arg(transfer)
             .arg("--metrics-json")
             .arg(&metrics_path)
             .env("HOME", &root)
@@ -917,6 +935,7 @@ fn compare_loopback_with_render(model_name: &str) {
     let estimated_latency_us = metrics["audio"]["estimated_latency_us"]
         .as_u64()
         .expect("estimated_latency_us");
+    assert_eq!(metrics["audio"]["transfer"], transfer.to_uppercase());
 
     let render = Command::new(env!("CARGO_BIN_EXE_nam-tui"))
         .arg("--render-wav")

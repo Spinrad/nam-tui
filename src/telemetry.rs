@@ -305,6 +305,8 @@ pub struct Telemetry {
     pub capture_channels: AtomicU32,
     pub playback_channels: AtomicU32,
     pub capture_format: AtomicU8,
+    pub capture_mmap: AtomicBool,
+    pub playback_mmap: AtomicBool,
     pub playback_format: AtomicU8,
     pub linked: AtomicBool,
     pub loader_alive: AtomicBool,
@@ -356,6 +358,7 @@ pub struct Telemetry {
     pub model_failures: AtomicU64,
     pub model_cost_ns: AtomicU32,
     pub model_sample_rate: AtomicU32,
+    pub model_rate_assumed: AtomicBool,
     pub model_has_metadata: AtomicBool,
     pub model_name: SharedText,
     pub model_author: SharedText,
@@ -435,6 +438,8 @@ impl Telemetry {
             capture_channels: AtomicU32::new(0),
             playback_channels: AtomicU32::new(0),
             capture_format: AtomicU8::new(FormatCode::Unknown as u8),
+            capture_mmap: AtomicBool::new(false),
+            playback_mmap: AtomicBool::new(false),
             playback_format: AtomicU8::new(FormatCode::Unknown as u8),
             linked: AtomicBool::new(false),
             loader_alive: AtomicBool::new(false),
@@ -478,6 +483,7 @@ impl Telemetry {
             model_failures: AtomicU64::new(0),
             model_cost_ns: AtomicU32::new(0),
             model_sample_rate: AtomicU32::new(0),
+            model_rate_assumed: AtomicBool::new(false),
             model_has_metadata: AtomicBool::new(false),
             model_name: SharedText::new(),
             model_author: SharedText::new(),
@@ -681,6 +687,18 @@ impl Telemetry {
         self.histogram[bucket].fetch_add(1, Ordering::Relaxed);
     }
 
+    /// How blocks move in this session; a card can accept MMAP one way only.
+    pub fn transfer_text(&self) -> &'static str {
+        let capture = self.capture_mmap.load(Ordering::Relaxed);
+        let playback = self.playback_mmap.load(Ordering::Relaxed);
+        match (capture, playback) {
+            (false, false) => "RW",
+            (true, true) => "MMAP",
+            (true, false) => "MMAP in, RW out",
+            (false, true) => "RW in, MMAP out",
+        }
+    }
+
     /// Publishes the instant the audio session entered `Running`.
     ///
     /// This is the one write the rate check needs from the audio thread; it
@@ -694,6 +712,7 @@ impl Telemetry {
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn clear_model_facts(&self) {
         self.model_has_metadata.store(false, Ordering::Relaxed);
+        self.model_rate_assumed.store(false, Ordering::Relaxed);
         self.model_name.clear();
         self.model_author.clear();
         self.model_gear.clear();

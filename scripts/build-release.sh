@@ -212,12 +212,12 @@ if [ -f "$clone/THIRD_PARTY_LICENSES.md" ]; then
     done
     cat > "$stage/run-bench.sh" <<'RUNBENCH'
 #!/bin/sh
-# Offline benchmark of the nam-tui binary next to this script. Options are
-# passed to nam-tui --bench, for example --model model.nam. The result goes to
-# bench-<UTC time>.json in the current directory.
+# Offline benchmark of the nam-tui binary next to this script, with hardening
+# like run.sh. Options are passed to nam-tui --bench, for example --model
+# model.nam. The result goes to bench-<UTC time>.json in the current directory.
 set -eu
 out="bench-$(date -u +%Y%m%dT%H%M%SZ).json"
-exec "$(dirname "$0")/nam-tui" --bench --bench-json "$out" "$@"
+exec "$(dirname "$0")/nam-tui" --bench --rt-hardening --bench-json "$out" "$@"
 RUNBENCH
     chmod 755 "$stage/run-bench.sh"
     rmdir "$stage/scripts"

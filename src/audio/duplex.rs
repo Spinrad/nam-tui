@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use crate::alsa::pcm::{Pcm, PcmError, Request, Stream, StreamConfig};
+use crate::alsa::pcm::{Pcm, PcmError, Request, Stream, StreamConfig, Transfer};
 use crate::audio::buffers::Buffers;
 use crate::audio::{LoopError, MAX_BLOCK};
 use crate::error::{AppError, Result};
@@ -34,6 +34,7 @@ impl Duplex {
             buffer,
             input_channel,
             input_channel.saturating_add(1),
+            Transfer::Rw,
         )
     }
 
@@ -44,6 +45,7 @@ impl Duplex {
         buffer: u32,
         input_channel: u32,
         min_capture_channels: u32,
+        transfer: Transfer,
     ) -> Result<Self> {
         let request = Request {
             rate,
@@ -52,6 +54,7 @@ impl Duplex {
             input_channel,
             min_capture_channels,
             max_period: MAX_BLOCK,
+            transfer,
         };
         let capture = Pcm::open_hw(device, Stream::Capture, &request).map_err(AppError::from)?;
         let playback = Pcm::open_hw(device, Stream::Playback, &request).map_err(AppError::from)?;
@@ -141,6 +144,12 @@ impl Duplex {
         telemetry
             .playback_format
             .store(playback.format.code() as u8, Ordering::Relaxed);
+        telemetry
+            .capture_mmap
+            .store(capture.transfer == Transfer::Mmap, Ordering::Relaxed);
+        telemetry
+            .playback_mmap
+            .store(playback.transfer == Transfer::Mmap, Ordering::Relaxed);
         telemetry.linked.store(self.linked, Ordering::Relaxed);
     }
 
@@ -302,7 +311,7 @@ impl Duplex {
         while remaining > 0 {
             let chunk = remaining.min(MAX_BLOCK);
             let needed = chunk as usize * frame_bytes;
-            match self.capture.readi(&mut scratch[..needed], chunk) {
+            match self.capture.read(&mut scratch[..needed], chunk) {
                 Ok(0) => break,
                 Ok(read) => remaining = remaining.saturating_sub(read),
                 Err(error) if error.is_again() => break,
@@ -387,7 +396,7 @@ fn read_exact_wait(
     let mut done = 0u32;
     while done < frames {
         let offset = done as usize * frame_bytes;
-        match stream.readi(&mut buffer[offset..], frames - done) {
+        match stream.read(&mut buffer[offset..], frames - done) {
             Ok(0) => return Err(PcmError::new("empty PCM read", -libc::EIO)),
             Ok(read) => done += read.min(frames - done),
             Err(error) if error.is_again() => {
@@ -414,7 +423,7 @@ fn write_exact_wait(
     let mut done = 0u32;
     while done < frames {
         let offset = done as usize * frame_bytes;
-        match stream.writei(&buffer[offset..], frames - done) {
+        match stream.write(&buffer[offset..], frames - done) {
             Ok(0) => return Err(PcmError::new("empty PCM write", -libc::EIO)),
             Ok(written) => done += written.min(frames - done),
             Err(error) if error.is_again() => {
@@ -427,4 +436,35 @@ fn write_exact_wait(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both streams on ALSA's `null` device: no sound card is involved.
+    fn null_duplex(transfer: Transfer) -> Duplex {
+        Duplex::open_with_capture_channels("null", 48_000, 128, 256, 0, 2, transfer)
+            .expect("open the null device")
+    }
+
+    #[test]
+    fn the_telemetry_says_which_transfer_each_stream_got() {
+        for transfer in [Transfer::Rw, Transfer::Mmap] {
+            let engine = EngineShared::new();
+            null_duplex(transfer).update_telemetry(&engine);
+            assert_eq!(engine.telemetry.transfer_text(), transfer.label());
+        }
+    }
+
+    #[test]
+    fn discarding_reads_the_frames_asked_for() {
+        for transfer in [Transfer::Rw, Transfer::Mmap] {
+            let mut duplex = null_duplex(transfer);
+            duplex.arm(&vec![0; 32 * 1024]).expect("start");
+            let mut scratch = vec![0; 32 * 1024];
+            let discarded = duplex.discard_capture(&mut scratch, 300);
+            assert_eq!(discarded.expect("discard"), 300);
+        }
+    }
 }

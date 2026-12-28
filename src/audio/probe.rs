@@ -351,7 +351,7 @@ impl Probe for LatencyProbe {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alsa::pcm::SampleFormat;
+    use crate::alsa::pcm::{SampleFormat, Transfer};
     use crate::audio::convert::mono_to_playback;
 
     fn config(channels: u32, format: SampleFormat) -> StreamConfig {
@@ -362,6 +362,7 @@ mod tests {
             period: 32,
             buffer: 64,
             periods: 2,
+            transfer: Transfer::Rw,
         }
     }
 

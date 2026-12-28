@@ -3,7 +3,9 @@
 [Conditions](#conditions) · [Smallest period](#smallest-period) ·
 [Latency and load](#latency-and-load) ·
 [Where the time goes](#where-the-time-goes) ·
-[When the CPU gives up](#when-the-cpu-gives-up)
+[When the CPU gives up](#when-the-cpu-gives-up) ·
+[How deep the CPUs sleep](#how-deep-the-cpus-sleep) ·
+[RW or MMAP](#rw-or-mmap)
 
 What nam-tui's own tools gave on one machine. [Measuring](measure.md) explains
 how to run them on yours, where the numbers will be different.
@@ -101,4 +103,53 @@ Even then, one minute at 32 frames passed without an xrun, but another session
 counted more than 200 of them in two minutes. We do not know yet what slowed the
 CPU down. The usual suspects are the laptop's own protections against heat or a
 weak power supply, which act below the kernel and its governor. What to check:
-[Troubleshooting](troubleshooting.md).
+[Troubleshooting](troubleshooting.md). Since then, we found that nam-tui itself
+kept this laptop [hotter than it had to](#how-deep-the-cpus-sleep).
+
+## How deep the CPUs sleep
+
+An idle CPU sleeps, and the deeper it sleeps, the longer it takes to wake up.
+With `--rt-hardening`, nam-tui therefore limits the sleep of every CPU while it
+runs. Up to 0.4.0-dev.2 it allowed none, and a CPU that may not sleep spins at
+full speed, doing nothing. CPU sleep, on the Audio page, now sets that limit. On
+28 December 2026 we measured its three values on the same laptop, otherwise
+idle, about three minutes each:
+
+| CPU sleep | Temperature | Wake-up of the audio core, average and worst | Cost of the model, blocks of 32 |
+|---|---|---|---|
+| `NONE`, as before | 67 °C | 7 and 20 µs | 1.46 µs per sample |
+| `LIGHT`, the default | 53 °C | 5 and 18 µs | 1.43 µs per sample |
+| `DEEP`, no limit | 50 °C | 5 and 16 µs | 1.17 µs per sample |
+
+The wake-ups come from `cyclictest`, every 667 µs, the pace of 32-frame blocks,
+and the cost from `--bench`; a small script held the limit, and nam-tui was not
+playing. The script allowed wake-ups of 1 µs for `LIGHT`; nam-tui allows 2, which
+many Intel CPUs need. On this CPU it is the same: its lightest sleep takes 1 µs to
+leave, the next one 400.
+
+`NONE` costs 14 °C and gives nothing back. `DEEP` looks best here: when the other
+cores really sleep, the CPU can run the one that works faster. But an earlier
+test, without a limit and in other conditions, had seen a wake-up take 1.7 ms,
+the time of two and a half blocks. So `LIGHT` is the default, and `DEEP` is worth
+a try: watch the xruns.
+
+## RW or MMAP
+
+On 28 December 2026, `--trace` compared the two
+[transfers](measure.md#rw-or-mmap) on the same laptop and the same card, with
+what became 0.4.0-dev.3: 32 frames, two periods, hardening on `AUTO` (the audio
+thread takes CPU 6 by itself), no limit on CPU sleep, one run of 15,000 blocks
+each.
+
+| | `RW` | `MMAP` |
+|---|---|---|
+| Reading a block, median | 3.3 µs | 0.4 µs |
+| Writing a block, median | 8.9 µs | 2.0 µs |
+| All the work of a block, median | 53.3 µs | 43.1 µs |
+| Slowest block | 87.0 µs | 79.8 µs |
+
+No xrun in either. MMAP saves 10 µs per block: a fifth of the work, and 1.5% of
+the 667 µs a block has. After reading the kernel, we had promised less. The
+latency does not depend on it.
+
+One run of each, on one card: `RW` stays the default for now.

@@ -43,6 +43,12 @@ What shaped nam-tui:
 - [PCM API](https://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m.html)
 - [Direct (MMAP) access](https://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m___direct.html)
 - [alsa-lib test programs](https://github.com/alsa-project/alsa-lib/tree/master/test)
+- What MMAP can and cannot save, read in
+  [`sound/usb/pcm.c`](https://github.com/torvalds/linux/blob/v6.8/sound/usb/pcm.c)
+  and [`sound/core/pcm_native.c`](https://github.com/torvalds/linux/blob/v6.8/sound/core/pcm_native.c)
+  (Linux 6.8), and in
+  [`src/pcm/pcm_hw.c`](https://github.com/alsa-project/alsa-lib/blob/v1.2.11/src/pcm/pcm_hw.c)
+  (alsa-lib 1.2.11)
 
 What shaped nam-tui:
 
@@ -57,9 +63,12 @@ What shaped nam-tui:
 - `snd_pcm_delay()` is the delay inside the ALSA buffer, not the ADC → DAC
   latency. The interface adds it to the block and the processing delays, and
   shows the sum as a software estimate.
-- Interleaved read/write access (`snd_pcm_readi`/`snd_pcm_writei`) is used for
-  now: one copy per direction, simple and verifiable code. MMAP access remains
-  an experiment to measure.
+- Interleaved read/write access (`snd_pcm_readi`/`snd_pcm_writei`) is the
+  default: one copy per direction, simple and verifiable code. MMAP access is an
+  option. It goes through `snd_pcm_mmap_begin` and `snd_pcm_mmap_commit`:
+  `snd_pcm_mmap_readi` and `snd_pcm_mmap_writei` ask the kernel for the
+  position each time (`hwsync`, in alsa-lib's `pcm.c`), and that system call is
+  what MMAP is there to avoid.
 - Software thresholds are set for a manual start: `start_threshold` above the
   buffer size to prevent an automatic start, and `avail_min` at the effective
   block size.
@@ -99,7 +108,7 @@ Takeaways: SCHED_FIFO is requested with a configurable priority (70 by default)
 and PREEMPT_RT is not required. `mlockall()` is called only when real time is
 requested and the memlock limit is unlimited; otherwise the log says why memory
 was not locked. CPU latency PM QoS, CPU affinity and transparent huge pages are
-only changed with `--rt-hardening`. IRQ priorities, the CPU governor and kernel
+only changed with hardening. IRQ priorities, the CPU governor and kernel
 parameters are never changed by nam-tui.
 
 - [A Preliminary Assessment of the Real-Time Capabilities of Real-Time Linux on Raspberry Pi 5](https://antonio.paolillo.be/publications/workshops/ecrtsOspert2024_dewit_rtlinux_paper.pdf)

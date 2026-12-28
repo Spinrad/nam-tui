@@ -3,7 +3,8 @@
 Start with `nam-tui --check --device <CARD>`: several of the cases below show up
 there first. From the extracted archive, type `./nam-tui` instead of `nam-tui`,
 in that folder. Replace `<CARD>` with your card's name, the one in brackets in
-the output of `nam-tui --list-devices`.
+the output of `nam-tui --list-devices`. Something sounds wrong rather than
+broken? Look at the [known issues](#known-issues) first.
 
 **No sound, and no error**: the sound comes out of the interface, so plug your
 headphones or speakers into it, not into the computer. Then check its gain and
@@ -85,3 +86,28 @@ example](results.md#when-the-cpu-gives-up).
 
 **Anything else**: open an [issue](https://github.com/Spinrad/nam-tui/issues)
 with the output of `nam-tui --check` and `nam-tui --version`.
+
+## Known issues
+
+They are in 0.3.0 and in every 0.4.0 pre-release so far. Version 0.4 will fix
+them; there is no 0.3.1 planned.
+
+**The cabinet clips the output.** Normalize, on the Cabinet page, brings the
+highest sample of the IR to 1. The sound can come out 10 dB louder than without
+a cabinet, and a loud amp then clips: `Clip` counts up. Turn Output down until it
+stops. Or set Normalize to `LOUDNESS`, which 0.3.0 does not have, or to `OFF`.
+
+**An old preset changes the Interface level.** Presets keep it, so one saved
+before you set yours brings the old value back, often 12 dBu, and the amp gets
+more or less gain than you expect. After loading a preset, look at Interface
+level on the Amp page. If it is wrong, set it and save the preset again.
+
+**2× and 4× oversampling change the tone.** They remove some aliasing, but the
+model runs faster than it was trained to, and its whole response moves up by one
+octave at 2×, two at 4×. If you want the tone of the capture, leave
+Oversampling off.
+
+**`Lat` counts one block too many**: 0.7 ms at 32 frames, 2.7 ms at 128. It never
+included the converters and the USB transfer either, so it still reads lower than
+the real latency. [`--measure-latency`](measure.md#measure-the-latency) gives
+that one.

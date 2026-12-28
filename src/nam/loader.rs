@@ -69,13 +69,9 @@ where
             }
             let result = panic::catch_unwind(AssertUnwindSafe(|| {
                 let system = SystemSnapshot::capture();
-                let mut housekeeping_pinned = false;
-                let mut pin_attempts = 0u32;
+                let mut housekeeping = crate::rt::Housekeeping::default();
                 while thread_engine.loader_running.load(Ordering::Acquire) {
-                    if !housekeeping_pinned && pin_attempts < 100 {
-                        housekeeping_pinned = crate::rt::pin_housekeeping(&thread_engine);
-                        pin_attempts += 1;
-                    }
+                    housekeeping.follow(&thread_engine);
                     drain_retired(
                         &thread_engine,
                         &mut queues.model_retired,
@@ -279,6 +275,46 @@ pub(crate) fn declared_facts(metadata: Option<&NamMetadata>) -> DeclaredFacts {
     }
 }
 
+/// The part of a `.nam` file that can declare a sample rate, nested models
+/// included. Everything else, weights first, is skipped while reading.
+#[derive(serde::Deserialize)]
+struct RateNode {
+    #[serde(default)]
+    sample_rate: Option<f64>,
+    #[serde(default)]
+    config: RateConfig,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct RateConfig {
+    #[serde(default)]
+    models: Option<Vec<RateNode>>,
+    #[serde(default)]
+    submodels: Option<Vec<RateSubmodel>>,
+}
+
+#[derive(serde::Deserialize)]
+struct RateSubmodel {
+    model: RateNode,
+}
+
+impl RateNode {
+    /// Zero and negative rates mean "not declared", as in nam-rs.
+    fn declares_a_rate(&self) -> bool {
+        let models = self.config.models.iter().flatten();
+        let submodels = self.config.submodels.iter().flatten().map(|sub| &sub.model);
+        self.sample_rate.is_some_and(|rate| rate > 0.0)
+            || models.chain(submodels).any(Self::declares_a_rate)
+    }
+}
+
+/// True when no part of this `.nam` file declares a sample rate, so nam-rs
+/// assumed 48 kHz. nam-rs does not report it, hence this second read of the
+/// file. A file that cannot be read this way gives no warning.
+fn rate_is_assumed(json: &[u8]) -> bool {
+    serde_json::from_slice::<RateNode>(json).is_ok_and(|node| !node.declares_a_rate())
+}
+
 pub(crate) fn build_model_facts(
     pair: &LoadedModelPair,
     path: &Path,
@@ -313,6 +349,8 @@ pub(crate) fn build_model_facts(
     } else {
         FixedText::from_text("")
     };
+    // The header of a `.namb` file always holds a rate.
+    let rate_assumed = !is_namb && std::fs::read(path).is_ok_and(|bytes| rate_is_assumed(&bytes));
     ModelFacts {
         has_metadata: declared.has_metadata,
         name: declared.name,
@@ -328,6 +366,7 @@ pub(crate) fn build_model_facts(
         training_delay_warnings: declared.training_delay_warnings,
         file_name,
         format,
+        rate_assumed,
         quality_steps: quality_steps.min(u8::MAX as usize) as u8,
         quality_count: if quality_steps == 0 {
             0
@@ -1082,6 +1121,70 @@ mod facts_tests {
         assert_eq!(warnings, TrainingDelayWarnings::default());
     }
 
+    /// Writes a fixture with other rates, loads it, and returns the rate nam-rs
+    /// settled on with what nam-tui says of it.
+    fn rate_facts(source: &str, root: Option<f64>, children: Option<f64>) -> (u32, bool) {
+        fn set(node: &mut serde_json::Value, rate: Option<f64>) {
+            let node = node.as_object_mut().expect("a model node");
+            match rate {
+                Some(rate) => node.insert("sample_rate".into(), rate.into()),
+                None => node.remove("sample_rate"),
+            };
+        }
+        let json = std::fs::read(fixture(source)).expect("fixture json");
+        let mut value: serde_json::Value = serde_json::from_slice(&json).expect("parse fixture");
+        set(&mut value, root);
+        if let Some(submodels) = value["config"]["submodels"].as_array_mut() {
+            for submodel in submodels {
+                set(&mut submodel["model"], children);
+            }
+        }
+        let path = std::env::temp_dir().join(format!(
+            "nam-tui-rate-{}-{root:?}-{children:?}-{source}",
+            std::process::id()
+        ));
+        std::fs::write(&path, value.to_string()).expect("write model");
+        let system = SystemSnapshot::capture();
+        let pair = load_and_build_model(&path, &system, false, LoadOptions::default())
+            .expect("load the rewritten fixture");
+        let facts = build_model_facts(&pair, &path, 0);
+        let _ = std::fs::remove_file(&path);
+        (pair.sample_rate, facts.rate_assumed)
+    }
+
+    #[test]
+    fn a_rate_is_assumed_only_when_no_part_of_the_file_declares_one() {
+        let lstm = "lstm_small.nam";
+        assert_eq!(rate_facts(lstm, Some(48_000.0), None), (48_000, false));
+        assert_eq!(rate_facts(lstm, Some(44_100.0), None), (44_100, false));
+        assert_eq!(rate_facts(lstm, None, None), (48_000, true));
+        // The value NAM writes for "unknown", and zero.
+        assert_eq!(rate_facts(lstm, Some(-1.0), None), (48_000, true));
+        assert_eq!(rate_facts(lstm, Some(0.0), None), (48_000, true));
+
+        let container = "slimmable_container.nam";
+        let rate = Some(44_100.0);
+        assert_eq!(rate_facts(container, None, rate), (44_100, false));
+        assert_eq!(rate_facts(container, rate, None), (44_100, false));
+        assert_eq!(rate_facts(container, None, None), (48_000, true));
+    }
+
+    #[test]
+    fn a_rate_is_read_in_the_models_of_a_chain() {
+        let chain = r#"{"architecture":"Sequential","config":{"models":[
+            {"architecture":"LSTM","config":{},"weights":[]},
+            {"architecture":"LSTM","config":{},"weights":[],"sample_rate":48000}]}}"#;
+        assert!(!rate_is_assumed(chain.as_bytes()));
+        let silent = chain.replace(r#","sample_rate":48000"#, "");
+        assert!(rate_is_assumed(silent.as_bytes()));
+    }
+
+    #[test]
+    fn an_unreadable_file_gives_no_rate_warning() {
+        assert!(!rate_is_assumed(b""));
+        assert!(!rate_is_assumed(b"{\"config\":1}"));
+    }
+
     #[test]
     fn namb_facts_use_the_json_metadata_section_not_the_synthesized_fallback() {
         let dir = std::env::temp_dir().join(format!("nam-tui-facts-{}", std::process::id()));
@@ -1102,6 +1205,7 @@ mod facts_tests {
             .expect("load full namb");
         let full = build_model_facts(&full_pair, &full_path, 0);
         assert!(full.has_metadata);
+        assert!(!full.rate_assumed);
         assert_eq!(text(&full.name), "Fixture Full");
         assert_eq!(text(&full.format), ".namb");
         assert_eq!(full.loudness, Some(-18.5));

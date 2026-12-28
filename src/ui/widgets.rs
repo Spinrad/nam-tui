@@ -118,7 +118,7 @@ pub(super) fn wrap_segments(segments: &[&str], width: usize) -> Vec<String> {
 /// One column wider than the longest control label, so every value starts
 /// after at least one space.
 const LONGEST_CONTROL_LABEL: &str = "Adaptive quality";
-const CONTROL_LABEL_WIDTH: usize = LONGEST_CONTROL_LABEL.len() + 1;
+pub(super) const CONTROL_LABEL_WIDTH: usize = LONGEST_CONTROL_LABEL.len() + 1;
 
 /// Number of visual lines a wrapped paragraph needs.  Shared by the System
 /// details panel and the footer, which both have to drop the oldest line when

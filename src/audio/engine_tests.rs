@@ -98,7 +98,7 @@ mod golden_audio_tests {
 #[cfg(test)]
 mod block_processor_tests {
     use super::*;
-    use crate::alsa::pcm::SampleFormat;
+    use crate::alsa::pcm::{SampleFormat, Transfer};
     use crate::audio::cab::CabConvolver;
     use crate::audio::gate::{GateKind, GateSettings};
     use crate::audio::trace::NoTrace;
@@ -385,6 +385,7 @@ mod block_processor_tests {
             period: block,
             buffer: block.saturating_mul(2).max(block),
             periods: 2,
+            transfer: Transfer::Rw,
         };
         let playback_needed = block as usize
             * playback_config.channels as usize
@@ -1028,6 +1029,7 @@ mod block_processor_tests {
             period: block,
             buffer: block.saturating_mul(2),
             periods: 2,
+            transfer: Transfer::Rw,
         };
         let needed = block as usize * 2 * 4;
         let mut output = Vec::with_capacity(blocks * needed);
@@ -1632,7 +1634,7 @@ mod block_processor_tests {
 mod transitions_tests {
     use super::*;
     use crate::alloc_audit;
-    use crate::alsa::pcm::SampleFormat;
+    use crate::alsa::pcm::{SampleFormat, Transfer};
     use crate::audio::cab::CabConvolver;
     use crate::audio::gate::{GateKind, GatePosition, GateSettings, GateState};
     use crate::audio::trace::{FakeClock, NoTrace, RingTrace, StopReason, Tracer};
@@ -1797,6 +1799,7 @@ mod transitions_tests {
             period: BLOCK,
             buffer: BLOCK * 2,
             periods: 2,
+            transfer: Transfer::Rw,
         };
         let needed = BLOCK as usize * 8;
         let mut left = Vec::with_capacity(blocks * BLOCK as usize);
@@ -1903,6 +1906,7 @@ mod transitions_tests {
             period: BLOCK,
             buffer: BLOCK * 2,
             periods: 2,
+            transfer: Transfer::Rw,
         };
         let mut out = Vec::new();
         for index in 0..CHANGE + 120 {
