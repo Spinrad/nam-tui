@@ -68,6 +68,7 @@ pub use models::{absolute_model_path, first_available_model};
 pub use nam::model::FixedText;
 pub use nam::{
     spawn_loader, stop_loader, LoadKind, LoadOutcome, LoadRequest, LoadedNam, ModelFacts,
+    OutputMode,
 };
 pub use panic_hook::{
     captured_panic, install_panic_hook, panic_action, print_captured_panic, PanicAction,

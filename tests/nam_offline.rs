@@ -343,7 +343,7 @@ fn loader_thread_delivers_a_model_and_failure_is_reported() {
             quality: 1.0,
             kind: LoadKind::User,
             calibrate_input: true,
-            normalise_output: true,
+            output_mode: nam_tui::OutputMode::Normalized,
             interface_dbu: 12.0,
         })
         .is_ok());
@@ -374,7 +374,7 @@ fn loader_thread_delivers_a_model_and_failure_is_reported() {
             quality: 1.0,
             kind: LoadKind::User,
             calibrate_input: true,
-            normalise_output: true,
+            output_mode: nam_tui::OutputMode::Normalized,
             interface_dbu: 12.0,
         })
         .is_ok());
@@ -412,7 +412,7 @@ fn loader_clears_its_message_after_delivering() {
             quality: 1.0,
             kind: LoadKind::User,
             calibrate_input: true,
-            normalise_output: true,
+            output_mode: nam_tui::OutputMode::Normalized,
             interface_dbu: 12.0,
         })
         .is_ok());
@@ -490,7 +490,7 @@ fn slimmable_quality_is_applied_off_rt() {
             quality: 0.25,
             kind: LoadKind::User,
             calibrate_input: true,
-            normalise_output: true,
+            output_mode: nam_tui::OutputMode::Normalized,
             interface_dbu: 12.0,
         })
         .is_ok());
@@ -550,7 +550,7 @@ fn slimmable_wavenet_plays_the_widths_of_the_requested_quality() {
                 quality,
                 kind: LoadKind::User,
                 calibrate_input: true,
-                normalise_output: true,
+                output_mode: nam_tui::OutputMode::Normalized,
                 interface_dbu: 12.0,
             })
             .is_ok());
@@ -599,7 +599,7 @@ fn loads_a_44100_model_through_the_resampler() {
             quality: 1.0,
             kind: LoadKind::User,
             calibrate_input: true,
-            normalise_output: true,
+            output_mode: nam_tui::OutputMode::Normalized,
             interface_dbu: 12.0,
         })
         .is_ok());
@@ -669,7 +669,7 @@ fn loads_a_96000_model_and_resamples_a_full_block() {
             quality: 1.0,
             kind: LoadKind::User,
             calibrate_input: true,
-            normalise_output: true,
+            output_mode: nam_tui::OutputMode::Normalized,
             interface_dbu: 12.0,
         })
         .is_ok());

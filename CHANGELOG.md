@@ -4,6 +4,28 @@ All dates are UTC. Format: Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.4.0-dev.2] - 2026-12-28 "Der Finne" (pre-release)
+
+The second step of 0.4: the noise gate, redone, and the levels around the amp.
+
+### Added
+
+- Amp page: Output mode replaces Normalise output, with a third choice, `CALIBRATED`: the level the captured gear put out, for the interface level you set. `NORMALIZED`, the former `ON`, stays the default, and `RAW` is the former `OFF`. The line says when the model does not declare the level a mode needs.
+- Amp page: Guitar peak keeps the loudest your guitar has been, in dBu and dBFS at the interface, and where the model gets it. It says when the interface itself clips, which the input meter cannot see, and when the model gets more than it was trained on.
+- DSP page: a choice of two noise gates, with Gate type. `NAM-RS` is the gate of NeuralAmpModeler-rs, applied after the amp: soft, with a threshold and nothing else. `NAM-TUI` is ours, redone: before or after the amp, with an attack, a depth, a detector that can ignore hum, and an automatic release, fast when you stop and slow when a note rings. Each gate keeps its own threshold, and the page says whether the gate is open.
+- DSP page: `Enter` on Threshold listens to your guitar while you stay quiet for two seconds, and sets both gates just above your noise.
+
+### Changed
+
+- A new installation starts with `NAM-RS`. Your settings and presets keep the gate they had, now called `NAM-TUI`, with their values, but it does not sound quite the same: see Fixed.
+- `NAM-TUI` fades at a constant rate in dB, and waits when the guitar comes back up during the fade, so beating strings no longer chop it. Release goes up to 1 s, and the thresholds from −100 to 0 dB.
+- In bypass, a gate applied after the amp is left out, like the amp.
+
+### Fixed
+
+- The noise gate no longer softens your pick attack: after a silence, it used to fade in over the release time, 30 ms by default. Attack sets it now, at 1 ms.
+- The noise gate does the same thing at every period; it used to measure the guitar once per block.
+
 ## [0.4.0-dev.1] - 2026-12-27 "Der Finne" (pre-release)
 
 The first step of 0.4: the cabinet, redone.

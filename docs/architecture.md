@@ -100,8 +100,9 @@ same for IRs.
 
 ## Audio path
 
-`BlockProcessor` (`src/audio/engine.rs`) owns the per-block state: gate, gain
-smoothers, bypass crossfade, oversampling factor and sample rate. Each cycle:
+`BlockProcessor` (`src/audio/engine.rs`) owns the per-block state: gain
+smoothers, bypass crossfade, oversampling factor and sample rate. The gate comes
+with the audio buffers, allocated before the streams start. Each cycle:
 
 1. Wait for a capture block through the ALSA `poll` descriptors, then check
    `snd_pcm_avail_update()`.
@@ -112,12 +113,14 @@ smoothers, bypass crossfade, oversampling factor and sample rate. Each cycle:
 4. Convert the selected capture channel to mono `f32`.
 5. Check that FTZ/DAZ are still set (`stmxcsr`); restore them only if they are
    missing, and count each restore in `ftz_restores`.
-6. Apply the gate to the dry input.
+6. Work out the gate's gains from the dry input, and apply them to it if the
+   gate sits before the amp.
 7. Apply the input gain: `input × 10^(input_dB / 20) × input_mult_adj`.
 8. Run `StaticModel::process()`, with oversampling or resampling when active.
 9. Apply `output_mult_adj` and the output gain `10^(output_dB / 20)`.
 10. Apply the oversampling switch envelope to the processed signal (fade out,
-    hold at zero while the new filters start, fade in).
+    hold at zero while the new filters start, fade in), then the gate's gains if
+    it sits after the amp.
 11. Apply the cabinet IR.
 12. Mix dry and processed signals (10 ms bypass crossfade).
 13. Convert to the playback format and channels, wait for playback space and
@@ -168,10 +171,40 @@ period. Nothing is applied until `a` is pressed.
 
 ## Gate and activation precision
 
-The gate runs on the dry mono input, before the user gain. The mean squared
-energy of each block is compared with an open threshold and a close threshold
-(open threshold minus the hysteresis), and nam-rs `DynamicHysteresis` applies a
-smoothed gain with hold and release. The gate is off by default.
+`src/audio/gate.rs` holds two gates. Both listen to the dry mono input, before
+the user gain, and give one gain per sample, so the period changes nothing. The
+gate is off by default.
+
+- `NAM-RS` is nam-rs's `MusicalNoiseGate`, with the times it was built with. Its
+  gains go to the output of the amp, in front of the cabinet.
+- `NAM-TUI` compares the mean square of the input, over a time constant of 1 ms,
+  with an open threshold and a close threshold (open threshold minus the
+  hysteresis). It opens in a straight line, over the attack, and closes at a
+  constant rate in dB: Release is the time to fall by 120 dB, below which it is
+  silent. While the level is back above the close threshold, or has been for
+  less than the hold, the fade waits.
+
+The automatic release measures how long the level took to fall over the last 6
+dB above the close threshold, and fades for four times as long, from 15 ms to
+Auto max. With a hysteresis below 6 dB, it measures the fall over the hysteresis
+and scales it. A muted string crosses those 6 dB in a few milliseconds; a
+ringing note takes much longer. One measurement on one level is enough, without
+a second, slower envelope.
+
+`src/audio/noise.rs` sets the thresholds. The interface raises a request number
+in the controls; the audio thread skips half a second, listens to the raw guitar
+for a second, and answers in the telemetry with the same number. The noise
+counts as steady when its ten windows of 100 ms stay within 3 dB of each other.
+`NAM-RS` gets a threshold 15 dB above the mean level, which takes 45 dB off it
+(its reduction is 0.2 dB per squared dB); `NAM-TUI` gets a close threshold 2 dB
+above the loudest level its own detector reached.
+
+Switching a gate on, off, to the other type or to the other position fades over
+10 ms, because nam-rs starts closed and stops at once. The next gate fades in
+before the last one fades out, so a closed gate lets nothing through on the way.
+`NAM-TUI` listens even when it is not applied: between its two thresholds, only
+what came before says whether it is open. The gate state in the telemetry is
+`CLOSED` when the gate takes more than 0.5 dB away.
 
 The activation precision (`Standard` or `Fast`) is set on the audio thread with
 `set_activation_tls` before each block, and on the loader thread before the
@@ -413,6 +446,10 @@ published as atomics (`input_peak`, `output_peak`, `input_clips`,
 `output_clips`) and shown in dB with a bar floored at −60 dB. The computation is
 one linear pass over the block.
 
+`guitar_peak` is the highest sample of the captured channel since the user reset
+it, before the gate and every gain: the input peak above comes after them, so it
+cannot tell that the interface itself clips.
+
 ## Interface and terminal compatibility
 
 The layout is recomputed on every frame from the terminal size. From 100 columns
@@ -611,18 +648,18 @@ telemetry shows it.
 ## Gains and bypass
 
 - Input and output gains: atomic targets, 10 ms smoothing (see Gain smoothing).
-- Model calibration: fixed multipliers applied around the model, read from
-  its metadata when it loads. `Calibrate input` and `Normalise output` are
-  part of the load request: when one is off, the loader uses 1.0 instead.
-  The interface level travels the same way: at 12 dBu the loader keeps the
-  multiplier nam-rs computed; at any other level it recomputes it with
-  nam-rs's `compute_calibration_gains`.
-  When a switch changes, the interface reloads the playing model, so the
-  change arrives through the usual model crossfade; the audio loop itself
-  does not change.
+- Model calibration: fixed multipliers applied around the model, read from its
+  metadata when it loads. `Calibrate input`, `Output mode` and the interface
+  level are part of the load request. The loader keeps the multipliers nam-rs
+  computed for its defaults (input calibrated at 12 dBu, output normalized),
+  uses 1.0 for a gain that is off, and calls nam-rs's
+  `compute_calibration_gains` for the rest. When one of them changes, the
+  interface reloads the playing model, so the change arrives through the usual
+  model crossfade; the audio loop itself does not change.
 - Bypass: the model keeps running; linear dry/processed crossfade over 480
-  samples at 48 kHz (10 ms). The dry signal is the input after the noise gate,
-  at unity gain, delayed to line up with the processed signal.
+  samples at 48 kHz (10 ms). The dry signal is the input, after a noise gate
+  placed before the amp, at unity gain, delayed to line up with the processed
+  signal.
 
 ## Telemetry
 

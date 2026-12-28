@@ -16,7 +16,7 @@ use crate::ipc::{Consumer, ModelPath, Producer};
 use crate::irs::IrNormalize;
 use crate::models::is_nam_file;
 use crate::nam::loader::load_model_blocking;
-use crate::nam::{LoadKind, LoadOutcome, LoadRequest, DEFAULT_INTERFACE_DBU};
+use crate::nam::{LoadKind, LoadOutcome, LoadRequest, OutputMode, DEFAULT_INTERFACE_DBU};
 use crate::shared::EngineShared;
 
 /// 10 ms at 48 kHz, applied per sample.
@@ -117,7 +117,7 @@ fn build_nam_cab(
         quality: 1.0,
         kind: LoadKind::User,
         calibrate_input: false,
-        normalise_output: false,
+        output_mode: OutputMode::Raw,
         interface_dbu: DEFAULT_INTERFACE_DBU,
     };
     // The loader reports its progress in the shared state: give it its own, so

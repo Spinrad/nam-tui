@@ -5,6 +5,7 @@ use neural_amp_modeler_rs::dsp::resampler::NamResampler;
 use neural_amp_modeler_rs::models::StaticModel;
 
 use crate::ipc::ModelPath;
+use crate::nam::OutputMode;
 
 #[cfg(test)]
 use neural_amp_modeler_rs::dsp::oversample::OversampleFactor;
@@ -67,7 +68,7 @@ pub struct LoadRequest {
     pub quality: f32,
     pub kind: LoadKind,
     pub calibrate_input: bool,
-    pub normalise_output: bool,
+    pub output_mode: OutputMode,
     pub interface_dbu: f32,
 }
 
@@ -123,7 +124,7 @@ impl LoadedNam {
             input_mult_adj: 1.0,
             output_mult_adj: 1.0,
             calibrate_input: true,
-            normalise_output: true,
+            output_mode: OutputMode::Normalized,
             architecture: "Linear".to_string(),
             topology: "test".to_string(),
             dispatch_profile: "specialized",
@@ -276,8 +277,8 @@ pub struct ModelFacts {
     pub output_mult_adj: f32,
     /// True when the input calibration gain was applied at load.
     pub calibrate_input: bool,
-    /// True when the output normalisation gain was applied at load.
-    pub normalise_output: bool,
+    /// What the output gain was computed for at load.
+    pub output_mode: OutputMode,
     /// Interface level the input calibration was requested for.
     pub interface_dbu: f32,
 }
@@ -305,7 +306,7 @@ impl ModelFacts {
             input_mult_adj: 1.0,
             output_mult_adj: 1.0,
             calibrate_input: false,
-            normalise_output: false,
+            output_mode: OutputMode::Raw,
             interface_dbu: crate::nam::DEFAULT_INTERFACE_DBU,
         }
     }
@@ -336,8 +337,8 @@ pub struct LoadedNam {
     pub output_mult_adj: f32,
     /// True when the input calibration gain was applied at load.
     pub calibrate_input: bool,
-    /// True when the output normalisation gain was applied at load.
-    pub normalise_output: bool,
+    /// What the output gain was computed for at load.
+    pub output_mode: OutputMode,
     pub architecture: String,
     pub topology: String,
     pub dispatch_profile: &'static str,

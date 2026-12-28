@@ -14,6 +14,7 @@ pub(crate) mod system;
 use std::sync::atomic::Ordering;
 
 use crate::nam::model::{DeclaredFacts, FixedText, TrainingDelay, TrainingDelayWarnings};
+use crate::nam::OutputMode;
 use crate::ui::App;
 
 fn optional_f32(bits: u32) -> Option<f32> {
@@ -61,7 +62,7 @@ pub(super) struct PageData {
     pub(super) model_input_mult_adj: f32,
     pub(super) model_output_mult_adj: f32,
     pub(super) model_calibrate_input: bool,
-    pub(super) model_normalise_output: bool,
+    pub(super) model_output_mode: OutputMode,
     pub(super) rt_cpu: i32,
     pub(super) rt_tid: i64,
     pub(super) rt_sched_err: i32,
@@ -146,11 +147,8 @@ impl PageData {
             .telemetry
             .model_calibrate_input
             .load(Ordering::Relaxed);
-        let model_normalise_output = app
-            .engine
-            .telemetry
-            .model_normalise_output
-            .load(Ordering::Relaxed);
+        let mode = &app.engine.telemetry.model_output_mode;
+        let model_output_mode = OutputMode::from_u32(mode.load(Ordering::Relaxed));
         let rt_cpu = app.engine.telemetry.rt_cpu.load(Ordering::Relaxed);
         let rt_tid = app.engine.telemetry.rt_tid.load(Ordering::Relaxed);
         let rt_sched_err = app.engine.telemetry.rt_sched_err.load(Ordering::Relaxed);
@@ -214,7 +212,7 @@ impl PageData {
             model_input_mult_adj,
             model_output_mult_adj,
             model_calibrate_input,
-            model_normalise_output,
+            model_output_mode,
             rt_cpu,
             rt_tid,
             rt_sched_err,

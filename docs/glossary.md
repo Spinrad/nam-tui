@@ -102,8 +102,8 @@ it costs more CPU and adds a little latency.
 themselves. The quality setting chooses how small, and adaptive compute can
 lower it when the CPU cannot keep up.
 
-**Noise gate.** Silences the input below a threshold, to cut hum and hiss
-between notes.
+**Noise gate.** Turns the sound down when the guitar falls below a threshold, to
+cut hum and hiss between notes.
 
 **Bypass.** Lets the dry guitar through, without the model and the cabinet,
 delayed so that it stays in time.

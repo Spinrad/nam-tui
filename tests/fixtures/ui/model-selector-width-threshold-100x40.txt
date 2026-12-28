@@ -28,7 +28,7 @@
 │ │   ####│  Loudness      -18.5 dB                                                      │         │|
 │ │   ####│  Validation ESR 0.1250                                                       │         │|
 │ │  #####│                                                                              │         │|
-│ │  #####│                                                                              │         │|
+│ │  #####│                                                                              │ak       │|
 │ │ ######│                                                                              │         │|
 │ │ ######│                                                                              │         │|
 │ └───────│↑↓ select  •  Enter load  •  Ctrl-U clear  •  F5 rescan  •  Ctrl-O browse     │         │|

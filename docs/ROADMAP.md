@@ -66,8 +66,9 @@ This is also a lab notebook. Some of the questions driving the work:
 - What does the terminal's own redrawing cost the audio thread?
 - Is the level reaching the model the level it was trained at? With which
   guitar?
-- Does the noise gate's fade-in soften your pick attack? It currently follows
-  the release time. We will listen before we decide.
+- Which gate do you forget about first, the engine's or ours? Ours used to
+  soften the pick attack; the measurement said so, and it was fixed. The rest is
+  for the ears.
 - Which effects can share the audio thread with a neural amp model without
   breaking the budget?
 
@@ -164,8 +165,7 @@ exposed 12 settings out of 41 configuration entities. The goal was *every*
 option. Oops. Catching up, except the gain chain and the impulse responses,
 which have their own part below:
 
-- The engine's musical noise gate as an alternative mode, before or after the
-  model, and skipping inference when the gate is closed.
+- Skipping inference when the gate is closed, for a gate placed before the amp.
 - Faster preset browsing, optional `.nam` → `.namb` conversion
   (sub-millisecond loading).
 - Memory-mapped ALSA transfers as an option, with the measurement against the
@@ -212,12 +212,15 @@ which have their own part below:
   to load (done).
 - **The gain chain, adjustable**: today nam-tui applies the model's calibration
   for your interface's level (12 dBu unless you enter yours), with normalized
-  output; the Model page shows it, and the two 0.3 switches only turn each part
-  on or off. Next: the Raw / Normalized / Calibrated output modes, and a setup
-  page that shows the chain layer by layer: interface (dBu at 0 dBFS), model
-  (the level it was trained at), guitar (an optional trim per guitar), preset.
+  output; the Model page shows it, and the Amp page turns each part on or off.
+  The Raw / Normalized / Calibrated output modes and the peak of the guitar, at
+  the interface and at the model, are done. Next: a setup page
+  that shows the chain layer by layer: interface (dBu at 0 dBFS), model (the
+  level it was trained at), guitar (an optional trim per guitar), preset.
   Interface calibration with a loopback cable, guided guitar level measurement.
   Defaults stay exactly what you hear today.
+- **The noise gate, redone** (done): the engine's, or ours, before or after the
+  amp, and a threshold that sets itself above your noise.
 - **A library of models and IRs**: give it folders, nam-tui reads what each
   file declares and measures what it can (cost, response peak, calibration),
   then lets you search and filter. The files stay the truth.

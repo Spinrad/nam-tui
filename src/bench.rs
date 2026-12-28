@@ -11,7 +11,7 @@ use neural_amp_modeler_rs::prelude::*;
 use serde::Serialize;
 
 use crate::audio::cab::CabConvolver;
-use crate::audio::gate::{Gate, GateSettings};
+use crate::audio::gate::{Gate, GateKind, GateSettings};
 use crate::audio::trace::STAGE_STATS_CLOCK_READS;
 use crate::cli::Config;
 use crate::error::{AppError, Result};
@@ -283,10 +283,9 @@ fn measure_silence(model: &mut StaticModel, rate: u32, ftz: bool) -> Result<Sile
     let mut finite = true;
     let settings = GateSettings {
         enabled: true,
+        kind: GateKind::NamTui,
         threshold_db: -40.0,
-        hysteresis_db: 10.0,
-        hold_ms: 50,
-        release_ms: 30,
+        ..GateSettings::default()
     };
     for _ in 0..PASSES {
         let mut gate = Gate::new();
@@ -366,7 +365,8 @@ fn run_chain(
     block: usize,
     rate: u32,
 ) {
-    gate.process(input, block as u32, rate, settings);
+    gate.process(&input[..block], rate, &settings);
+    gate.apply_before(input);
     model.process(input, output);
     cab.process_block(output);
 }

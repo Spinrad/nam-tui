@@ -7,15 +7,15 @@
 │ Loader active  •  Loads 4/0  •  Audio alloc 0/0                              │|
 └─────────────────────────────── engine running ───────────────────────────────┘|
  Amp | DSP | Cabinet | Audio | Model | Presets | System                         |
-┌─────────────────────────────── Settings — DSP ───────────────────────────────┐|
-│ > Gate             ON                                                        │|
+┌─────────────────────────── Settings — DSP (1/15) ────────────────────────────┐|
+│ > Gate             ON  •  OPEN                                               │|
+│   Gate type        NAM-TUI                                                   │|
 │   Threshold        -40.0 dB                                                  │|
-│   Hysteresis       3.0 dB                                                    │|
-│   Hold             50 ms                                                     │|
-│   Release          200 ms                                                    │|
-│   Activation       Standard                                                  │|
-│   Oversampling     4x                                                        │|
-│   Adaptive quality Conservative                                              │|
+│   Position         BEFORE AMP                                                │|
+│   Hysteresis       6.0 dB                                                    │|
+│   Attack           1.0 ms                                                    │|
+│   Hold             30 ms                                                     │|
+│   Release          AUTO                                                      │|
 └──────────────────────────────────────────────────────────────────────────────┘|
 ┌ Status ──────────────────────────────────────────────────────────────────────┐|
 │ > Ready.                                                                     │|

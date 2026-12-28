@@ -100,8 +100,8 @@ pub(crate) fn publish_facts(
         .model_calibrate_input
         .store(facts.calibrate_input, Ordering::Relaxed);
     telemetry
-        .model_normalise_output
-        .store(facts.normalise_output, Ordering::Relaxed);
+        .model_output_mode
+        .store(facts.output_mode.to_u32(), Ordering::Relaxed);
     telemetry
         .model_interface_dbu
         .store(facts.interface_dbu.to_bits(), Ordering::Relaxed);
@@ -813,14 +813,14 @@ impl<'a> ModelManager<'a> {
             return false;
         }
         let calibrate_input = engine.controls.calibrate_input();
-        let normalise_output = engine.controls.normalise_output();
+        let output_mode = engine.controls.output_mode();
         let interface_dbu = engine.controls.interface_dbu();
         let request = LoadRequest {
             path,
             quality,
             kind,
             calibrate_input,
-            normalise_output,
+            output_mode,
             interface_dbu,
         };
         if self.model_requests.push(request).is_err() {
@@ -1443,13 +1443,18 @@ mod tests {
 
     #[test]
     fn request_reads_both_model_gain_switches_from_the_controls() {
-        for (calibrate_input, normalise_output) in
-            [(true, true), (true, false), (false, true), (false, false)]
-        {
+        for (calibrate_input, output_mode) in [
+            (true, OutputMode::Normalized),
+            (true, OutputMode::Raw),
+            (true, OutputMode::Calibrated),
+            (false, OutputMode::Normalized),
+            (false, OutputMode::Raw),
+            (false, OutputMode::Calibrated),
+        ] {
             let engine = EngineShared::new();
             engine.loader_alive.store(true, Ordering::Release);
             engine.controls.set_calibrate_input(calibrate_input);
-            engine.controls.set_normalise_output(normalise_output);
+            engine.controls.set_output_mode(output_mode);
             let (mut requests_tx, mut requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
             let (_outcomes_tx, mut outcomes_rx) = SpscQueue::<LoadOutcome, 4>::new().split();
             let (mut retired_tx, _retired_rx) = SpscQueue::<Box<LoadedNam>, 8>::new().split();
@@ -1467,7 +1472,7 @@ mod tests {
             assert!(manager.request(&engine, path, 1.0, LoadKind::User));
             let request = requests_rx.pop().expect("request queued");
             assert_eq!(request.calibrate_input, calibrate_input);
-            assert_eq!(request.normalise_output, normalise_output);
+            assert_eq!(request.output_mode, output_mode);
         }
     }
 
@@ -1503,12 +1508,17 @@ mod tests {
     #[test]
     fn publish_facts_publishes_both_gain_switch_flags() {
         let engine = EngineShared::new();
-        for (calibrate_input, normalise_output) in
-            [(true, true), (true, false), (false, true), (false, false)]
-        {
+        for (calibrate_input, output_mode) in [
+            (true, OutputMode::Normalized),
+            (true, OutputMode::Raw),
+            (true, OutputMode::Calibrated),
+            (false, OutputMode::Normalized),
+            (false, OutputMode::Raw),
+            (false, OutputMode::Calibrated),
+        ] {
             let mut facts = facts_named("Flags");
             facts.calibrate_input = calibrate_input;
-            facts.normalise_output = normalise_output;
+            facts.output_mode = output_mode;
             publish_facts(&engine.telemetry, &facts);
             assert_eq!(
                 engine
@@ -1518,11 +1528,8 @@ mod tests {
                 calibrate_input
             );
             assert_eq!(
-                engine
-                    .telemetry
-                    .model_normalise_output
-                    .load(Ordering::Relaxed),
-                normalise_output
+                engine.telemetry.model_output_mode.load(Ordering::Relaxed),
+                output_mode.to_u32()
             );
         }
     }
@@ -2400,7 +2407,7 @@ mod tests {
         facts.input_mult_adj = 1.5;
         facts.output_mult_adj = 0.5;
         facts.calibrate_input = true;
-        facts.normalise_output = true;
+        facts.output_mode = OutputMode::Normalized;
         facts
     }
 
@@ -2442,7 +2449,10 @@ mod tests {
             1.0
         );
         assert!(!telemetry.model_calibrate_input.load(Ordering::Relaxed));
-        assert!(!telemetry.model_normalise_output.load(Ordering::Relaxed));
+        assert_eq!(
+            telemetry.model_output_mode.load(Ordering::Relaxed),
+            OutputMode::Raw.to_u32()
+        );
     }
 
     #[test]
@@ -3391,7 +3401,7 @@ mod tests {
             quality: 1.0,
             kind: LoadKind::User,
             calibrate_input: true,
-            normalise_output: true,
+            output_mode: OutputMode::Normalized,
             interface_dbu: 12.0,
         };
         for _ in 0..7 {

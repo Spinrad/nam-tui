@@ -14,4 +14,6 @@ pub(crate) const MAX_INTERFACE_DBU: f32 =
 
 pub use loader::{spawn_loader, stop_loader};
 pub use manager::ModelManager;
+pub use neural_amp_modeler_rs::dsp::calibration::OutputMode;
+
 pub use model::{LoadKind, LoadOutcome, LoadRequest, LoadedNam, ModelFacts};

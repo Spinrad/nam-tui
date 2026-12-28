@@ -91,8 +91,10 @@ Do not derive this value from `snd_pcm_delay()` alone.
 - Load 44.1 kHz and 96 kHz models: check the sound, the compensated latency and
   the absence of clicks. Oversampling must be disabled while the model is
   resampled.
-- Test the gate (threshold, hysteresis, hold, release): no click when it opens
-  or closes, and correct behavior in bypass.
+- Test both gates: no click when they open, close or are switched, the pick
+  attack intact after a silence, notes that ring out to the end, and correct
+  behavior in bypass. Try `NAM-TUI` before and after the amp, with `AUTO` and a
+  fixed release.
 - Load several `.wav` IRs, toggle the cabinet on and off and check that the
   tone actually changes. Check the latency, the bypass alignment and the
   absence of clicks when an IR is replaced or removed, including its tail.

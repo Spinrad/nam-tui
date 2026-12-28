@@ -24,7 +24,6 @@ use crate::audio::card::{device_card_name, device_card_number, AsoundRoot};
 use crate::audio::convert;
 use crate::audio::dsp::{block_peak, db_to_linear, BypassCrossfade, SmoothedValue};
 use crate::audio::duplex::{handle_stream_error, Duplex};
-use crate::audio::gate::{Gate, GateSettings};
 use crate::audio::probe::{NoProbe, Probe};
 use crate::audio::rate_check;
 use crate::audio::trace::{Stage, Tracer};
@@ -1348,7 +1347,6 @@ enum OversamplePhase {
 /// block, and writes the converted playback bytes.  Keeping it independent of
 /// ALSA lets the full chain be tested offline.
 pub(crate) struct BlockProcessor {
-    gate: Gate,
     oversample_factor: u8,
     oversample_phase: OversamplePhase,
     oversample_frames: usize,
@@ -1386,7 +1384,6 @@ impl BlockProcessor {
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub(crate) fn new(engine: &EngineShared, rate: u32) -> Self {
         Self {
-            gate: Gate::new(),
             oversample_factor: engine.controls.oversample(),
             oversample_phase: OversamplePhase::Idle,
             oversample_frames: 0,
@@ -1474,9 +1471,9 @@ impl BlockProcessor {
 
     /// Processes one block whose mono input is already in `buffers.input`.
     ///
-    /// Applies the gate, input gain and model inference (including the
-    /// crossfade), the oversampling switch envelope, the cabinet IR, bypass
-    /// mixing, metering and playback conversion.  The tracer marks the end of
+    /// Applies the gate (here or after the amp), input gain and model inference
+    /// (including the crossfade), the oversampling switch envelope, the cabinet
+    /// IR, bypass mixing, metering and playback conversion.  The tracer marks the end of
     /// each stage.
     #[expect(
         clippy::too_many_lines,
@@ -1528,18 +1525,20 @@ impl BlockProcessor {
         let input_user_gain = db_to_linear(input_target);
         let input_settled = self.input_smoother.is_settled(input_target);
         let output_settled = self.output_smoother.is_settled(output_target);
-        self.gate.process(
-            &mut buffers.input[..block as usize],
-            block,
-            self.rate,
-            GateSettings {
-                enabled: engine.controls.gate_enabled(),
-                threshold_db: engine.controls.gate_threshold_db(),
-                hysteresis_db: engine.controls.gate_hysteresis_db(),
-                hold_ms: engine.controls.gate_hold_ms(),
-                release_ms: engine.controls.gate_release_ms(),
-            },
-        );
+        engine
+            .telemetry
+            .raise_guitar_peak(block_peak(&buffers.input[..block as usize]).0);
+        let gate = engine.controls.gate();
+        let guitar = &buffers.input[..block as usize];
+        let request = engine.controls.noise_request();
+        if let Some(reading) = buffers.noise.process(guitar, self.rate, request, &gate) {
+            engine.telemetry.set_noise(request, &reading);
+        }
+        let gate_state = buffers.gate.process(guitar, self.rate, &gate);
+        engine.telemetry.set_gate_state(gate_state);
+        buffers
+            .gate
+            .apply_before(&mut buffers.input[..block as usize]);
 
         let oversample_latency = models.oversample_latency(self.oversample_factor);
         let uses_resampler = models.uses_resampler();
@@ -1714,6 +1713,8 @@ impl BlockProcessor {
         // otherwise carry that start-up past the end of the fade.  It applies
         // to the processed chain only, so a bypassed dry signal stays audible.
         self.apply_oversample_gain(processed);
+        // In front of the cabinet, whose tail then rings out by itself.
+        buffers.gate.apply_after(processed);
         trace.mark(Stage::Fade);
 
         cab.process(processed, cab_enabled);

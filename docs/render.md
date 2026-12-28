@@ -50,9 +50,7 @@ The output is what a session with these settings would play, with two
 differences: adaptive compute is off, because it depends on timing, and the
 model and the cabinet are in place before the first block, so nothing fades in.
 With the same input, settings and binary, on the same machine, two runs write
-the same file, bit for bit. Only the noise gate depends on `--period`: it
-measures the input once per block, so the period changes when it opens and
-closes.
+the same file, bit for bit.
 
 The model's input calibration and output normalization are on or off as in the
 settings or the preset; `--raw-model-gains` leaves both out. Samples beyond ±1.0

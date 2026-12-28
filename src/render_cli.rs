@@ -8,6 +8,7 @@ use neural_amp_modeler_rs::common::params::AdaptiveComputeMode;
 use crate::cli::Config;
 use crate::error::{AppError, Result};
 use crate::nam::manager::quality_lock_ceiling;
+use crate::nam::OutputMode;
 use crate::render::{render_wav, RenderOptions, RenderReport};
 use crate::settings::Settings;
 use crate::ui::calibration_text;
@@ -124,14 +125,14 @@ fn prepare_render(
         output_db: effective.output_db,
         quality: quality_lock_ceiling(effective.quality, effective.quality_lock()),
         bypass: effective.bypass,
-        gate_enabled: effective.gate_enabled,
-        gate_threshold_db: effective.gate_threshold_db,
-        gate_hysteresis_db: effective.gate_hysteresis_db,
-        gate_hold_ms: effective.gate_hold_ms,
-        gate_release_ms: effective.gate_release_ms,
+        gate: effective.gate(),
         activation_fast: effective.activation_fast,
         calibrate_input: effective.calibrate_input && !config.raw_model_gains,
-        normalise_output: effective.normalise_output && !config.raw_model_gains,
+        output_mode: if config.raw_model_gains {
+            OutputMode::Raw
+        } else {
+            effective.output_mode()
+        },
         interface_dbu: config.interface_dbu,
         raw_model_gains: config.raw_model_gains,
     };
@@ -213,7 +214,7 @@ fn print_summary(prepared: &PreparedRender, report: &RenderReport) {
                 report.input_mult_adj,
                 report.calibrate_input,
                 report.output_mult_adj,
-                report.normalise_output,
+                report.output_mode,
             )
         );
     }
@@ -468,8 +469,8 @@ mod tests {
         assert_eq!(prepared.options.input_channel, 3);
         assert_eq!(prepared.options.input_db, -6.0);
         assert_eq!(prepared.options.output_db, 2.0);
-        assert!(prepared.options.gate_enabled);
-        assert_eq!(prepared.options.gate_threshold_db, -45.0);
+        assert!(prepared.options.gate.enabled);
+        assert_eq!(prepared.options.gate.threshold_db, -45.0);
         assert_eq!(prepared.options.oversample, 1);
         assert!(!prepared.adaptive_active);
 
@@ -911,7 +912,7 @@ mod tests {
         let config = parsed(&settings, None, render_args(&[]));
         let prepared = prepare_render(&settings, None, &config).expect("settings switches");
         assert!(!prepared.options.calibrate_input);
-        assert!(prepared.options.normalise_output);
+        assert_eq!(prepared.options.output_mode, OutputMode::Normalized);
 
         let preset = Settings {
             model: Some(fixture("metadata_control.nam")),
@@ -922,7 +923,7 @@ mod tests {
         let config = parsed(&settings, Some(&preset), render_args(&[]));
         let prepared = prepare_render(&settings, Some(&preset), &config).expect("preset switches");
         assert!(prepared.options.calibrate_input);
-        assert!(!prepared.options.normalise_output);
+        assert_eq!(prepared.options.output_mode, OutputMode::Raw);
 
         let config = parsed(
             &settings,
@@ -932,7 +933,7 @@ mod tests {
         let prepared = prepare_render(&settings, Some(&preset), &config).expect("raw switches");
         assert!(prepared.options.raw_model_gains);
         assert!(!prepared.options.calibrate_input);
-        assert!(!prepared.options.normalise_output);
+        assert_eq!(prepared.options.output_mode, OutputMode::Raw);
     }
 
     #[test]
@@ -970,7 +971,7 @@ mod tests {
         );
         let prepared = prepare_render(&settings, Some(&preset), &config).expect("raw gains");
         assert!(!prepared.options.calibrate_input);
-        assert!(!prepared.options.normalise_output);
+        assert_eq!(prepared.options.output_mode, OutputMode::Raw);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,7 @@ use crate::cli::{CliOverrides, Config};
 use crate::ipc::{AudioCommand, Producer};
 use crate::irs::{self, IrNormalize};
 use crate::models::ModelEntry;
+use crate::nam::OutputMode;
 use crate::settings::Settings;
 use crate::shared::{lock, EngineShared, UiQueues};
 use crate::system::SystemReport;
@@ -43,6 +44,7 @@ mod audio_controls;
 mod cabinet;
 mod devices;
 mod draw;
+mod dsp;
 mod file_browser;
 mod model_preview;
 mod model_select;
@@ -141,7 +143,7 @@ struct MissingAtStart {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct CalibrationControls {
     calibrate_input: bool,
-    normalise_output: bool,
+    output_mode: OutputMode,
     interface_dbu_bits: u32,
 }
 
@@ -307,6 +309,8 @@ pub(crate) struct App {
     dsp_load: f32,
     load_meter: LoadMeter,
     rate_monitor: RateMonitor,
+    /// The noise measurement asked for, and when.
+    noise_measurement: Option<(u32, Instant)>,
     seen_reconnects: u64,
     housekeeping_pinned: bool,
     housekeeping_attempts: u8,
@@ -433,6 +437,7 @@ impl App {
             dsp_load: 0.0,
             load_meter: LoadMeter::new(),
             rate_monitor: RateMonitor::new(),
+            noise_measurement: None,
             seen_reconnects,
             housekeeping_pinned: false,
             housekeeping_attempts: 0,
@@ -567,7 +572,7 @@ impl App {
     fn sync_model_gain_switches(&mut self) {
         let controls = CalibrationControls {
             calibrate_input: self.engine.controls.calibrate_input(),
-            normalise_output: self.engine.controls.normalise_output(),
+            output_mode: self.engine.controls.output_mode(),
             interface_dbu_bits: self.engine.controls.interface_dbu().to_bits(),
         };
         // A small model can load between two refreshes, so the counter tells
@@ -592,29 +597,28 @@ impl App {
                 .telemetry
                 .model_calibrate_input
                 .load(Ordering::Relaxed),
-            normalise_output: self
-                .engine
-                .telemetry
-                .model_normalise_output
-                .load(Ordering::Relaxed),
+            output_mode: OutputMode::from_u32(
+                self.engine
+                    .telemetry
+                    .model_output_mode
+                    .load(Ordering::Relaxed),
+            ),
             interface_dbu_bits: self
                 .engine
                 .telemetry
                 .model_interface_dbu
                 .load(Ordering::Relaxed),
         };
-        let declares_input = f32::from_bits(
-            self.engine
-                .telemetry
-                .model_input_dbu
-                .load(Ordering::Relaxed),
-        )
-        .is_finite();
+        let declared =
+            |level: &AtomicU32| f32::from_bits(level.load(Ordering::Relaxed)).is_finite();
+        let telemetry = &self.engine.telemetry;
         let switches_changed = controls.calibrate_input != applied.calibrate_input
-            || controls.normalise_output != applied.normalise_output;
-        let level_changed = controls.calibrate_input
-            && declares_input
-            && controls.interface_dbu_bits != applied.interface_dbu_bits;
+            || controls.output_mode != applied.output_mode;
+        // The interface level only matters to a gain that uses it.
+        let level_used = (controls.calibrate_input && declared(&telemetry.model_input_dbu))
+            || (controls.output_mode == OutputMode::Calibrated
+                && declared(&telemetry.model_output_dbu));
+        let level_changed = level_used && controls.interface_dbu_bits != applied.interface_dbu_bits;
         if !switches_changed && !level_changed {
             self.model_gain_reload_request = None;
             return;
@@ -667,6 +671,7 @@ impl App {
             .and_then(|path| crate::settings::file_hash(path));
         let model_search_paths = self.models_dirs.clone();
         let controls = &self.engine.controls;
+        let gate = controls.gate();
         let period = if actual_period > 0 {
             actual_period
         } else {
@@ -709,13 +714,23 @@ impl App {
             quality: controls.quality(),
             bypass: controls.bypass(),
             calibrate_input: controls.calibrate_input(),
-            normalise_output: controls.normalise_output(),
+            // What 0.3 plays when it reads this file.
+            normalise_output: controls.output_mode() != OutputMode::Raw,
+            output_mode: Some(controls.output_mode().into()),
             interface_dbu: controls.interface_dbu(),
-            gate_enabled: controls.gate_enabled(),
-            gate_threshold_db: controls.gate_threshold_db(),
-            gate_hysteresis_db: controls.gate_hysteresis_db(),
-            gate_hold_ms: controls.gate_hold_ms(),
-            gate_release_ms: controls.gate_release_ms(),
+            gate_enabled: gate.enabled,
+            gate_type: gate.kind.into(),
+            gate_nam_threshold_db: gate.nam_threshold_db,
+            gate_threshold_db: gate.threshold_db,
+            gate_position: gate.position.into(),
+            gate_hysteresis_db: gate.hysteresis_db,
+            gate_attack_ms: gate.attack_ms,
+            gate_hold_ms: gate.hold_ms,
+            gate_release_ms: gate.release_ms,
+            gate_release_auto: gate.release_auto,
+            gate_auto_max_ms: gate.auto_max_ms,
+            gate_depth_db: gate.depth_db,
+            gate_low_cut_hz: gate.low_cut_hz,
             activation_fast: controls.activation_fast(),
             oversample: controls.oversample(),
             adaptive: controls.adaptive_mode() != AdaptiveComputeMode::Off,
@@ -1151,6 +1166,7 @@ impl App {
         self.note_model_in_force();
         self.note_ir_in_force();
         self.settle_cab_clear();
+        self.settle_noise_measurement(now);
         self.sync_trace_state();
         self.sync_model_gain_switches();
     }
@@ -1229,6 +1245,18 @@ impl App {
         frame.render_widget(tabs, area);
     }
 
+    /// The page, and the selected line when the lines do not all fit.
+    fn page_title(&self, area: Rect) -> String {
+        let label = self.page.label();
+        let lines = self.page_len();
+        if lines > usize::from(area.height.saturating_sub(2)) {
+            let selected = self.selected_control.min(lines - 1) + 1;
+            format!(" Settings — {label} ({selected}/{lines}) ")
+        } else {
+            format!(" Settings — {label} ")
+        }
+    }
+
     fn draw_page(&mut self, frame: &mut Frame<'_>, area: Rect) {
         if self.page == Page::System {
             pages::system::draw(
@@ -1245,7 +1273,7 @@ impl App {
             .border_style(theme::FRAME)
             .padding(Padding::horizontal(1))
             .title_alignment(Alignment::Center)
-            .title(format!(" Settings — {} ", self.page.label()));
+            .title(self.page_title(area));
         let inner = block.inner(area);
         frame.render_widget(block, area);
         if self.page == Page::Model && self.details_open {
@@ -1264,7 +1292,11 @@ impl App {
         } else {
             let model_page = self.page == Page::Model;
             let info_height = if model_page { 7 } else { 4 };
-            let minimum = if model_page { 7 + self.page_len() } else { 9 };
+            let minimum = match self.page {
+                Page::Model => 7 + self.page_len(),
+                Page::Dsp => 4 + self.page_len(),
+                _ => 9,
+            };
             if usize::from(inner.height) < minimum {
                 (inner, None)
             } else {
@@ -1291,7 +1323,7 @@ impl App {
         };
         let data = pages::PageData::new(self);
         let info = match self.page {
-            Page::Amp => pages::amp::info(&data),
+            Page::Amp => pages::amp::info(self, &data),
             Page::Dsp => pages::dsp::info(self, &data),
             Page::Cabinet => pages::cabinet::info(self, area),
             Page::Audio => pages::audio::info_wrapped(self, &data, info_area.width as usize),

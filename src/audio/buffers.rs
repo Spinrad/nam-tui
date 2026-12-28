@@ -2,6 +2,8 @@
 
 use std::ops::{Deref, DerefMut};
 
+use crate::audio::gate::Gate;
+use crate::audio::noise::NoiseMeter;
 use crate::audio::{MAX_BLOCK, MAX_MODEL_BLOCK};
 
 /// 32 channels at 1024 frames and 4 bytes per sample.
@@ -111,6 +113,10 @@ pub struct Buffers {
     pub resample_stage: Box<ResampleStage>,
     /// Second host-rate buffer required by the mono resampler API.
     pub resample_host_r: Box<MonoBuffer>,
+    /// The noise gate: its gains are buffers too, allocated with the others.
+    pub gate: Box<Gate>,
+    /// Sets its thresholds, on request.
+    pub noise: NoiseMeter,
 }
 
 impl Buffers {
@@ -132,6 +138,8 @@ impl Buffers {
             resample_r: Box::new(ResampleBuffer::new()),
             resample_stage: Box::new(ResampleStage::new()),
             resample_host_r: Box::new(MonoBuffer::new()),
+            gate: Box::new(Gate::new()),
+            noise: NoiseMeter::default(),
         }
     }
 }

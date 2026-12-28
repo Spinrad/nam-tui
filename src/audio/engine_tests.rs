@@ -100,6 +100,7 @@ mod block_processor_tests {
     use super::*;
     use crate::alsa::pcm::SampleFormat;
     use crate::audio::cab::CabConvolver;
+    use crate::audio::gate::{GateKind, GateSettings};
     use crate::audio::trace::NoTrace;
     use crate::ipc::SpscQueue;
     use crate::nam::{LoadOutcome, LoadRequest};
@@ -450,7 +451,9 @@ mod block_processor_tests {
         engine.controls.set_output_db(3.0);
         engine.controls.set_gate_enabled(true);
         engine.controls.set_gate_threshold_db(-45.0);
+        engine.controls.set_gate_kind(GateKind::NamTui);
         engine.controls.set_gate_hysteresis_db(10.0);
+        engine.controls.set_gate_release_auto(false);
         engine.controls.set_gate_hold_ms(0);
         engine.controls.set_gate_release_ms(1);
         engine.controls.set_oversample(2);
@@ -562,7 +565,9 @@ mod block_processor_tests {
                 .set_output_db(if index.is_multiple_of(2) { 3.0 } else { -9.0 });
             engine.controls.set_gate_enabled(index % 4 != 3);
             engine.controls.set_gate_threshold_db(-40.0);
+            engine.controls.set_gate_kind(GateKind::NamTui);
             engine.controls.set_gate_hysteresis_db(10.0);
+            engine.controls.set_gate_release_auto(false);
             engine.controls.set_gate_hold_ms(20);
             engine.controls.set_gate_release_ms(10);
             engine.controls.set_oversample((index / 4) as u8 % 3);
@@ -661,7 +666,9 @@ mod block_processor_tests {
             engine.controls.set_output_db(3.0);
             engine.controls.set_gate_enabled(true);
             engine.controls.set_gate_threshold_db(-45.0);
+            engine.controls.set_gate_kind(GateKind::NamTui);
             engine.controls.set_gate_hysteresis_db(10.0);
+            engine.controls.set_gate_release_auto(false);
             engine.controls.set_gate_hold_ms(5);
             engine.controls.set_gate_release_ms(5);
             engine.controls.set_oversample(oversample);
@@ -1534,7 +1541,9 @@ mod block_processor_tests {
                 engine.controls.set_output_db(3.0);
                 engine.controls.set_gate_enabled(true);
                 engine.controls.set_gate_threshold_db(-45.0);
+                engine.controls.set_gate_kind(GateKind::NamTui);
                 engine.controls.set_gate_hysteresis_db(10.0);
+                engine.controls.set_gate_release_auto(false);
                 engine.controls.set_gate_hold_ms(5);
                 engine.controls.set_gate_release_ms(5);
                 engine.controls.set_oversample(oversample);
@@ -1577,14 +1586,19 @@ mod block_processor_tests {
                 output_db: 3.0,
                 quality: 1.0,
                 bypass: false,
-                gate_enabled: true,
-                gate_threshold_db: -45.0,
-                gate_hysteresis_db: 10.0,
-                gate_hold_ms: 5,
-                gate_release_ms: 5,
+                gate: GateSettings {
+                    enabled: true,
+                    kind: GateKind::NamTui,
+                    threshold_db: -45.0,
+                    hysteresis_db: 10.0,
+                    hold_ms: 5,
+                    release_ms: 5,
+                    release_auto: false,
+                    ..GateSettings::default()
+                },
                 activation_fast: false,
                 calibrate_input: true,
-                normalise_output: true,
+                output_mode: OutputMode::Normalized,
                 interface_dbu: 12.0,
                 raw_model_gains: false,
             };
@@ -1620,6 +1634,7 @@ mod transitions_tests {
     use crate::alloc_audit;
     use crate::alsa::pcm::SampleFormat;
     use crate::audio::cab::CabConvolver;
+    use crate::audio::gate::{GateKind, GatePosition, GateSettings, GateState};
     use crate::audio::trace::{FakeClock, NoTrace, RingTrace, StopReason, Tracer};
     use crate::ipc::{Producer, SpscQueue};
     use crate::nam::{LoadOutcome, LoadRequest};
@@ -2006,6 +2021,210 @@ mod transitions_tests {
             cab.process(&mut block, true);
         }
         assert!((block[127] - 0.25).abs() < 1.0e-5, "{}", block[127]);
+    }
+
+    /// An amp that puts out 0.25 of its own, whatever it is given.
+    fn offset_amp() -> Box<LoadedNam> {
+        let system = SystemSnapshot::capture();
+        let json = br#"{"version":"0.7.0","architecture":"Linear",
+            "config":{"receptive_field":1,"bias":true},"weights":[1.0,0.25],
+            "sample_rate":48000}"#;
+        let mut pair =
+            load_and_build_model_from_bytes(json, &system, false, LoadOptions::default())
+                .expect("synthetic model");
+        let mut model = pair.model_l.take().expect("mono");
+        model.set_max_buffer_size(4096).expect("max");
+        model.reset(RATE, 4096).expect("reset");
+        let path = std::path::Path::new("/tmp/offset.nam");
+        Box::new(LoadedNam::for_test(model, RATE, Some(4096), path).with_topology("offset"))
+    }
+
+    fn gate_places() -> [(GateSettings, bool); 3] {
+        let ours = GateSettings {
+            enabled: true,
+            kind: GateKind::NamTui,
+            threshold_db: -40.0,
+            nam_threshold_db: -40.0,
+            ..GateSettings::default()
+        };
+        let after = GateSettings {
+            position: GatePosition::AfterAmp,
+            ..ours
+        };
+        let engine = GateSettings {
+            kind: GateKind::NamRs,
+            ..ours
+        };
+        [(ours, true), (after, false), (engine, false)]
+    }
+
+    /// In front of the amp, a closed gate silences the guitar; behind it, the
+    /// amp too.  The bypass is what comes before the amp.
+    #[test]
+    fn the_gate_applies_before_or_after_the_amp() {
+        for (gate, before) in gate_places() {
+            for bypass in [false, true] {
+                let mut states = Vec::new();
+                let out = run_with_model_observed(
+                    offset_amp(),
+                    40,
+                    |_, engine, _| {
+                        engine.controls.set_gate(&gate);
+                        engine.controls.set_bypass(bypass);
+                    },
+                    |_, buffer| buffer.fill(0.001),
+                    |_, engine, _| states.push(engine.telemetry.gate_state()),
+                );
+                let expected = match (bypass, before) {
+                    (false, true) => 0.25,
+                    (false, false) | (true, true) => 0.0,
+                    (true, false) => 0.001,
+                };
+                let last = out[out.len() - 1];
+                assert!(
+                    (last - expected).abs() < 5.0e-5,
+                    "{gate:?}, bypass {bypass}: {last}"
+                );
+                assert!(states.iter().all(|state| *state == GateState::Closed));
+            }
+        }
+    }
+
+    #[test]
+    fn the_gate_state_reaches_the_telemetry() {
+        for (gate, _) in gate_places() {
+            let mut states = Vec::new();
+            run_with_model_observed(
+                identity(),
+                120,
+                |index, engine, _| {
+                    engine.controls.set_gate(&GateSettings {
+                        enabled: index < 100,
+                        ..gate
+                    });
+                },
+                |index, buffer| {
+                    if index < 20 {
+                        sine(index, buffer);
+                    } else {
+                        buffer.fill(0.0);
+                    }
+                },
+                |_, engine, _| states.push(engine.telemetry.gate_state()),
+            );
+            assert_eq!(states[19], GateState::Open);
+            assert_eq!(states[99], GateState::Closed);
+            assert_eq!(states[100..], [GateState::Off; 20]);
+        }
+    }
+
+    /// The noise is measured on the raw guitar, whatever the gate and the gains.
+    #[test]
+    fn the_noise_is_measured_on_request_before_the_gate() {
+        for (gate, _) in gate_places() {
+            let mut readings = Vec::new();
+            run_with_model_observed(
+                identity(),
+                600,
+                |index, engine, _| {
+                    engine.controls.set_gate(&gate);
+                    engine.controls.set_input_db(12.0);
+                    if index == 5 {
+                        assert_eq!(engine.controls.request_noise(), 1);
+                    }
+                },
+                |_, buffer| buffer.fill(0.001),
+                |_, engine, _| readings.push(engine.telemetry.noise(1)),
+            );
+            // 1.5 s from block 5 on, in blocks of 128 frames.
+            assert_eq!(readings.iter().position(Option::is_some), Some(567));
+            let reading = readings[567].expect("reading");
+            assert!(reading.steady);
+            assert!((reading.mean - 1.0e-6).abs() < 1.0e-9, "{reading:?}");
+        }
+    }
+
+    /// The cabinet hears the gate, and its own tail is left alone: a cabinet
+    /// that only delays gives the same sound, later.
+    #[test]
+    fn the_cabinet_rings_out_after_the_gate() {
+        const DELAY: usize = 1_000;
+        for (gate, _) in gate_places() {
+            let render = |with_cab: bool| {
+                run(
+                    120,
+                    |index, engine, cab_tx| {
+                        engine.controls.set_gate(&gate);
+                        if with_cab && index == 0 {
+                            engine.controls.set_cab_enabled(true);
+                            let _ = cab_tx.push(CabCommand::Set {
+                                ir_align_samples: 0,
+                                convolver: cabinet_starting_at(DELAY),
+                            });
+                        }
+                    },
+                    |index, buffer| {
+                        if (30..60).contains(&index) {
+                            sine(index, buffer);
+                        } else {
+                            buffer.fill(0.001);
+                        }
+                    },
+                )
+            };
+            let (bare, delayed) = (render(false), render(true));
+            let from = 25 * BLOCK as usize;
+            for index in from..bare.len() - DELAY {
+                let error = (delayed[index + DELAY] - bare[index]).abs();
+                assert!(error < 1.0e-5, "sample {index}: {error}, {gate:?}");
+            }
+        }
+    }
+
+    /// Every gate, and every switch between them, without an allocation.
+    #[test]
+    fn switching_gates_does_not_allocate() {
+        let places = gate_places();
+        let out = run_without_allocating(
+            120,
+            |index, engine, _| {
+                engine.controls.set_gate(&GateSettings {
+                    enabled: index % 40 < 30,
+                    low_cut_hz: if index < 60 { 0 } else { 80 },
+                    depth_db: (index >= 80).then_some(-20.0),
+                    threshold_db: -40.0 - (index % 5) as f32,
+                    nam_threshold_db: -40.0 - (index % 5) as f32,
+                    ..places[index / 10 % 3].0
+                });
+            },
+            sine,
+        );
+        assert!(out.iter().all(|sample| sample.is_finite()));
+    }
+
+    /// The guitar peak is the one of the interface: neither the gate nor the
+    /// gains change it, and it outlives the note.
+    #[test]
+    fn the_guitar_peak_is_read_before_the_gate_and_the_gains() {
+        let mut peaks = Vec::new();
+        run_with_model_observed(
+            identity(),
+            20,
+            |_, engine, _| {
+                engine.controls.set_gate_enabled(true);
+                engine.controls.set_gate_threshold_db(0.0);
+                engine.controls.set_input_db(-20.0);
+            },
+            |index, buffer| {
+                buffer.fill(0.0);
+                if index == 3 {
+                    buffer[7] = -0.75;
+                }
+            },
+            |_, engine, _| peaks.push(engine.telemetry.guitar_peak()),
+        );
+        assert_eq!(peaks[..3], [0.0; 3]);
+        assert_eq!(peaks[3..], [0.75; 17]);
     }
 
     /// In bypass, silence in must give silence out, even after the

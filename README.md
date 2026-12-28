@@ -6,7 +6,7 @@
 [![CI](https://github.com/Spinrad/nam-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/Spinrad/nam-tui/actions/workflows/ci.yml)
 [![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
 [![Stable: 0.3.0](https://img.shields.io/badge/stable-0.3.0-brightgreen.svg)](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0)
-[![Pre-release: 0.4.0-dev.1](https://img.shields.io/badge/pre--release-0.4.0--dev.1-orange.svg)](https://github.com/Spinrad/nam-tui/releases/tag/v0.4.0-dev.1)
+[![Pre-release: 0.4.0-dev.2](https://img.shields.io/badge/pre--release-0.4.0--dev.2-orange.svg)](https://github.com/Spinrad/nam-tui/releases/tag/v0.4.0-dev.2)
 
 nam-tui plays [Neural Amp
 Modeler](https://github.com/sdatkinson/neural-amp-modeler) models in a Linux
@@ -35,15 +35,16 @@ What is checked, and how to check it again: [How we know it works](docs/engineer
 
 | Version | Channel | What's in it | Files |
 |---|---|---|---|
-| [**0.4.0-dev.1**](https://github.com/Spinrad/nam-tui/releases/tag/v0.4.0-dev.1) "Der Finne" | Pre-release (beta) | A cabinet without latency, cabinets in `.nam` format, IRs and models one arrow key away, IRs of similar loudness, and no more bare amp between two presets. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.4.0-dev.1/nam-tui-0.4.0-dev.1-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.4.0-dev.1/nam-tui-0.4.0-dev.1-linux-x86_64.tar.gz.sha256) |
+| [**0.4.0-dev.2**](https://github.com/Spinrad/nam-tui/releases/tag/v0.4.0-dev.2) "Der Finne" | Pre-release (beta) | Two noise gates that leave your pick attack alone and set themselves above your noise, output modes, and the peak of your guitar at the interface and at the model. With the new cabinet of dev.1: no latency, `.nam` cabinets, IRs one arrow key away. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.4.0-dev.2/nam-tui-0.4.0-dev.2-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.4.0-dev.2/nam-tui-0.4.0-dev.2-linux-x86_64.tar.gz.sha256) |
 | [**0.3.0**](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0) "Finländaren" | Stable | No more clicks when you change the cabinet IR, sessions that survive an unplugged card, a file browser, a System page that reads your kernel, and latency measured instead of guessed. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0/nam-tui-0.3.0-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0/nam-tui-0.3.0-linux-x86_64.tar.gz.sha256) |
 
 **0.3.0** is the one to take, and the quickest way to find out what your kernel
-really thinks of you: the quick start below installs it. **0.4.0-dev.1** is for
-those who want the new cabinet now. The pages in `docs/` follow it; for 0.3.0,
-read [its own](https://github.com/Spinrad/nam-tui/blob/v0.3.0/README.md). What
-changed is in the [changelog](CHANGELOG.md), and older versions are on the
-[releases page](https://github.com/Spinrad/nam-tui/releases).
+really thinks of you: the quick start below installs it. **0.4.0-dev.2** is for
+those who want the new cabinet and the new gates now. The pages in `docs/`
+follow it; for 0.3.0, read [its
+own](https://github.com/Spinrad/nam-tui/blob/v0.3.0/README.md). What changed is
+in the [changelog](CHANGELOG.md), and older versions are on the [releases
+page](https://github.com/Spinrad/nam-tui/releases).
 
 ## Screenshots
 
@@ -52,7 +53,7 @@ changed is in the [changelog](CHANGELOG.md), and older versions are on the
 <details>
 <summary>More screenshots</summary>
 
-**DSP**: noise gate, activation, oversampling and adaptive quality.
+**DSP**: the noise gates, activation, oversampling and adaptive quality.
 
 ![The DSP page](docs/screenshots/dsp.png)
 
@@ -93,7 +94,7 @@ Every page is also available as plain text in
 ## What it does
 
 - Plays `.nam` and `.namb` models (WaveNet, LSTM, slimmable containers…), with a
-  cabinet IR, a noise gate, and optional 2× or 4× oversampling.
+  cabinet IR, a choice of two noise gates, and optional 2× or 4× oversampling.
 - Changes model, IR and bypass while you play, with crossfades tested for jumps
   and replayed audio; an oversampling change goes through a very short silence.
 - Shows what a model declares, what it costs, and the gains applied to it, and

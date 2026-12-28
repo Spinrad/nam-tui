@@ -7,7 +7,9 @@ use std::sync::atomic::{
     AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering,
 };
 
-use crate::nam::DEFAULT_INTERFACE_DBU;
+use crate::audio::gate::GateState;
+use crate::audio::noise::NoiseReading;
+use crate::nam::{OutputMode, DEFAULT_INTERFACE_DBU};
 
 pub const HIST_BUCKETS: usize = 2048;
 /// Telemetry sentinel for an adaptive controller that is off.
@@ -375,7 +377,8 @@ pub struct Telemetry {
     pub model_input_mult_adj: AtomicU32,
     pub model_output_mult_adj: AtomicU32,
     pub model_calibrate_input: AtomicBool,
-    pub model_normalise_output: AtomicBool,
+    /// The [`OutputMode`] the output gain was computed for.
+    pub model_output_mode: AtomicU32,
     pub model_interface_dbu: AtomicU32,
     pub oversample_factor: AtomicU8,
     pub oversample_latency_frames: AtomicU32,
@@ -391,6 +394,16 @@ pub struct Telemetry {
     pub playback_delay_frames: AtomicI32,
     pub estimated_latency_us: AtomicU32,
     pub input_peak: AtomicU32,
+    /// The last [`NoiseReading`], and the request it answers, written last.
+    noise_answered: AtomicU32,
+    noise_mean: AtomicU32,
+    noise_loudest: AtomicU32,
+    noise_steady: AtomicBool,
+    /// The [`GateState`] at the end of the last block.
+    gate_state: AtomicU8,
+    /// The highest sample of the interface since the last reset, before the
+    /// gate and every gain.
+    guitar_peak: AtomicU32,
     pub output_peak: AtomicU32,
     pub input_clips: AtomicU64,
     pub output_clips: AtomicU64,
@@ -486,7 +499,7 @@ impl Telemetry {
             model_input_mult_adj: AtomicU32::new(f32::to_bits(1.0)),
             model_output_mult_adj: AtomicU32::new(f32::to_bits(1.0)),
             model_calibrate_input: AtomicBool::new(false),
-            model_normalise_output: AtomicBool::new(false),
+            model_output_mode: AtomicU32::new(OutputMode::Raw.to_u32()),
             model_interface_dbu: AtomicU32::new(DEFAULT_INTERFACE_DBU.to_bits()),
             oversample_factor: AtomicU8::new(0),
             oversample_latency_frames: AtomicU32::new(0),
@@ -501,6 +514,12 @@ impl Telemetry {
             playback_delay_frames: AtomicI32::new(0),
             estimated_latency_us: AtomicU32::new(0),
             input_peak: AtomicU32::new(0),
+            noise_answered: AtomicU32::new(0),
+            noise_mean: AtomicU32::new(0),
+            noise_loudest: AtomicU32::new(0),
+            noise_steady: AtomicBool::new(false),
+            gate_state: AtomicU8::new(0),
+            guitar_peak: AtomicU32::new(0),
             output_peak: AtomicU32::new(0),
             input_clips: AtomicU64::new(0),
             output_clips: AtomicU64::new(0),
@@ -528,6 +547,61 @@ impl Telemetry {
             self.output_clips
                 .fetch_add(u64::from(output_clips), Ordering::Relaxed);
         }
+    }
+
+    /// Keeps `peak` if it is the highest since the last reset.  A reset that
+    /// lands between the two atomic steps is only lost to a louder block.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn raise_guitar_peak(&self, peak: f32) {
+        if peak > self.guitar_peak() {
+            self.guitar_peak.store(peak.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn set_gate_state(&self, state: GateState) {
+        let code = match state {
+            GateState::Off => 0,
+            GateState::Open => 1,
+            GateState::Closed => 2,
+        };
+        self.gate_state.store(code, Ordering::Relaxed);
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn set_noise(&self, request: u32, reading: &NoiseReading) {
+        self.noise_mean
+            .store(reading.mean.to_bits(), Ordering::Relaxed);
+        self.noise_loudest
+            .store(reading.loudest.to_bits(), Ordering::Relaxed);
+        self.noise_steady.store(reading.steady, Ordering::Relaxed);
+        self.noise_answered.store(request, Ordering::Release);
+    }
+
+    /// The answer to a request, once the audio thread has given it.
+    pub fn noise(&self, request: u32) -> Option<NoiseReading> {
+        (self.noise_answered.load(Ordering::Acquire) == request).then(|| NoiseReading {
+            mean: f32::from_bits(self.noise_mean.load(Ordering::Relaxed)),
+            loudest: f32::from_bits(self.noise_loudest.load(Ordering::Relaxed)),
+            steady: self.noise_steady.load(Ordering::Relaxed),
+        })
+    }
+
+    pub fn gate_state(&self) -> GateState {
+        match self.gate_state.load(Ordering::Relaxed) {
+            1 => GateState::Open,
+            2 => GateState::Closed,
+            _ => GateState::Off,
+        }
+    }
+
+    pub fn reset_guitar_peak(&self) {
+        self.guitar_peak.store(0, Ordering::Relaxed);
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn guitar_peak(&self) -> f32 {
+        f32::from_bits(self.guitar_peak.load(Ordering::Relaxed))
     }
 
     pub fn input_peak(&self) -> f32 {
@@ -649,7 +723,8 @@ impl Telemetry {
         self.model_output_mult_adj
             .store(f32::to_bits(1.0), Ordering::Relaxed);
         self.model_calibrate_input.store(false, Ordering::Relaxed);
-        self.model_normalise_output.store(false, Ordering::Relaxed);
+        self.model_output_mode
+            .store(OutputMode::Raw.to_u32(), Ordering::Relaxed);
         self.model_interface_dbu
             .store(DEFAULT_INTERFACE_DBU.to_bits(), Ordering::Relaxed);
     }
@@ -862,6 +937,20 @@ mod tests {
         assert_eq!(FormatCode::FloatLe.label(), "F32_LE");
         assert_eq!(FormatCode::S32Le.label(), "S32_LE");
         assert_eq!(FormatCode::S16Le.label(), "S16_LE");
+    }
+
+    #[test]
+    fn the_guitar_peak_keeps_the_loudest_until_reset() {
+        let telemetry = Telemetry::new();
+        assert_eq!(telemetry.guitar_peak(), 0.0);
+        for (peak, expected) in [(0.25, 0.25), (0.5, 0.5), (0.1, 0.5), (f32::NAN, 0.5)] {
+            telemetry.raise_guitar_peak(peak);
+            assert_eq!(telemetry.guitar_peak(), expected);
+        }
+        telemetry.reset_guitar_peak();
+        assert_eq!(telemetry.guitar_peak(), 0.0);
+        telemetry.raise_guitar_peak(0.1);
+        assert_eq!(telemetry.guitar_peak(), 0.1);
     }
 
     #[test]

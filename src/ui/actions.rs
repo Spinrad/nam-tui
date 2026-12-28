@@ -1,11 +1,10 @@
 //! What Enter and the left and right arrows do on each page.
 
 use crossterm::event::KeyModifiers;
-use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
 
-use crate::nam::{MAX_INTERFACE_DBU, MIN_INTERFACE_DBU};
+use crate::nam::{OutputMode, MAX_INTERFACE_DBU, MIN_INTERFACE_DBU};
 use crate::ui::file_browser::BrowserKind;
-use crate::ui::{adaptive_label, os_label, slim_label, App, Page};
+use crate::ui::{App, Page};
 
 impl App {
     pub(super) fn activate_page(&mut self) {
@@ -15,40 +14,13 @@ impl App {
                 self.engine.controls.set_bypass(!bypass);
             }
             (Page::Amp, 4) => self.toggle_calibrate_input(),
-            (Page::Amp, 5) => self.toggle_normalise_output(),
-            (Page::Dsp, 0) => {
-                let enabled = self.engine.controls.gate_enabled();
-                self.engine.controls.set_gate_enabled(!enabled);
-                self.status = format!("Gate: {}", if enabled { "off" } else { "on" });
+            (Page::Amp, 5) => self.step_output_mode(true),
+            (Page::Amp, 7) => {
+                self.engine.telemetry.reset_guitar_peak();
+                self.status =
+                    "Guitar peak: play your loudest for a few seconds, then read it.".to_string();
             }
-            (Page::Dsp, 5) => {
-                let fast = self.engine.controls.activation_fast();
-                self.engine.controls.set_activation_fast(!fast);
-                self.status = format!("Activation: {}", if fast { "Standard" } else { "Fast" });
-            }
-            (Page::Dsp, 6) => {
-                let next = (self.engine.controls.oversample() + 1) % 3;
-                self.engine.controls.set_oversample(next);
-                self.status = format!("Oversampling: {}", os_label(next));
-            }
-            (Page::Dsp, 7) => {
-                let next = match self.engine.controls.adaptive_mode() {
-                    AdaptiveComputeMode::Off => AdaptiveComputeMode::Conservative,
-                    AdaptiveComputeMode::Conservative => AdaptiveComputeMode::Aggressive,
-                    _ => AdaptiveComputeMode::Off,
-                };
-                self.engine.controls.set_adaptive_mode(next);
-                self.status = format!("Adaptive quality: {}", adaptive_label(next));
-            }
-            (Page::Dsp, 8) => {
-                let next = match self.engine.controls.slim_override() {
-                    SlimOverride::Auto => SlimOverride::ForceFull,
-                    SlimOverride::ForceFull => SlimOverride::ForceLite,
-                    _ => SlimOverride::Auto,
-                };
-                self.engine.controls.set_slim_override(next);
-                self.status = format!("Quality lock: {}", slim_label(next));
-            }
+            (Page::Dsp, _) => self.activate_dsp(),
             (Page::Cabinet, 0) => self.open_ir_selector(),
             (Page::Cabinet, 1) => {
                 let enabled = self.engine.controls.cab_enabled();
@@ -131,66 +103,8 @@ impl App {
                 self.engine.controls.set_bypass(!bypass);
             }
             (Page::Amp, 4) => self.toggle_calibrate_input(),
-            (Page::Amp, 5) => self.toggle_normalise_output(),
-            (Page::Dsp, 0) => {
-                let enabled = self.engine.controls.gate_enabled();
-                self.engine.controls.set_gate_enabled(!enabled);
-                self.status = format!("Gate: {}", if enabled { "off" } else { "on" });
-            }
-            (Page::Dsp, 1) => {
-                let step = if fine { 0.5 } else { 1.0 } * direction;
-                self.engine
-                    .controls
-                    .set_gate_threshold_db(self.engine.controls.gate_threshold_db() + step);
-            }
-            (Page::Dsp, 2) => {
-                let step = if fine { 0.5 } else { 1.0 } * direction;
-                self.engine
-                    .controls
-                    .set_gate_hysteresis_db(self.engine.controls.gate_hysteresis_db() + step);
-            }
-            (Page::Dsp, 3) => {
-                let step = if fine { 1 } else { 10 } * direction as i32;
-                let value = self.engine.controls.gate_hold_ms() as i32 + step;
-                self.engine
-                    .controls
-                    .set_gate_hold_ms(value.clamp(0, 500) as u32);
-            }
-            (Page::Dsp, 4) => {
-                let step = if fine { 1 } else { 5 } * direction as i32;
-                let value = self.engine.controls.gate_release_ms() as i32 + step;
-                self.engine
-                    .controls
-                    .set_gate_release_ms(value.clamp(1, 200) as u32);
-            }
-            (Page::Dsp, 5) => {
-                let fast = self.engine.controls.activation_fast();
-                self.engine.controls.set_activation_fast(!fast);
-                self.status = format!("Activation: {}", if fast { "Standard" } else { "Fast" });
-            }
-            (Page::Dsp, 6) => {
-                let next = (self.engine.controls.oversample() + 1) % 3;
-                self.engine.controls.set_oversample(next);
-                self.status = format!("Oversampling: {}", os_label(next));
-            }
-            (Page::Dsp, 7) => {
-                let next = match self.engine.controls.adaptive_mode() {
-                    AdaptiveComputeMode::Off => AdaptiveComputeMode::Conservative,
-                    AdaptiveComputeMode::Conservative => AdaptiveComputeMode::Aggressive,
-                    _ => AdaptiveComputeMode::Off,
-                };
-                self.engine.controls.set_adaptive_mode(next);
-                self.status = format!("Adaptive quality: {}", adaptive_label(next));
-            }
-            (Page::Dsp, 8) => {
-                let next = match self.engine.controls.slim_override() {
-                    SlimOverride::Auto => SlimOverride::ForceFull,
-                    SlimOverride::ForceFull => SlimOverride::ForceLite,
-                    _ => SlimOverride::Auto,
-                };
-                self.engine.controls.set_slim_override(next);
-                self.status = format!("Quality lock: {}", slim_label(next));
-            }
+            (Page::Amp, 5) => self.step_output_mode(direction.is_sign_positive()),
+            (Page::Dsp, _) => self.adjust_dsp(direction, fine),
             (Page::Cabinet, 0) => self.step_file(BrowserKind::Ir, direction.is_sign_positive()),
             (Page::Cabinet, 1) => self.activate_page(),
             (Page::Cabinet, 2) => self.step_cab_normalize(direction.is_sign_positive()),
@@ -220,9 +134,13 @@ impl App {
         self.status = format!("Calibrate input: {}", if enabled { "off" } else { "on" });
     }
 
-    fn toggle_normalise_output(&mut self) {
-        let enabled = self.engine.controls.normalise_output();
-        self.engine.controls.set_normalise_output(!enabled);
-        self.status = format!("Normalise output: {}", if enabled { "off" } else { "on" });
+    fn step_output_mode(&mut self, forward: bool) {
+        let mode = match (self.engine.controls.output_mode(), forward) {
+            (OutputMode::Raw, true) | (OutputMode::Calibrated, false) => OutputMode::Normalized,
+            (OutputMode::Normalized, true) | (OutputMode::Raw, false) => OutputMode::Calibrated,
+            (OutputMode::Calibrated, true) | (OutputMode::Normalized, false) => OutputMode::Raw,
+        };
+        self.engine.controls.set_output_mode(mode);
+        self.status = format!("Output mode: {mode}");
     }
 }

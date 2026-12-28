@@ -18,12 +18,13 @@ use crate::alsa::pcm::{SampleFormat, StreamConfig};
 use crate::audio::buffers::Buffers;
 use crate::audio::cab::{build_cab_convolver, CabConvolver, CabSlot};
 use crate::audio::engine::BlockProcessor;
+use crate::audio::gate::GateSettings;
 use crate::audio::trace::NoTrace;
 use crate::audio::{MAX_BLOCK, MAX_MODEL_BLOCK};
 use crate::error::{AppError, Result};
 use crate::ipc::{ModelPath, SpscQueue};
 use crate::nam::loader::load_model_blocking;
-use crate::nam::{LoadKind, LoadOutcome, LoadRequest, LoadedNam, ModelManager};
+use crate::nam::{LoadKind, LoadOutcome, LoadRequest, LoadedNam, ModelManager, OutputMode};
 use crate::shared::EngineShared;
 use crate::wav;
 
@@ -44,14 +45,10 @@ pub struct RenderOptions {
     pub output_db: f32,
     pub quality: f32,
     pub bypass: bool,
-    pub gate_enabled: bool,
-    pub gate_threshold_db: f32,
-    pub gate_hysteresis_db: f32,
-    pub gate_hold_ms: u32,
-    pub gate_release_ms: u32,
+    pub gate: GateSettings,
     pub activation_fast: bool,
     pub calibrate_input: bool,
-    pub normalise_output: bool,
+    pub output_mode: OutputMode,
     pub interface_dbu: f32,
     pub raw_model_gains: bool,
 }
@@ -70,7 +67,7 @@ pub struct RenderReport {
     pub input_mult_adj: f32,
     pub output_mult_adj: f32,
     pub calibrate_input: bool,
-    pub normalise_output: bool,
+    pub output_mode: OutputMode,
 }
 
 impl RenderReport {
@@ -125,11 +122,7 @@ pub fn render_wav(options: &RenderOptions) -> Result<RenderReport> {
     controls.set_output_db(options.output_db);
     controls.set_quality(options.quality);
     controls.set_bypass(options.bypass);
-    controls.set_gate_enabled(options.gate_enabled);
-    controls.set_gate_threshold_db(options.gate_threshold_db);
-    controls.set_gate_hysteresis_db(options.gate_hysteresis_db);
-    controls.set_gate_hold_ms(options.gate_hold_ms);
-    controls.set_gate_release_ms(options.gate_release_ms);
+    controls.set_gate(&options.gate);
     controls.set_activation_fast(options.activation_fast);
     controls.set_oversample(options.oversample);
     controls.set_adaptive_mode(AdaptiveComputeMode::Off);
@@ -151,13 +144,17 @@ pub fn render_wav(options: &RenderOptions) -> Result<RenderReport> {
 
     let system = SystemSnapshot::capture();
     let calibrate_input = options.calibrate_input && !options.raw_model_gains;
-    let normalise_output = options.normalise_output && !options.raw_model_gains;
+    let output_mode = if options.raw_model_gains {
+        OutputMode::Raw
+    } else {
+        options.output_mode
+    };
     let request = LoadRequest {
         path: model_path,
         quality,
         kind: LoadKind::User,
         calibrate_input,
-        normalise_output,
+        output_mode,
         interface_dbu: options.interface_dbu,
     };
     let loaded = match load_model_blocking(&system, &engine, request, RATE, MAX_MODEL_BLOCK) {
@@ -167,7 +164,7 @@ pub fn render_wav(options: &RenderOptions) -> Result<RenderReport> {
     let input_mult_adj = loaded.input_mult_adj;
     let output_mult_adj = loaded.output_mult_adj;
     let calibrate_input = loaded.calibrate_input;
-    let normalise_output = loaded.normalise_output;
+    let output_mode = loaded.output_mode;
     let resampler_latency_frames = if loaded.resampler.is_some() {
         loaded.resampler_latency_frames
     } else {
@@ -268,7 +265,7 @@ pub fn render_wav(options: &RenderOptions) -> Result<RenderReport> {
         input_mult_adj,
         output_mult_adj,
         calibrate_input,
-        normalise_output,
+        output_mode,
     })
 }
 
@@ -319,14 +316,10 @@ mod tests {
             output_db: 0.0,
             quality: 1.0,
             bypass: false,
-            gate_enabled: false,
-            gate_threshold_db: -60.0,
-            gate_hysteresis_db: 10.0,
-            gate_hold_ms: 100,
-            gate_release_ms: 30,
+            gate: GateSettings::default(),
             activation_fast: false,
             calibrate_input: true,
-            normalise_output: true,
+            output_mode: OutputMode::Normalized,
             interface_dbu: 12.0,
             raw_model_gains: false,
         }
@@ -496,14 +489,14 @@ mod tests {
         raw.raw_model_gains = true;
         let mut off = options(fixture("metadata_control.nam"), &input);
         off.calibrate_input = false;
-        off.normalise_output = false;
+        off.output_mode = OutputMode::Raw;
         let raw_report = render_wav(&raw).expect("raw render");
         let off_report = render_wav(&off).expect("switches off render");
         assert_same_bits(&off_report.output, &raw_report.output, "off against raw");
         assert_eq!(off_report.input_mult_adj, 1.0);
         assert_eq!(off_report.output_mult_adj, 1.0);
         assert!(!off_report.calibrate_input);
-        assert!(!off_report.normalise_output);
+        assert_eq!(off_report.output_mode, OutputMode::Raw);
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 

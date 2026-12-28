@@ -339,7 +339,7 @@ pub(crate) fn build_model_facts(
         // Standalone snapshots report the metadata gains as applied;
         // `load_model_blocking` clears the flags a request turned off.
         calibrate_input: true,
-        normalise_output: true,
+        output_mode: OutputMode::Normalized,
         interface_dbu: DEFAULT_INTERFACE_DBU,
     }
 }
@@ -433,7 +433,7 @@ pub(crate) fn load_model_blocking(
     };
 
     let calibrate_input = request.calibrate_input;
-    let normalise_output = request.normalise_output;
+    let output_mode = request.output_mode;
     let interface_dbu = request.interface_dbu;
     if !calibrate_input {
         pair.input_mult_adj = 1.0;
@@ -446,9 +446,21 @@ pub(crate) fn load_model_blocking(
         )
         .input_mult;
     }
-    if !normalise_output {
-        pair.output_mult_adj = 1.0;
-    } // The `||` mutation is equivalent: the pair multipliers are finite for every model that reaches this check, so the branch is unreachable.
+    match output_mode {
+        // The multiplier nam-rs computed.
+        OutputMode::Normalized => {}
+        OutputMode::Raw => pair.output_mult_adj = 1.0,
+        OutputMode::Calibrated => {
+            pair.output_mult_adj = compute_calibration_gains(
+                ModelCalibrationMeta::from_loaded_model(&pair),
+                calibrate_input,
+                interface_dbu,
+                output_mode,
+            )
+            .output_mult;
+        }
+    }
+    // The `||` mutation is equivalent: the pair multipliers are finite for every model that reaches this check, so the branch is unreachable.
     if !pair.input_mult_adj.is_finite() || !pair.output_mult_adj.is_finite() {
         return LoadOutcome::failed(request.kind, "non-finite calibration multipliers");
     }
@@ -603,7 +615,7 @@ pub(crate) fn load_model_blocking(
     let dispatch_profile = crate::nam::model::dispatch_profile(&model);
     let mut facts = build_model_facts(&pair, &path, quality_steps);
     facts.calibrate_input = calibrate_input;
-    facts.normalise_output = normalise_output;
+    facts.output_mode = output_mode;
     facts.interface_dbu = interface_dbu;
     LoadOutcome::Loaded(Box::new(LoadedNam {
         model,
@@ -620,7 +632,7 @@ pub(crate) fn load_model_blocking(
         input_mult_adj: pair.input_mult_adj,
         output_mult_adj: pair.output_mult_adj,
         calibrate_input,
-        normalise_output,
+        output_mode,
         architecture: clean_text(&pair.architecture, 32),
         topology: clean_text(&pair.topology, 32),
         dispatch_profile,
@@ -755,9 +767,14 @@ mod facts_tests {
         const OUTPUT_ADJ: f32 = f32::from_bits(0x3f87_95a1);
         let path = fixture("metadata_control.nam");
         let system = SystemSnapshot::capture();
-        for (calibrate_input, normalise_output) in
-            [(true, true), (true, false), (false, true), (false, false)]
-        {
+        for (calibrate_input, output_mode) in [
+            (true, OutputMode::Normalized),
+            (true, OutputMode::Raw),
+            (true, OutputMode::Calibrated),
+            (false, OutputMode::Normalized),
+            (false, OutputMode::Raw),
+            (false, OutputMode::Calibrated),
+        ] {
             let engine = EngineShared::new();
             engine.loader_running.store(true, Ordering::Release);
             let request = LoadRequest {
@@ -765,7 +782,7 @@ mod facts_tests {
                 quality: 1.0,
                 kind: crate::nam::LoadKind::User,
                 calibrate_input,
-                normalise_output,
+                output_mode,
                 interface_dbu: 12.0,
             };
             let outcome = load_model_blocking(
@@ -779,8 +796,13 @@ mod facts_tests {
                 panic!("metadata_control.nam did not load");
             };
             let expected_input = if calibrate_input { INPUT_ADJ } else { 1.0 };
-            let expected_output = if normalise_output { OUTPUT_ADJ } else { 1.0 };
-            let context = format!("calibrate {calibrate_input}, normalise {normalise_output}");
+            let expected_output = match output_mode {
+                OutputMode::Normalized => OUTPUT_ADJ,
+                OutputMode::Raw => 1.0,
+                // The file declares 8 dBu at the output, 4 dB under the interface.
+                OutputMode::Calibrated => 10.0f64.powf(-4.0 / 20.0) as f32,
+            };
+            let context = format!("calibrate {calibrate_input}, output {output_mode}");
             assert_eq!(
                 loaded.input_mult_adj.to_bits(),
                 expected_input.to_bits(),
@@ -792,7 +814,7 @@ mod facts_tests {
                 "{context}: output"
             );
             assert_eq!(loaded.calibrate_input, calibrate_input, "{context}: flag");
-            assert_eq!(loaded.normalise_output, normalise_output, "{context}: flag");
+            assert_eq!(loaded.output_mode, output_mode, "{context}: flag");
             assert_eq!(
                 loaded.facts.input_mult_adj.to_bits(),
                 expected_input.to_bits(),
@@ -808,9 +830,42 @@ mod facts_tests {
                 "{context}: facts flag"
             );
             assert_eq!(
-                loaded.facts.normalise_output, normalise_output,
+                loaded.facts.output_mode, output_mode,
                 "{context}: facts flag"
             );
+        }
+    }
+
+    /// The calibrated output follows the interface level, with or without the
+    /// input calibration, and leaves alone a file that declares no level.
+    #[test]
+    fn calibrated_output_is_the_declared_level_seen_by_the_interface() {
+        let system = SystemSnapshot::capture();
+        // (file, input calibration, interface, gain in dB)
+        for (name, calibrate_input, interface_dbu, expected) in [
+            ("metadata_full.nam", true, 18.0, 8.0 - 18.0),
+            ("metadata_full.nam", false, 18.0, 8.0 - 18.0),
+            ("metadata_full.nam", true, -3.0, 8.0 + 3.0),
+            ("linear.nam", true, 18.0, 0.0),
+        ] {
+            let engine = EngineShared::new();
+            engine.loader_running.store(true, Ordering::Release);
+            let request = LoadRequest {
+                path: crate::ipc::ModelPath::from_path(&fixture(name)).expect("path"),
+                quality: 1.0,
+                kind: crate::nam::LoadKind::User,
+                calibrate_input,
+                output_mode: OutputMode::Calibrated,
+                interface_dbu,
+            };
+            let max_block = crate::audio::MAX_MODEL_BLOCK;
+            let LoadOutcome::Loaded(loaded) =
+                load_model_blocking(&system, &engine, request, 48_000, max_block)
+            else {
+                panic!("{name} did not load");
+            };
+            let gain = 20.0 * loaded.output_mult_adj.log10();
+            assert!((gain - expected).abs() < 1.0e-3, "{name}: {gain} dB");
         }
     }
 
@@ -827,7 +882,7 @@ mod facts_tests {
                 quality: 1.0,
                 kind: crate::nam::LoadKind::User,
                 calibrate_input,
-                normalise_output: true,
+                output_mode: OutputMode::Normalized,
                 interface_dbu,
             };
             match load_model_blocking(
@@ -1093,7 +1148,7 @@ mod loader_thread_tests {
             quality: 1.0,
             kind,
             calibrate_input: true,
-            normalise_output: true,
+            output_mode: OutputMode::Normalized,
             interface_dbu: 12.0,
         }
     }

@@ -13,6 +13,8 @@ pub mod duplex;
 pub mod engine;
 #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 pub mod gate;
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+pub mod noise;
 pub mod probe;
 pub mod rate_check;
 pub mod trace;

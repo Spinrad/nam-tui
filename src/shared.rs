@@ -10,10 +10,15 @@ use std::sync::{Arc, Mutex};
 
 use crate::audio::cab::CabCommand;
 use crate::audio::cab::CabConvolver;
+use crate::audio::gate::{
+    GateKind, GatePosition, GateSettings, MAX_ATTACK_MS, MAX_DEPTH_DB, MAX_HOLD_MS,
+    MAX_HYSTERESIS_DB, MAX_LOW_CUT_HZ, MAX_RELEASE_MS, MAX_THRESHOLD_DB, MIN_ATTACK_MS,
+    MIN_AUTO_MAX_MS, MIN_DEPTH_DB, MIN_LOW_CUT_HZ, MIN_RELEASE_MS, MIN_THRESHOLD_DB,
+};
 use crate::audio::trace::TraceStateCell;
 use crate::ipc::{AudioCommand, Consumer, Producer, SpscQueue};
 use crate::nam::{
-    LoadOutcome, LoadRequest, LoadedNam, DEFAULT_INTERFACE_DBU, MAX_INTERFACE_DBU,
+    LoadOutcome, LoadRequest, LoadedNam, OutputMode, DEFAULT_INTERFACE_DBU, MAX_INTERFACE_DBU,
     MIN_INTERFACE_DBU,
 };
 use crate::telemetry::Telemetry;
@@ -40,13 +45,23 @@ pub struct Controls {
     quality: AtomicU32,
     bypass: AtomicBool,
     calibrate_input: AtomicBool,
-    normalise_output: AtomicBool,
+    output_mode: AtomicU32,
     interface_dbu: AtomicU32,
     gate_enabled: AtomicBool,
+    gate_nam_rs: AtomicBool,
+    gate_nam_threshold_db: AtomicU32,
     gate_threshold_db: AtomicU32,
+    gate_after_amp: AtomicBool,
     gate_hysteresis_db: AtomicU32,
+    gate_attack_ms: AtomicU32,
     gate_hold_ms: AtomicU32,
     gate_release_ms: AtomicU32,
+    gate_release_auto: AtomicBool,
+    gate_auto_max_ms: AtomicU32,
+    gate_depth_db: AtomicU32,
+    gate_low_cut_hz: AtomicU32,
+    /// Number of noise measurements asked for; the audio thread answers the last.
+    noise_request: AtomicU32,
     activation_fast: AtomicBool,
     oversample: AtomicU8,
     adaptive_mode: AtomicU8,
@@ -56,19 +71,29 @@ pub struct Controls {
 
 impl Controls {
     pub fn new() -> Self {
+        let gate = GateSettings::default();
         Self {
             input_db: AtomicU32::new(0.0f32.to_bits()),
             output_db: AtomicU32::new(0.0f32.to_bits()),
             quality: AtomicU32::new(1.0f32.to_bits()),
             bypass: AtomicBool::new(false),
             calibrate_input: AtomicBool::new(true),
-            normalise_output: AtomicBool::new(true),
+            output_mode: AtomicU32::new(OutputMode::Normalized.to_u32()),
             interface_dbu: AtomicU32::new(DEFAULT_INTERFACE_DBU.to_bits()),
-            gate_enabled: AtomicBool::new(false),
-            gate_threshold_db: AtomicU32::new((-60.0f32).to_bits()),
-            gate_hysteresis_db: AtomicU32::new(10.0f32.to_bits()),
-            gate_hold_ms: AtomicU32::new(100),
-            gate_release_ms: AtomicU32::new(30),
+            gate_enabled: AtomicBool::new(gate.enabled),
+            gate_nam_rs: AtomicBool::new(gate.kind == GateKind::NamRs),
+            gate_nam_threshold_db: AtomicU32::new(gate.nam_threshold_db.to_bits()),
+            gate_threshold_db: AtomicU32::new(gate.threshold_db.to_bits()),
+            gate_after_amp: AtomicBool::new(gate.position == GatePosition::AfterAmp),
+            gate_hysteresis_db: AtomicU32::new(gate.hysteresis_db.to_bits()),
+            gate_attack_ms: AtomicU32::new(gate.attack_ms.to_bits()),
+            gate_hold_ms: AtomicU32::new(gate.hold_ms),
+            gate_release_ms: AtomicU32::new(gate.release_ms),
+            gate_release_auto: AtomicBool::new(gate.release_auto),
+            gate_auto_max_ms: AtomicU32::new(gate.auto_max_ms),
+            gate_depth_db: AtomicU32::new(gate.depth_db.unwrap_or(f32::NEG_INFINITY).to_bits()),
+            gate_low_cut_hz: AtomicU32::new(gate.low_cut_hz),
+            noise_request: AtomicU32::new(0),
             activation_fast: AtomicBool::new(false),
             oversample: AtomicU8::new(0),
             adaptive_mode: AtomicU8::new(0),
@@ -144,12 +169,12 @@ impl Controls {
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    pub fn normalise_output(&self) -> bool {
-        self.normalise_output.load(Ordering::Relaxed)
+    pub fn output_mode(&self) -> OutputMode {
+        OutputMode::from_u32(self.output_mode.load(Ordering::Relaxed))
     }
 
-    pub fn set_normalise_output(&self, value: bool) {
-        self.normalise_output.store(value, Ordering::Relaxed);
+    pub fn set_output_mode(&self, mode: OutputMode) {
+        self.output_mode.store(mode.to_u32(), Ordering::Relaxed);
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -166,6 +191,42 @@ impl Controls {
         }
     }
 
+    /// Every gate setting, as the audio thread reads them once per block.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn gate(&self) -> GateSettings {
+        GateSettings {
+            enabled: self.gate_enabled(),
+            kind: self.gate_kind(),
+            nam_threshold_db: self.gate_nam_threshold_db(),
+            threshold_db: self.gate_threshold_db(),
+            position: self.gate_position(),
+            hysteresis_db: self.gate_hysteresis_db(),
+            attack_ms: self.gate_attack_ms(),
+            hold_ms: self.gate_hold_ms(),
+            release_ms: self.gate_release_ms(),
+            release_auto: self.gate_release_auto(),
+            auto_max_ms: self.gate_auto_max_ms(),
+            depth_db: self.gate_depth_db(),
+            low_cut_hz: self.gate_low_cut_hz(),
+        }
+    }
+
+    pub fn set_gate(&self, gate: &GateSettings) {
+        self.set_gate_enabled(gate.enabled);
+        self.set_gate_kind(gate.kind);
+        self.set_gate_nam_threshold_db(gate.nam_threshold_db);
+        self.set_gate_threshold_db(gate.threshold_db);
+        self.set_gate_position(gate.position);
+        self.set_gate_hysteresis_db(gate.hysteresis_db);
+        self.set_gate_attack_ms(gate.attack_ms);
+        self.set_gate_hold_ms(gate.hold_ms);
+        self.set_gate_release_ms(gate.release_ms);
+        self.set_gate_release_auto(gate.release_auto);
+        self.set_gate_auto_max_ms(gate.auto_max_ms);
+        self.set_gate_depth_db(gate.depth_db);
+        self.set_gate_low_cut_hz(gate.low_cut_hz);
+    }
+
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn gate_enabled(&self) -> bool {
         self.gate_enabled.load(Ordering::Relaxed)
@@ -176,15 +237,59 @@ impl Controls {
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn gate_kind(&self) -> GateKind {
+        if self.gate_nam_rs.load(Ordering::Relaxed) {
+            GateKind::NamRs
+        } else {
+            GateKind::NamTui
+        }
+    }
+
+    pub fn set_gate_kind(&self, kind: GateKind) {
+        self.gate_nam_rs
+            .store(kind == GateKind::NamRs, Ordering::Relaxed);
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn gate_nam_threshold_db(&self) -> f32 {
+        f32::from_bits(self.gate_nam_threshold_db.load(Ordering::Relaxed))
+    }
+
+    pub fn set_gate_nam_threshold_db(&self, value: f32) {
+        if value.is_finite() {
+            self.gate_nam_threshold_db.store(
+                value.clamp(MIN_THRESHOLD_DB, MAX_THRESHOLD_DB).to_bits(),
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn gate_threshold_db(&self) -> f32 {
         f32::from_bits(self.gate_threshold_db.load(Ordering::Relaxed))
     }
 
     pub fn set_gate_threshold_db(&self, value: f32) {
         if value.is_finite() {
-            self.gate_threshold_db
-                .store(value.clamp(-80.0, -20.0).to_bits(), Ordering::Relaxed);
+            self.gate_threshold_db.store(
+                value.clamp(MIN_THRESHOLD_DB, MAX_THRESHOLD_DB).to_bits(),
+                Ordering::Relaxed,
+            );
         }
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn gate_position(&self) -> GatePosition {
+        if self.gate_after_amp.load(Ordering::Relaxed) {
+            GatePosition::AfterAmp
+        } else {
+            GatePosition::BeforeAmp
+        }
+    }
+
+    pub fn set_gate_position(&self, position: GatePosition) {
+        self.gate_after_amp
+            .store(position == GatePosition::AfterAmp, Ordering::Relaxed);
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -194,8 +299,24 @@ impl Controls {
 
     pub fn set_gate_hysteresis_db(&self, value: f32) {
         if value.is_finite() {
-            self.gate_hysteresis_db
-                .store(value.clamp(0.0, 40.0).to_bits(), Ordering::Relaxed);
+            self.gate_hysteresis_db.store(
+                value.clamp(0.0, MAX_HYSTERESIS_DB).to_bits(),
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn gate_attack_ms(&self) -> f32 {
+        f32::from_bits(self.gate_attack_ms.load(Ordering::Relaxed))
+    }
+
+    pub fn set_gate_attack_ms(&self, value: f32) {
+        if value.is_finite() {
+            self.gate_attack_ms.store(
+                value.clamp(MIN_ATTACK_MS, MAX_ATTACK_MS).to_bits(),
+                Ordering::Relaxed,
+            );
         }
     }
 
@@ -205,7 +326,8 @@ impl Controls {
     }
 
     pub fn set_gate_hold_ms(&self, value: u32) {
-        self.gate_hold_ms.store(value.min(500), Ordering::Relaxed);
+        self.gate_hold_ms
+            .store(value.min(MAX_HOLD_MS), Ordering::Relaxed);
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -214,8 +336,75 @@ impl Controls {
     }
 
     pub fn set_gate_release_ms(&self, value: u32) {
-        self.gate_release_ms
-            .store(value.clamp(1, 200), Ordering::Relaxed);
+        self.gate_release_ms.store(
+            value.clamp(MIN_RELEASE_MS, MAX_RELEASE_MS),
+            Ordering::Relaxed,
+        );
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn gate_release_auto(&self) -> bool {
+        self.gate_release_auto.load(Ordering::Relaxed)
+    }
+
+    pub fn set_gate_release_auto(&self, value: bool) {
+        self.gate_release_auto.store(value, Ordering::Relaxed);
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn gate_auto_max_ms(&self) -> u32 {
+        self.gate_auto_max_ms.load(Ordering::Relaxed)
+    }
+
+    pub fn set_gate_auto_max_ms(&self, value: u32) {
+        self.gate_auto_max_ms.store(
+            value.clamp(MIN_AUTO_MAX_MS, MAX_RELEASE_MS),
+            Ordering::Relaxed,
+        );
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn noise_request(&self) -> u32 {
+        self.noise_request.load(Ordering::Relaxed)
+    }
+
+    /// Asks the audio thread to measure the noise; returns the request, that
+    /// its answer in the telemetry carries.
+    pub fn request_noise(&self) -> u32 {
+        self.noise_request
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1)
+    }
+
+    /// `None` is silence, stored as a depth without end.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn gate_depth_db(&self) -> Option<f32> {
+        let depth = f32::from_bits(self.gate_depth_db.load(Ordering::Relaxed));
+        depth.is_finite().then_some(depth)
+    }
+
+    pub fn set_gate_depth_db(&self, value: Option<f32>) {
+        let depth = match value {
+            Some(depth) if depth.is_nan() => return,
+            Some(depth) => depth.clamp(MIN_DEPTH_DB, MAX_DEPTH_DB),
+            None => f32::NEG_INFINITY,
+        };
+        self.gate_depth_db.store(depth.to_bits(), Ordering::Relaxed);
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn gate_low_cut_hz(&self) -> u32 {
+        self.gate_low_cut_hz.load(Ordering::Relaxed)
+    }
+
+    pub fn set_gate_low_cut_hz(&self, value: u32) {
+        self.gate_low_cut_hz.store(
+            match value {
+                0 => 0,
+                hz => hz.clamp(MIN_LOW_CUT_HZ, MAX_LOW_CUT_HZ),
+            },
+            Ordering::Relaxed,
+        );
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -456,16 +645,80 @@ mod tests {
     fn advanced_controls_clamp() {
         let controls = Controls::new();
         assert!(!controls.gate_enabled());
-        controls.set_gate_threshold_db(-200.0);
-        assert_eq!(controls.gate_threshold_db(), -80.0);
-        controls.set_gate_threshold_db(20.0);
-        assert_eq!(controls.gate_threshold_db(), -20.0);
-        controls.set_gate_hysteresis_db(99.0);
-        assert_eq!(controls.gate_hysteresis_db(), 40.0);
-        controls.set_gate_hold_ms(9999);
-        assert_eq!(controls.gate_hold_ms(), 500);
-        controls.set_gate_release_ms(0);
-        assert_eq!(controls.gate_release_ms(), 1);
+        controls.set_gate(&GateSettings {
+            enabled: true,
+            kind: GateKind::NamTui,
+            nam_threshold_db: -200.0,
+            threshold_db: -200.0,
+            position: GatePosition::AfterAmp,
+            hysteresis_db: -1.0,
+            attack_ms: 0.0,
+            hold_ms: 0,
+            release_ms: 0,
+            release_auto: false,
+            auto_max_ms: 0,
+            depth_db: Some(-200.0),
+            low_cut_hz: 1,
+        });
+        let lowest = GateSettings {
+            enabled: true,
+            kind: GateKind::NamTui,
+            nam_threshold_db: -100.0,
+            threshold_db: -100.0,
+            position: GatePosition::AfterAmp,
+            hysteresis_db: 0.0,
+            attack_ms: 0.1,
+            hold_ms: 0,
+            release_ms: 1,
+            release_auto: false,
+            auto_max_ms: 50,
+            depth_db: Some(-80.0),
+            low_cut_hz: 40,
+        };
+        assert_eq!(controls.gate(), lowest);
+        controls.set_gate_nam_threshold_db(f32::NAN);
+        controls.set_gate_threshold_db(f32::NAN);
+        controls.set_gate_hysteresis_db(f32::NAN);
+        controls.set_gate_attack_ms(f32::NAN);
+        controls.set_gate_depth_db(Some(f32::NAN));
+        assert_eq!(controls.gate(), lowest);
+        controls.set_gate(&GateSettings {
+            enabled: false,
+            kind: GateKind::NamRs,
+            nam_threshold_db: 20.0,
+            threshold_db: 20.0,
+            position: GatePosition::BeforeAmp,
+            hysteresis_db: 99.0,
+            attack_ms: 9_999.0,
+            hold_ms: 9_999,
+            release_ms: 9_999,
+            release_auto: true,
+            auto_max_ms: 9_999,
+            depth_db: Some(0.0),
+            low_cut_hz: 9_999,
+        });
+        assert_eq!(
+            controls.gate(),
+            GateSettings {
+                enabled: false,
+                kind: GateKind::NamRs,
+                nam_threshold_db: 0.0,
+                threshold_db: 0.0,
+                position: GatePosition::BeforeAmp,
+                hysteresis_db: 40.0,
+                attack_ms: 500.0,
+                hold_ms: 500,
+                release_ms: 1_000,
+                release_auto: true,
+                auto_max_ms: 1_000,
+                depth_db: Some(-6.0),
+                low_cut_hz: 200,
+            }
+        );
+        controls.set_gate_depth_db(None);
+        controls.set_gate_low_cut_hz(0);
+        assert_eq!(controls.gate_depth_db(), None);
+        assert_eq!(controls.gate_low_cut_hz(), 0);
         controls.set_activation_fast(true);
         assert!(controls.activation_fast());
         controls.set_oversample(9);
@@ -490,15 +743,15 @@ mod tests {
     fn model_gain_controls_default_on_and_toggle_independently() {
         let controls = Controls::new();
         assert!(controls.calibrate_input());
-        assert!(controls.normalise_output());
+        assert_eq!(controls.output_mode(), OutputMode::Normalized);
         controls.set_calibrate_input(false);
         assert!(!controls.calibrate_input());
-        assert!(controls.normalise_output());
-        controls.set_normalise_output(false);
-        assert!(!controls.normalise_output());
+        assert_eq!(controls.output_mode(), OutputMode::Normalized);
+        controls.set_output_mode(OutputMode::Raw);
+        assert_eq!(controls.output_mode(), OutputMode::Raw);
         controls.set_calibrate_input(true);
         assert!(controls.calibrate_input());
-        assert!(!controls.normalise_output());
+        assert_eq!(controls.output_mode(), OutputMode::Raw);
     }
 
     #[test]

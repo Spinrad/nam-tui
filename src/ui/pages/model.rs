@@ -7,6 +7,7 @@ use ratatui::text::Line;
 use ratatui::widgets::ListItem;
 
 use crate::nam::model::{DeclaredFacts, TrainingDelay, TrainingDelayWarnings};
+use crate::nam::OutputMode;
 use crate::telemetry::ModelState;
 use crate::text::plural;
 use crate::ui::{adaptive_state_label, control_item, theme, wrap_segments, App};
@@ -288,7 +289,7 @@ fn details_lines(app: &App, data: &PageData) -> Vec<Line<'static>> {
         data.model_input_mult_adj,
         data.model_calibrate_input,
         data.model_output_mult_adj,
-        data.model_normalise_output,
+        data.model_output_mode,
     );
     lines.push(field_line("Calibration", Some(calibration)));
     lines
@@ -304,7 +305,7 @@ pub(crate) fn calibration_text(
     input_mult_adj: f32,
     calibrate_input: bool,
     output_mult_adj: f32,
-    normalise_output: bool,
+    output_mode: OutputMode,
 ) -> String {
     fn gain(multiplier: f32, applied: bool) -> String {
         if !applied {
@@ -315,10 +316,15 @@ pub(crate) fn calibration_text(
             None => "unknown".to_string(),
         }
     }
+    let mode = if output_mode == OutputMode::Calibrated {
+        " (calibrated)"
+    } else {
+        ""
+    };
     format!(
-        "input {}, output {}",
+        "input {}, output {}{mode}",
         gain(input_mult_adj, calibrate_input),
-        gain(output_mult_adj, normalise_output)
+        gain(output_mult_adj, output_mode != OutputMode::Raw)
     )
 }
 
@@ -357,6 +363,7 @@ pub(crate) fn draw_details(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut
 mod tests {
     use super::{budget_percent, calibration_text, decibels, quality_label, training_delay_text};
     use crate::nam::model::{TrainingDelay, TrainingDelayWarnings};
+    use crate::nam::OutputMode;
 
     #[test]
     fn budget_is_a_share_of_the_period() {
@@ -487,19 +494,28 @@ mod tests {
     fn calibration_text_reports_each_gain_or_off() {
         const INPUT_ADJ: f32 = f32::from_bits(0x3f80_000c);
         const OUTPUT_ADJ: f32 = f32::from_bits(0x3f87_95a1);
-        for (calibrate_input, normalise_output, expected) in [
-            (true, true, "input +0.0 dB, output +0.5 dB"),
-            (true, false, "input +0.0 dB, output off"),
-            (false, true, "input off, output +0.5 dB"),
-            (false, false, "input off, output off"),
+        for (calibrate_input, output_mode, expected) in [
+            (
+                true,
+                OutputMode::Normalized,
+                "input +0.0 dB, output +0.5 dB",
+            ),
+            (true, OutputMode::Raw, "input +0.0 dB, output off"),
+            (false, OutputMode::Normalized, "input off, output +0.5 dB"),
+            (false, OutputMode::Raw, "input off, output off"),
+            (
+                true,
+                OutputMode::Calibrated,
+                "input +0.0 dB, output +0.5 dB (calibrated)",
+            ),
         ] {
             assert_eq!(
-                calibration_text(INPUT_ADJ, calibrate_input, OUTPUT_ADJ, normalise_output),
+                calibration_text(INPUT_ADJ, calibrate_input, OUTPUT_ADJ, output_mode),
                 expected
             );
         }
         assert_eq!(
-            calibration_text(1.0, true, 1.0, true),
+            calibration_text(1.0, true, 1.0, OutputMode::Normalized),
             "input +0.0 dB, output +0.0 dB"
         );
     }

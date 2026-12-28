@@ -12,10 +12,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::audio::gate::{GateKind, GatePosition, GateSettings};
 use crate::cli::Config;
 use crate::irs::{is_cabinet_file, IrNormalize};
 use crate::models;
-use crate::nam::{DEFAULT_INTERFACE_DBU, MAX_INTERFACE_DBU, MIN_INTERFACE_DBU};
+use crate::nam::{OutputMode, DEFAULT_INTERFACE_DBU, MAX_INTERFACE_DBU, MIN_INTERFACE_DBU};
 use crate::shared::Controls;
 use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
 
@@ -46,6 +47,27 @@ fn temporary_file_name(name: &str) -> String {
     format!(".{name}.{}-{sequence}.tmp", std::process::id())
 }
 
+/// [`OutputMode`] as written in the settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SavedOutputMode {
+    Raw,
+    Calibrated,
+    /// Any other name too: a file from a later version still loads.
+    #[serde(other)]
+    Normalized,
+}
+
+impl From<OutputMode> for SavedOutputMode {
+    fn from(mode: OutputMode) -> Self {
+        match mode {
+            OutputMode::Raw => Self::Raw,
+            OutputMode::Normalized => Self::Normalized,
+            OutputMode::Calibrated => Self::Calibrated,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IrNormalizeBy {
@@ -62,6 +84,59 @@ impl From<IrNormalize> for IrNormalizeBy {
             IrNormalize::Loudness => Self::Loudness,
             IrNormalize::Off | IrNormalize::Peak => Self::Peak,
         }
+    }
+}
+
+/// Any other name, in a file from a later version, is the gate 0.3 had.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SavedGateType {
+    NamRs,
+    #[default]
+    #[serde(other)]
+    NamTui,
+}
+
+impl From<GateKind> for SavedGateType {
+    fn from(kind: GateKind) -> Self {
+        match kind {
+            GateKind::NamRs => Self::NamRs,
+            GateKind::NamTui => Self::NamTui,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SavedGatePosition {
+    AfterAmp,
+    #[default]
+    #[serde(other)]
+    BeforeAmp,
+}
+
+impl From<GatePosition> for SavedGatePosition {
+    fn from(position: GatePosition) -> Self {
+        match position {
+            GatePosition::BeforeAmp => Self::BeforeAmp,
+            GatePosition::AfterAmp => Self::AfterAmp,
+        }
+    }
+}
+
+/// The gate of a file from 0.3, where a field is missing: a new installation
+/// starts from other values, but a saved sound keeps its gate.
+mod gate_of_0_3 {
+    pub fn hysteresis_db() -> f32 {
+        10.0
+    }
+
+    pub fn hold_ms() -> u32 {
+        100
+    }
+
+    pub fn release_ms() -> u32 {
+        30
     }
 }
 
@@ -92,13 +167,31 @@ pub struct Settings {
     pub quality: f32,
     pub bypass: bool,
     pub calibrate_input: bool,
+    /// Read when `output_mode` is absent, as in a file from 0.3.
     pub normalise_output: bool,
+    pub output_mode: Option<SavedOutputMode>,
     pub interface_dbu: f32,
     pub gate_enabled: bool,
+    #[serde(default)]
+    pub gate_type: SavedGateType,
+    pub gate_nam_threshold_db: f32,
     pub gate_threshold_db: f32,
+    pub gate_position: SavedGatePosition,
+    #[serde(default = "gate_of_0_3::hysteresis_db")]
     pub gate_hysteresis_db: f32,
+    pub gate_attack_ms: f32,
+    #[serde(default = "gate_of_0_3::hold_ms")]
     pub gate_hold_ms: u32,
+    /// Used when `gate_release_auto` is false; the only release 0.3 knows.
+    #[serde(default = "gate_of_0_3::release_ms")]
     pub gate_release_ms: u32,
+    #[serde(default)]
+    pub gate_release_auto: bool,
+    pub gate_auto_max_ms: u32,
+    /// `null` is silence.
+    pub gate_depth_db: Option<f32>,
+    /// 0 is off.
+    pub gate_low_cut_hz: u32,
     pub activation_fast: bool,
     pub oversample: u8,
     /// Legacy boolean from older settings; `adaptive_mode` wins when set.
@@ -110,6 +203,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         let config = Config::default();
+        let gate = GateSettings::default();
         Self {
             version: SETTINGS_VERSION,
             device: config.device,
@@ -133,12 +227,21 @@ impl Default for Settings {
             bypass: false,
             calibrate_input: true,
             normalise_output: true,
+            output_mode: None,
             interface_dbu: DEFAULT_INTERFACE_DBU,
-            gate_enabled: false,
-            gate_threshold_db: -60.0,
-            gate_hysteresis_db: 10.0,
-            gate_hold_ms: 100,
-            gate_release_ms: 30,
+            gate_enabled: gate.enabled,
+            gate_type: gate.kind.into(),
+            gate_nam_threshold_db: gate.nam_threshold_db,
+            gate_threshold_db: gate.threshold_db,
+            gate_position: gate.position.into(),
+            gate_hysteresis_db: gate.hysteresis_db,
+            gate_attack_ms: gate.attack_ms,
+            gate_hold_ms: gate.hold_ms,
+            gate_release_ms: gate.release_ms,
+            gate_release_auto: gate.release_auto,
+            gate_auto_max_ms: gate.auto_max_ms,
+            gate_depth_db: gate.depth_db,
+            gate_low_cut_hz: gate.low_cut_hz,
             activation_fast: false,
             oversample: 0,
             adaptive: false,
@@ -447,6 +550,40 @@ impl Settings {
         config.interface_dbu = sanitize_interface_dbu(self.interface_dbu);
     }
 
+    pub fn output_mode(&self) -> OutputMode {
+        match self.output_mode {
+            Some(SavedOutputMode::Raw) => OutputMode::Raw,
+            Some(SavedOutputMode::Normalized) => OutputMode::Normalized,
+            Some(SavedOutputMode::Calibrated) => OutputMode::Calibrated,
+            None if self.normalise_output => OutputMode::Normalized,
+            None => OutputMode::Raw,
+        }
+    }
+
+    pub fn gate(&self) -> GateSettings {
+        GateSettings {
+            enabled: self.gate_enabled,
+            kind: match self.gate_type {
+                SavedGateType::NamRs => GateKind::NamRs,
+                SavedGateType::NamTui => GateKind::NamTui,
+            },
+            nam_threshold_db: self.gate_nam_threshold_db,
+            threshold_db: self.gate_threshold_db,
+            position: match self.gate_position {
+                SavedGatePosition::BeforeAmp => GatePosition::BeforeAmp,
+                SavedGatePosition::AfterAmp => GatePosition::AfterAmp,
+            },
+            hysteresis_db: self.gate_hysteresis_db,
+            attack_ms: self.gate_attack_ms,
+            hold_ms: self.gate_hold_ms,
+            release_ms: self.gate_release_ms,
+            release_auto: self.gate_release_auto,
+            auto_max_ms: self.gate_auto_max_ms,
+            depth_db: self.gate_depth_db,
+            low_cut_hz: self.gate_low_cut_hz,
+        }
+    }
+
     pub fn ir_normalization(&self) -> IrNormalize {
         match (self.ir_normalize, self.ir_normalize_by) {
             (false, _) => IrNormalize::Off,
@@ -461,13 +598,9 @@ impl Settings {
         controls.set_quality(self.quality);
         controls.set_bypass(self.bypass);
         controls.set_calibrate_input(self.calibrate_input);
-        controls.set_normalise_output(self.normalise_output);
+        controls.set_output_mode(self.output_mode());
         controls.set_interface_dbu(sanitize_interface_dbu(self.interface_dbu));
-        controls.set_gate_enabled(self.gate_enabled);
-        controls.set_gate_threshold_db(self.gate_threshold_db);
-        controls.set_gate_hysteresis_db(self.gate_hysteresis_db);
-        controls.set_gate_hold_ms(self.gate_hold_ms);
-        controls.set_gate_release_ms(self.gate_release_ms);
+        controls.set_gate(&self.gate());
         controls.set_activation_fast(self.activation_fast);
         controls.set_oversample(self.oversample);
         let mode = if self.adaptive_mode == 0 && self.adaptive {
@@ -646,7 +779,7 @@ mod tests {
         assert!(defaults.normalise_output);
         let controls = Controls::new();
         assert!(controls.calibrate_input());
-        assert!(controls.normalise_output());
+        assert_eq!(controls.output_mode(), OutputMode::Normalized);
 
         let path =
             std::env::temp_dir().join(format!("nam-tui-gain-old-{}.json", std::process::id()));
@@ -657,7 +790,7 @@ mod tests {
         assert!(loaded.normalise_output);
         loaded.apply_to_controls(&controls);
         assert!(controls.calibrate_input());
-        assert!(controls.normalise_output());
+        assert_eq!(controls.output_mode(), OutputMode::Normalized);
         std::fs::remove_file(&path).expect("cleanup");
     }
 
@@ -679,7 +812,7 @@ mod tests {
         let controls = Controls::new();
         loaded.apply_to_controls(&controls);
         assert!(!controls.calibrate_input());
-        assert!(!controls.normalise_output());
+        assert_eq!(controls.output_mode(), OutputMode::Raw);
 
         settings
             .save_preset(Some(&root), "gains")
@@ -692,7 +825,7 @@ mod tests {
         let preset_controls = Controls::new();
         preset.apply_to_controls(&preset_controls);
         assert!(!preset_controls.calibrate_input());
-        assert!(!preset_controls.normalise_output());
+        assert_eq!(preset_controls.output_mode(), OutputMode::Raw);
         std::fs::remove_dir_all(&root).expect("cleanup");
     }
 
@@ -1014,12 +1147,22 @@ mod tests {
             bypass: false,
             calibrate_input: true,
             normalise_output: true,
+            output_mode: None,
             interface_dbu: 12.0,
             gate_enabled: true,
+            // The file is older than the choice of a gate.
+            gate_type: SavedGateType::NamTui,
+            gate_nam_threshold_db: -60.0,
             gate_threshold_db: -58.0,
+            gate_position: SavedGatePosition::BeforeAmp,
             gate_hysteresis_db: 10.0,
+            gate_attack_ms: 1.0,
             gate_hold_ms: 100,
             gate_release_ms: 30,
+            gate_release_auto: false,
+            gate_auto_max_ms: 400,
+            gate_depth_db: None,
+            gate_low_cut_hz: 0,
             activation_fast: false,
             oversample: 2,
             adaptive: true,
@@ -1052,12 +1195,21 @@ mod tests {
             bypass: true,
             calibrate_input: false,
             normalise_output: false,
+            output_mode: Some(SavedOutputMode::Calibrated),
             interface_dbu: 18.5,
             gate_enabled: true,
+            gate_type: SavedGateType::NamRs,
+            gate_nam_threshold_db: -52.0,
             gate_threshold_db: -45.0,
+            gate_position: SavedGatePosition::AfterAmp,
             gate_hysteresis_db: 6.0,
+            gate_attack_ms: 2.5,
             gate_hold_ms: 150,
             gate_release_ms: 40,
+            gate_release_auto: true,
+            gate_auto_max_ms: 650,
+            gate_depth_db: Some(-24.0),
+            gate_low_cut_hz: 90,
             activation_fast: true,
             oversample: 2,
             adaptive: true,
@@ -1089,12 +1241,9 @@ mod tests {
         assert_eq!(actual.bypass, expected.bypass);
         assert_eq!(actual.calibrate_input, expected.calibrate_input);
         assert_eq!(actual.normalise_output, expected.normalise_output);
+        assert_eq!(actual.output_mode, expected.output_mode);
         assert_eq!(actual.interface_dbu, expected.interface_dbu);
-        assert_eq!(actual.gate_enabled, expected.gate_enabled);
-        assert_eq!(actual.gate_threshold_db, expected.gate_threshold_db);
-        assert_eq!(actual.gate_hysteresis_db, expected.gate_hysteresis_db);
-        assert_eq!(actual.gate_hold_ms, expected.gate_hold_ms);
-        assert_eq!(actual.gate_release_ms, expected.gate_release_ms);
+        assert_eq!(actual.gate(), expected.gate());
         assert_eq!(actual.activation_fast, expected.activation_fast);
         assert_eq!(actual.oversample, expected.oversample);
         assert_eq!(actual.adaptive, expected.adaptive);
@@ -1234,9 +1383,12 @@ mod tests {
         assert_eq!(loaded.bypass, defaults.bypass);
         assert!(loaded.gate_enabled);
         assert_eq!(loaded.gate_threshold_db, -45.0);
-        assert_eq!(loaded.gate_hysteresis_db, defaults.gate_hysteresis_db);
-        assert_eq!(loaded.gate_hold_ms, defaults.gate_hold_ms);
-        assert_eq!(loaded.gate_release_ms, defaults.gate_release_ms);
+        // A file without a gate type has the gate of 0.3.
+        assert_eq!(loaded.gate_type, SavedGateType::NamTui);
+        assert_eq!(loaded.gate_hysteresis_db, 10.0);
+        assert_eq!(loaded.gate_hold_ms, 100);
+        assert_eq!(loaded.gate_release_ms, 30);
+        assert!(!loaded.gate_release_auto);
         assert_eq!(loaded.activation_fast, defaults.activation_fast);
         assert_eq!(loaded.oversample, defaults.oversample);
         assert!(loaded.adaptive);
@@ -1536,6 +1688,77 @@ mod tests {
         assert_eq!(config.ir_normalize, IrNormalize::Off);
     }
 
+    #[test]
+    fn a_new_installation_starts_with_the_gate_of_the_engine() {
+        assert_eq!(Settings::default().gate(), GateSettings::default());
+        assert_eq!(GateSettings::default().kind, GateKind::NamRs);
+        let controls = Controls::new();
+        assert_eq!(controls.gate(), GateSettings::default());
+    }
+
+    #[test]
+    fn the_gate_type_and_position_survive_unknown_names() {
+        let gate = |json: &str| {
+            serde_json::from_str::<Settings>(json)
+                .expect("settings")
+                .gate()
+        };
+        let known = gate(r#"{"gate_type":"nam-rs","gate_position":"after-amp"}"#);
+        assert_eq!(known.kind, GateKind::NamRs);
+        assert_eq!(known.position, GatePosition::AfterAmp);
+        let known = gate(r#"{"gate_type":"nam-tui","gate_position":"before-amp"}"#);
+        assert_eq!(known.kind, GateKind::NamTui);
+        assert_eq!(known.position, GatePosition::BeforeAmp);
+        let later = gate(r#"{"gate_type":"later","gate_position":"later"}"#);
+        assert_eq!(later.kind, GateKind::NamTui);
+        assert_eq!(later.position, GatePosition::BeforeAmp);
+        assert_eq!(gate("{}").depth_db, None);
+        assert_eq!(gate(r#"{"gate_depth_db":-12.0}"#).depth_db, Some(-12.0));
+    }
+
+    /// 0.3 knows `normalise_output` alone, and its files have no `output_mode`.
+    #[test]
+    fn the_output_mode_reads_the_files_of_0_3() {
+        let read = |json: &str| {
+            serde_json::from_str::<Settings>(json)
+                .expect("settings")
+                .output_mode()
+        };
+        for (json, expected) in [
+            ("{}", OutputMode::Normalized),
+            (r#"{"normalise_output":true}"#, OutputMode::Normalized),
+            (r#"{"normalise_output":false}"#, OutputMode::Raw),
+            (
+                r#"{"normalise_output":true,"output_mode":"raw"}"#,
+                OutputMode::Raw,
+            ),
+            (
+                r#"{"normalise_output":true,"output_mode":"calibrated"}"#,
+                OutputMode::Calibrated,
+            ),
+            (
+                r#"{"normalise_output":false,"output_mode":"normalized"}"#,
+                OutputMode::Normalized,
+            ),
+            (r#"{"output_mode":"later"}"#, OutputMode::Normalized),
+        ] {
+            assert_eq!(read(json), expected, "{json}");
+        }
+        for mode in [
+            OutputMode::Raw,
+            OutputMode::Normalized,
+            OutputMode::Calibrated,
+        ] {
+            let settings = Settings {
+                output_mode: Some(mode.into()),
+                ..Settings::default()
+            };
+            let value = serde_json::to_value(&settings).expect("json");
+            assert_eq!(value["output_mode"], mode.as_str().to_lowercase());
+            assert_eq!(settings.output_mode(), mode);
+        }
+    }
+
     /// 0.3 reads `ir_normalize` alone; a method this version does not know is
     /// the usual one.
     #[test]
@@ -1819,7 +2042,7 @@ mod tests {
         assert_eq!(controls.input_db(), 20.0);
         assert_eq!(controls.output_db(), -20.0);
         assert_eq!(controls.quality(), 1.0);
-        assert_eq!(controls.gate_threshold_db(), -80.0);
+        assert_eq!(controls.gate_threshold_db(), -100.0);
         assert_eq!(controls.gate_hysteresis_db(), 40.0);
         assert_eq!(controls.gate_hold_ms(), 500);
         assert_eq!(controls.gate_release_ms(), 1);

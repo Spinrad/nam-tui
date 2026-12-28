@@ -151,10 +151,11 @@ field cannot scramble your terminal.
 
 ### The sound settings
 
-- **DSP page**: the noise gate; Standard or Fast activations (Standard uses the
-  exact activation functions, Fast cheaper approximations); 2× or 4×
-  oversampling; and, for slimmable models, the quality: you set the ceiling, and
-  adaptive compute can go lower when the CPU cannot keep up, unless you lock it.
+- **DSP page**: the [noise gate](#the-noise-gate); Standard or Fast activations
+  (Standard uses the exact activation functions, Fast cheaper approximations);
+  2× or 4× oversampling; and, for slimmable models, the quality: you set the
+  ceiling, and adaptive compute can go lower when the CPU cannot keep up, unless
+  you lock it.
 - **Cabinet page**: a `.wav` impulse response, and what sets its level, with
   Normalize. `PEAK`, the default, brings the highest sample of the IR to 1, so
   two IRs can differ by several dB. `LOUDNESS` brings them much closer to
@@ -170,25 +171,82 @@ field cannot scramble your terminal.
 A change of model, IR, cabinet, oversampling or bypass is crossfaded or held, so
 you can make it while you play.
 
+## The noise gate
+
+Gate, on the DSP page, takes the noise away when you do not play. It listens to
+the guitar as it leaves the interface, so the Input gain and the model do not
+move its threshold. Next to `ON`, the page says whether it is `OPEN` or
+`CLOSED`.
+
+The threshold matters more than anything else: too low, the noise stays; too
+high, soft notes do not open the gate. `Enter` on Threshold sets it for you.
+Plug the guitar in, set its volume as you play, put your hands on the strings,
+press `Enter` and stay quiet for two seconds: both gates get a threshold just
+above your noise. If a knock or a note that dies away gets in, nothing changes,
+and nam-tui says so; a note held at the same level passes for noise. Do it again
+when you change guitar, pickup or the gain of the interface.
+
+Gate type chooses between two gates, each with its own threshold:
+
+- `NAM-RS`, the gate of NeuralAmpModeler-rs, applied after the amp. It turns the
+  sound down more and more as the guitar falls below the threshold. Soft on
+  notes that die away, and nothing else to set.
+- `NAM-TUI`, our own. It opens, waits and closes, quicker than the other when
+  you stop, and everything can be set:
+
+| Setting | What it does | From | To |
+|---|---|---|---|
+| Position | `BEFORE AMP`: the tone cleans up as the note fades. `AFTER AMP`: the note fades, its tone stays. | | |
+| Hysteresis | How far below the threshold an open gate closes. More of it keeps long notes; less lets softer notes in. | 0 dB | 40 dB |
+| Attack | Time to open. Long values swell like a volume pedal. | 0.1 ms | 500 ms |
+| Hold | How long the guitar stays quiet before the gate closes. Below 10 ms, low notes can make it flutter. | 0 ms | 500 ms |
+| Release | Time to fade to silence, or `AUTO` with `Enter`: fast when you stop, slow when a note rings. | 1 ms | 1000 ms |
+| Auto max | The slowest fade `AUTO` may choose. | 50 ms | 1000 ms |
+| Depth | What a closed gate leaves: `SILENCE`, or some of the noise, which hides the holes between phrases on a clean sound. | −80 dB | −6 dB |
+| Detector low cut | The gate ignores what is below, like hum. The sound keeps it. | 40 Hz | 200 Hz |
+
+In bypass you hear the guitar without the amp, and without a gate applied after
+it. `BEFORE AMP` still gates it.
+
 ## Model gains and interface level
 
 nam-tui applies two gains read from each model's metadata: an input gain
 computed for the level your interface reaches at 0 dBFS (12 dBu unless you set
-Interface level on the Amp page, or `--interface-dbu`), and an output
-normalization to a loudness of −18 dB. Both are on by default; Calibrate input
-and Normalise output, on the same page, turn them off. The Model page shows what
-is applied; the Input and Output settings of the Amp page come on top. On one
-collection of 136 recent `.nam` files, measured in December 2026 (the files are
-not ours to share), the input gain at 12 dBu was not zero for 83 of them and
-ranged from −7.0 to +4.5 dB; the output gain ranged from −9.8 to +18.3 dB. The
-input gain sits before the model, so it changes how hard the model is driven:
-the sound, not only the volume. Other NAM hosts may apply different gains, or
-none, so the same model can sound different there.
+Interface level on the Amp page, or `--interface-dbu`), and an output gain.
+Calibrate input, on the same page, turns the first one off, and Output mode
+chooses the second one:
+
+- `NORMALIZED`, the default: every model at a loudness of −18 dB.
+- `CALIBRATED`: the level the captured gear put out, on the same scale as
+  Interface level. Set that level first: if it is wrong, so is this one. It can
+  be loud: turn your speakers down before you try it.
+- `RAW`: the model's own level.
+
+A mode that needs a level the file does not declare adds nothing, and its line
+says so. The Model page shows what is applied; the Input and Output settings of
+the Amp page come on top. On one collection of 136 recent `.nam` files, measured
+in December 2026 (the files are not ours to share), the input gain at 12 dBu was
+not zero for 83 of them and ranged from −7.0 to +4.5 dB; the output gain,
+normalized, ranged from −9.8 to +18.3 dB. The input gain sits before the model,
+so it changes how hard the model is driven: the sound, not only the volume.
+Other NAM hosts may apply different gains, or none, so the same model can sound
+different there.
 
 Interface level, on the Amp page (or `--interface-dbu`), is the level in dBu
 that your interface reaches at 0 dBFS, from −60 to 60. An interface's manual may
 give it as the maximum input level, for one position of the gain knob: it
 changes when you turn that knob. 12 dBu is the level nam-tui assumes by default.
+
+Guitar peak, on the same page, is the loudest your guitar has been: in dBu for
+the Interface level you set, in dBFS at the interface, before the gate and every
+gain, then where the model gets it, after the calibration and Input. To measure
+a guitar, press `Enter` on the line, play as loud as you ever do for a few
+seconds, and read it:
+
+- `CLIPS`: the interface itself saturates, which no setting of nam-tui can undo.
+  Turn its gain down, and change Interface level to match.
+- `OVER`: the model gets more than full scale, which it never heard when it was
+  trained. Check Interface level, then lower Input.
 
 ## Real time
 
@@ -282,8 +340,7 @@ lists every option.
 - With `NO_COLOR`, the selected row is shown in reverse video.
 - Without a model loaded, the sound passes through, but the input meter and
   the input clip counter stay at zero.
-- The noise gate is a plain gate, not the musical gate of NeuralAmpModeler-rs,
-  and there is no silence detection.
+- There is no silence detection: the model runs even when the gate is closed.
 - The log (`l`) keeps the last 64 messages of the session, those of the
   start-up and of the audio engine included.
 - On the Linux console, the kernel's built-in font lacks `—` and `…` and shows

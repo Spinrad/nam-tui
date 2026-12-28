@@ -6,21 +6,21 @@
 └─────────────────────────────────────────────────── engine running ───────────────────────────────────────────────────┘|
  Amp | DSP | Cabinet | Audio | Model | Presets | System                                                                 |
 ┌────────────────── Signal ──────────────────┐┌──────────────────────────── Settings — DSP ────────────────────────────┐|
-│ Input    -7.5 dB  █████████████████████░░░ ││ > Gate             ON                                                  │|
-│ Output   -8.6 dB  █████████████████████░░░ ││   Threshold        -40.0 dB                                            │|
-│ Clip 0/0  •  OS 4x  •  CAB on              ││   Hysteresis       3.0 dB                                              │|
-│ Lat 12.0 ms  •  P128 B256 (2 p.)           ││   Hold             50 ms                                               │|
-│ ┌ DSP load — 10.0% avg ──────────────────┐ ││   Release          200 ms                                              │|
-│ │                                        │ ││   Activation       Standard                                            │|
-│ │                                        │ ││   Oversampling     4x                                                  │|
-│ │         #         #         #         #│ ││   Adaptive quality Conservative                                        │|
-│ │         #         #         #         #│ ││   Quality lock     Auto                                                │|
-│ │        ##        ##        ##        ##│ ││                                                                        │|
-│ │        ##        ##        ##        ##│ ││                                                                        │|
-│ │       ###       ###       ###       ###│ ││                                                                        │|
-│ │       ###       ###       ###       ###│ ││                                                                        │|
-│ │      ####      ####      ####      ####│ ││                                                                        │|
-│ │      ####      ####      ####      ####│ ││                                                                        │|
+│ Input    -7.5 dB  █████████████████████░░░ ││ > Gate             ON  •  OPEN                                         │|
+│ Output   -8.6 dB  █████████████████████░░░ ││   Gate type        NAM-TUI                                             │|
+│ Clip 0/0  •  OS 4x  •  CAB on              ││   Threshold        -40.0 dB                                            │|
+│ Lat 12.0 ms  •  P128 B256 (2 p.)           ││   Position         BEFORE AMP                                          │|
+│ ┌ DSP load — 10.0% avg ──────────────────┐ ││   Hysteresis       6.0 dB                                              │|
+│ │                                        │ ││   Attack           1.0 ms                                              │|
+│ │                                        │ ││   Hold             30 ms                                               │|
+│ │         #         #         #         #│ ││   Release          AUTO                                                │|
+│ │         #         #         #         #│ ││   Auto max         400 ms                                              │|
+│ │        ##        ##        ##        ##│ ││   Depth            SILENCE                                             │|
+│ │        ##        ##        ##        ##│ ││   Detector low cut OFF                                                 │|
+│ │       ###       ###       ###       ###│ ││   Activation       Standard                                            │|
+│ │       ###       ###       ###       ###│ ││   Oversampling     4x                                                  │|
+│ │      ####      ####      ####      ####│ ││   Adaptive quality Conservative                                        │|
+│ │      ####      ####      ####      ####│ ││   Quality lock     Auto                                                │|
 │ │     #####     #####     #####     #####│ ││                                                                        │|
 │ │     #####     #####     #####     #####│ ││                                                                        │|
 │ │    ######    ######    ######    ######│ ││                                                                        │|
@@ -28,8 +28,8 @@
 │ │   #######   #######   #######   #######│ ││                                                                        │|
 │ │   #######   #######   #######   #######│ ││                                                                        │|
 │ │  ########  ########  ########  ########│ ││                                                                        │|
-│ │  ########  ########  ########  ########│ ││ Oversampling: 4x  •  gate: ON                                          │|
-│ │ ######### ######### ######### #########│ ││ Activation Standard = exact functions; Fast = lower CPU.               │|
+│ │  ########  ########  ########  ########│ ││ Oversampling: 4x                                                       │|
+│ │ ######### ######### ######### #########│ ││ Gate: takes the noise away when you do not play.                       │|
 │ │ ######### ######### ######### #########│ ││ Adaptive quality: Conservative  •  lock: Auto                          │|
 │ └────────────────────────────────────────┘ ││ FTZ/DAZ restored: 0  •  retired leaks: 0                               │|
 └────────────────────────────────────────────┘└────────────────────────────────────────────────────────────────────────┘|
