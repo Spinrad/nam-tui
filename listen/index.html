@@ -1,0 +1,811 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Inside an amp model</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="See and hear how a Neural Amp Modeler WaveNet turns a guitar into an amp: three amps, A1 and A2, every layer on its own track.">
+<meta property="og:title" content="Inside an amp model">
+<link rel="canonical" href="https://spinrad.github.io/nam-tui/listen/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://spinrad.github.io/nam-tui/listen/">
+<meta property="og:image" content="https://spinrad.github.io/nam-tui/listen/preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta property="og:description" content="See and hear how a WaveNet turns a guitar into an amp, layer by layer.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23141414'/%3E%3Ccircle cx='10' cy='16' r='5' fill='%23ff7a2f'/%3E%3Ccircle cx='23' cy='16' r='5' fill='%23444'/%3E%3C/svg%3E">
+<style>
+:root{color-scheme:dark;--bg:#141414;--up:#1e1e1e;--line:#353535;--ink:#f1f1f1;--soft:#cfcfcf;--mut:#a6a6a6;--hot:#ff7a2f;--blue:#5ba7f7;--gui:#8c8c8c}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-bottom:70px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 system-ui,-apple-system,"Segoe UI","DejaVu Sans",sans-serif}
+a{color:var(--blue)}
+h1,h2,h3,p,figure{margin:0}
+h1{font-size:clamp(32px,5.2vw,50px);line-height:1.06;letter-spacing:-.025em}
+h2{font-size:clamp(26px,3.6vw,36px);line-height:1.12;letter-spacing:-.02em;text-wrap:balance}
+h3{font-size:18px;line-height:1.3}
+.in{max-width:1080px;margin:auto;padding-inline:max(16px,3vw)}
+section{padding-block:clamp(44px,6.5vw,76px);border-top:1px solid var(--line)}
+section>.in>p,.lead{max-width:68ch;margin-top:14px;color:var(--soft)}
+button{font:inherit;color:var(--ink);background:none;border:1px solid #474747;border-radius:6px;cursor:pointer}
+button:hover{background:#2b2b2b}
+button:disabled{opacity:.45;cursor:default}button:disabled:hover{background:none}
+button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:#141414}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+canvas{display:block;width:100%}
+.math{font:15px/1.7 ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;background:var(--up);border-radius:8px;padding:14px 16px;margin-top:18px;color:var(--ink);display:grid;gap:4px}
+.math p{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0 24px}.math p>*{white-space:pre-wrap;overflow-wrap:break-word}
+.math i{color:var(--mut);font:15px/1.7 system-ui,-apple-system,"Segoe UI","DejaVu Sans",sans-serif}
+@media(max-width:680px){.math p{grid-template-columns:minmax(0,1fr);margin-bottom:6px}.math{font-size:14px}}
+.note{color:var(--mut)!important;font-size:15px}
+.scroll{overflow-x:auto}
+.pick{display:inline-flex;vertical-align:middle}.pick button{height:34px;padding:0 10px;font-size:14px;border-radius:0;margin-inline-start:-1px;white-space:nowrap}.pick button:first-child{border-radius:6px 0 0 6px;margin:0}.pick button:last-child{border-radius:0 6px 6px 0}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin-top:10px;font-size:15px;color:var(--mut)}
+.key{display:inline-block;width:22px;height:4px;border-radius:2px;vertical-align:middle;margin-inline-end:7px;background:var(--hot)}.key.g{background:var(--gui)}
+.cap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 16px;font-size:14px;color:var(--mut);margin-bottom:4px}
+.duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 28px}
+.trio{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px 28px;margin-top:28px}
+.trio p{color:var(--soft);margin-top:6px;font-size:16px;line-height:1.5}
+.trio svg{display:block;width:100%}
+@media(max-width:680px){.trio,.duo{grid-template-columns:minmax(0,1fr)}}
+.vol{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px 10px;vertical-align:middle}
+.knob{display:block;width:62px;height:62px;touch-action:none;cursor:grab;border-radius:50%;user-select:none;-webkit-user-select:none}.knob.held{cursor:grabbing}
+.knob g{transform-origin:32px 32px;transition:transform .22s cubic-bezier(.3,1.5,.6,1)}.knob.held g{transition:none}
+/* The column on the right: a map of the page, where each drawing goes on, small, once it is off screen. */
+#rail{display:none}
+@media(min-width:1100px){
+body{--side:max(0px,calc((100vw - 1290px)/2));padding-inline:var(--side) calc(var(--side) + 196px)}
+#rail{display:flex;flex-direction:column;gap:5px;position:fixed;top:12px;right:calc(var(--side) + 12px);width:176px}
+#rail button{display:block;width:100%;padding:4px 9px;border-color:transparent;text-align:start;font-size:13px;line-height:18px;color:var(--mut)}
+#rail button[aria-current=true]{color:var(--hot);font-weight:600}
+#rail .view{display:block;height:0;overflow:hidden;transition:height .3s}
+#rail .on{background:#1b1b1b;border-color:#383838;color:var(--soft)}#rail .on .view{height:var(--m);margin-block:3px 2px}
+#rail #plain{color:var(--mut);text-decoration:underline;text-underline-offset:3px}
+}
+@media(prefers-reduced-motion:reduce){#rail .view,.knob g{transition:none}}
+.rig{display:grid;grid-template-columns:1fr 2fr 2fr;margin-top:26px}.rig.four{grid-template-columns:repeat(4,1fr)}
+.part{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));align-content:space-between}.amp,.cab{grid-template-columns:1fr 1fr}
+.rig svg,.trio .ic{display:block;width:100%;fill:none;stroke:#bdbdbd;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.rig .w,.ic .w{stroke:#6f6f6f}.rig .thin,.ic .thin{stroke:#6f6f6f;stroke-width:1.1}.rig .hot,.ic .hot{stroke:var(--hot)}.rig .wave{stroke:#8c8c8c}.rig .lit{stroke:#fff;stroke-width:2}.ic .dot{fill:var(--hot);stroke:none}.ic .off{fill:#3a3a3a;stroke:none}
+.stage h3{font-size:16px;margin:8px 10px 0}.stage p{font-size:15px;line-height:1.45;color:var(--soft);margin:3px 14px 0 10px}
+.who{grid-column:1/-1;margin:14px 10px 0;padding-top:10px;border-top:2px solid var(--hot);font-size:15px;line-height:1.45;color:var(--soft)}.who b{color:var(--ink)}.cab .who{border-color:#fff}
+@media(max-width:860px){.stage p,.who{font-size:14px;margin-inline:6px 8px}.stage h3{margin-inline:6px}}
+@media(max-width:620px){.rig{grid-template-columns:minmax(0,1fr);gap:22px}.rig.four{grid-template-columns:1fr 1fr;gap:18px 0}.rig>.part:first-child{max-width:50%}}
+</style>
+</head>
+<body>
+<nav id="rail" aria-label="The drawings of this page"></nav>
+
+<style>
+header{padding-block:18px 48px}
+.top{margin-bottom:clamp(14px,2.6vw,30px);font-size:15px}
+#lights{margin-top:12px;cursor:pointer}
+/* The path of the sound, to play with before reading. */
+#chain{display:grid;grid-template-columns:208px 20px minmax(0,1fr) 20px 196px;align-items:stretch;margin:20px 0 0}
+#chain>div{background:var(--up);border:1px solid #333;border-radius:10px;padding:12px 14px;font-size:14px;line-height:1.45;color:var(--soft)}
+#chain h2{font-size:16px;letter-spacing:0;line-height:1.3;color:var(--ink)}
+#chain>i{align-self:center;justify-self:center;width:9px;height:9px;border:solid #8a8a8a;border-width:2px 2px 0 0;transform:rotate(45deg)}
+#box-guitar{display:flex;flex-direction:column;gap:10px}#box-guitar .dial{margin:auto}#box-guitar .pick button{flex:auto;padding:0 6px}
+.go{height:44px;background:var(--hot);border-color:var(--hot);color:#1b0d04;font-weight:700}.go:hover{background:#ff9150}
+.dial{display:flex;flex-direction:column;align-items:center;gap:2px;color:var(--ink);font-weight:600}.dial small{font-weight:400;font-size:13px;color:var(--mut)}
+#louder{font-size:13px;line-height:1.35;color:var(--mut)}
+.bar-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+#path-cab{display:flex;flex-direction:column;gap:10px}#path-cab .pick button{flex:1}#path-cab svg{width:100%}#path-cab text{font-size:11px;fill:var(--mut)}#path-cab a{margin-top:auto}
+#path-cab.out svg,#path-net.out #lights{opacity:.35}
+#stat{margin-top:10px;font-size:16px;line-height:1.45;min-height:2.9em}#stat b{color:var(--hot)}
+@media(max-width:860px){#chain{grid-template-columns:minmax(0,1fr)}#chain>i{transform:rotate(135deg);margin:4px 0 8px}#box-guitar{flex-flow:row wrap;align-items:center;gap:8px 12px}#box-guitar h2{flex-basis:100%}#louder,#path-cab svg{display:none}.go{flex:0 1 150px}#box-guitar .dial{margin:-26px 0 0 auto;flex-direction:row;gap:8px}.dial small{display:none}.dial .knob{width:68px!important;height:68px!important}#path-cab .pick{align-self:start}#path-cab .pick button{padding:0 22px}}
+@media(max-width:480px){.dial [data-vol]{display:none}.go{flex-basis:80px}#box-guitar{gap:8px}#box-guitar .dial{margin:0 0 0 auto}.dial .knob{width:56px!important;height:56px!important}}
+</style>
+<header class="in">
+<nav class="top"><a href="https://github.com/Spinrad/nam-tui">nam-tui on GitHub</a></nav>
+<h1>Inside an amp model</h1>
+<p class="lead">This is a neural network playing an amp. Press Play, turn the knob, change the amp, and watch the lights. The rest of the page explains what you see, and everything on it follows what you hear.</p>
+<div id="chain">
+<div id="box-guitar"><h2>1. Guitar</h2><button class="go" data-play>Play</button><span class="pick" role="group" aria-label="Guitar part"><button data-pick="part" data-v="riff">Riff</button><button data-pick="part" data-v="chord">Chord</button><button data-pick="part" data-v="note">Pure note</button></span><div class="dial"><span data-knob="96"></span><span data-vol></span><small>volume</small></div><p id="louder"></p></div><i></i>
+<div id="path-net"><div class="bar-top"><h2>2. Network</h2><span class="pick" role="group" aria-label="Amp"><button data-pick="amp" data-v="fender">Fender</button><button data-pick="amp" data-v="marshall">Marshall</button><button data-pick="amp" data-v="mesa">Mesa</button></span></div><canvas id="lights" height="200" role="img" aria-label="Lights for every channel of every layer, lit while the channel bends the wave"></canvas><p id="stat" aria-live="polite">Loading…</p></div><i></i>
+<div id="path-cab"><h2>3. Speaker</h2><p>An amp is heard through a speaker. Switch it off, and distortion turns harsh.</p><span class="pick" role="group" aria-label="Speaker cabinet"><button data-cab="1">On</button><button data-cab="0">Off</button></span><svg viewBox="0 0 140 52" aria-hidden="true"><path d="M4 36H136" stroke="#444"/><polyline points="4,13.8 7,12.4 11,8.5 14,7.8 17,7 20,4.3 24,4 27,4.2 30,4.3 34,4.7 37,5.7 40,6.2 44,7.2 47,8 50,8.1 54,10.4 57,6.9 60,6.5 63,7.8 67,9.4 70,11 73,10.1 77,12.5 80,10.7 83,10 86,10.5 90,10.3 93,12.5 96,11.8 100,9.2 103,9.5 106,11.9 110,15.7 113,21.4 116,26.3 120,28.4 123,31.8 126,34 136,34" fill="none" stroke="#fff" stroke-width="2"/><text x="4" y="49">60 Hz</text><text x="110" y="49" text-anchor="middle">6 kHz</text></svg><a href="#speaker">Why it is not in the network</a></div>
+</div>
+<p class="lead" style="margin-bottom:28px">Each column of lights is a layer. Each light is a channel, one of the signals that this layer works on. It glows while that signal is being bent, which is how the network distorts. The graphics on this page show the sound as it leaves the network, before the speaker.</p>
+<div class="duo">
+<figure><div class="cap"><span>Waveform, 20 ms</span><span><span class="key g"></span>guitar in <span class="key" style="margin-inline-start:10px"></span>amp out</span></div><canvas id="scope" height="150" role="img" aria-label="The guitar and the amp output, over 20 milliseconds"></canvas></figure>
+<figure><div class="cap"><span>Spectrum</span><span><span class="key"></span>amp out <span id="aft"><span class="key" style="background:#fff;margin-inline-start:10px"></span>after the speaker</span></span></div><canvas id="spectrum" height="150" role="img" aria-label="Spectrum of the guitar and of the amp output"></canvas></figure>
+</div>
+</header>
+
+<section><div class="in">
+<h2>A capture is a network fitted to one amp</h2>
+<p>On a record, an electric guitar has gone through a chain of machines. The amp is the part that a network learns.</p>
+<div class="rig">
+<div class="part"><div class="stage"><svg viewBox="0 0 180 116" aria-hidden="true"><path class="w" d="M158 60H180"/><path d="M92 55C91 49 86 46 81 41c-6-6 0-13 9-9 8 4 15 6 24 3 15-5 37-3 42 13 5 14 2 31-10 38-10 6-20 2-30-1-8-2-14 1-20 4-9 3-15-3-11-10 3-5 7-8 7-14"/><path d="M116 55H24M116 65H24"/><path d="M24 54l-5-5-13 4 1 14 12 3 5-5z"/><path d="M34 55v10M46 55v10M57 55v10M67 55v10M76 55v10M84 55v10M92 55v10"/><path class="thin" d="M12 58.5H139M12 61.5H139"/><path d="M116 51v18M127 51v18M139 52v16"/><circle cx="146" cy="74" r="2.4"/><circle cx="138" cy="79" r="2.4"/><path class="thin" d="M9 49v-4M15 48v-4M10 68v4M16 69v4"/></svg><h3>Guitar</h3><p>Its pickups send a very small electric signal.</p></div></div>
+<div class="part amp"><div class="stage"><svg viewBox="0 0 180 116" aria-hidden="true"><path class="w" d="M0 60H16"/><path d="M180 20H25a9 9 0 0 0-9 9v62a9 9 0 0 0 9 9H180"/><path d="M146 20v-3a6 6 0 0 1 6-6h28"/><path class="thin" d="M16 74H180"/><path d="M53.5 63V38.5a8.5 8.5 0 0 1 17 0V63z"/><path class="hot" d="M59.2 58V41.5h5.7V58"/><path d="M57.75 63v4M62 63v4M66.25 63v4"/><path d="M91.5 63V38.5a8.5 8.5 0 0 1 17 0V63z"/><path class="hot" d="M97.2 58V41.5h5.7V58"/><path d="M95.75 63v4M100 63v4M104.25 63v4"/><circle cx="46" cy="87" r="6.5"/><path d="M46 87L41.2 84.2"/><circle cx="74" cy="87" r="6.5"/><path d="M74 87L75.9 81.8"/><circle cx="102" cy="87" r="6.5"/><path d="M102 87L107.2 85.1"/><circle cx="130" cy="87" r="6.5"/><path d="M130 87L128.1 81.8"/><path class="thin" stroke-dasharray="3 5" d="M179 26v44"/></svg><h3>Preamp</h3><p>Small tubes make it bigger. The knobs shape the tone, and distortion starts here.</p></div><div class="stage"><svg viewBox="0 0 180 116" aria-hidden="true"><path class="w" d="M164 60H180"/><path d="M0 20H155a9 9 0 0 1 9 9v62a9 9 0 0 1-9 9H0"/><path d="M0 11h28a6 6 0 0 1 6 6v3"/><path class="thin" d="M0 74H164"/><path d="M26.0 64V37.0a12.0 12.0 0 0 1 24 0V64z"/><path class="hot" d="M34.0 59V40.0h8.0V59"/><path d="M32.0 64v4M38 64v4M44.0 64v4"/><path d="M62.0 64V37.0a12.0 12.0 0 0 1 24 0V64z"/><path class="hot" d="M70.0 59V40.0h8.0V59"/><path d="M68.0 64v4M74 64v4M80.0 64v4"/><rect x="106" y="34" width="38" height="33" rx="2"/><path class="thin" d="M114 34v33M121 34v33M129 34v33M136 34v33"/><path d="M112 83h32M112 91h32"/><circle class="hot" cx="24" cy="87" r="4"/></svg><h3>Power amp</h3><p>Big tubes give it the strength to move a speaker, and squash it when you play hard.</p></div><p class="who"><b>The amp</b> reacts to your playing. A <b>network</b> copies it: the <code>.nam</code> file.</p></div>
+<div class="part cab"><div class="stage"><svg viewBox="0 0 180 116" aria-hidden="true"><path class="w" d="M0 60H32"/><rect x="32" y="8" width="104" height="104" rx="7"/><circle cx="84" cy="60" r="43"/><circle cx="84" cy="60" r="36"/><circle cx="84" cy="60" r="33" class="thin"/><circle cx="84" cy="60" r="13"/><path class="thin" d="M99.0 60.0L115.0 60.0"/><path class="thin" d="M97.9 65.7L112.6 71.9"/><path class="thin" d="M94.6 70.6L105.9 81.9"/><path class="thin" d="M89.7 73.9L95.9 88.6"/><path class="thin" d="M84.0 75.0L84.0 91.0"/><path class="thin" d="M78.3 73.9L72.1 88.6"/><path class="thin" d="M73.4 70.6L62.1 81.9"/><path class="thin" d="M70.1 65.7L55.4 71.9"/><path class="thin" d="M69.0 60.0L53.0 60.0"/><path class="thin" d="M70.1 54.3L55.4 48.1"/><path class="thin" d="M73.4 49.4L62.1 38.1"/><path class="thin" d="M78.3 46.1L72.1 31.4"/><path class="thin" d="M84.0 45.0L84.0 29.0"/><path class="thin" d="M89.7 46.1L95.9 31.4"/><path class="thin" d="M94.6 49.4L105.9 38.1"/><path class="thin" d="M97.9 54.3L112.6 48.1"/><circle cx="41" cy="17" r="1.6"/><circle cx="127" cy="17" r="1.6"/><circle cx="41" cy="103" r="1.6"/><circle cx="127" cy="103" r="1.6"/><path class="wave" d="M137.3 25.5A44 44 0 0 1 137.3 94.5"/><path class="wave" d="M143.5 17.6A54 54 0 0 1 143.5 102.4"/><path class="wave" d="M149.7 9.8A64 64 0 0 1 149.7 110.2"/></svg><h3>Cabinet</h3><p>A speaker in a wooden box turns the signal into air, and cuts the highs.</p></div><div class="stage"><svg viewBox="0 0 180 116" aria-hidden="true"><path d="M50 48h10v24H50a12 12 0 0 1 0-24z"/><path class="thin" d="M44 50v20M50 48v24M55 48v24M39 56h21M39 64h21"/><path d="M60 47h9v26h-9zM69 49l58 5v12l-58 5"/><path d="M127 55h8v10h-8z"/><path class="w" d="M135 60H180"/></svg><h3>Microphone</h3><p>It turns the air back into a signal, to record.</p></div><p class="who"><b>The speaker side</b> filters all notes the same way. An <b>impulse response</b> copies it: the <code>.wav</code> file.</p></div>
+</div>
+<h3 style="margin-top:44px">How the network learns the amp</h3>
+<div class="trio">
+<div><svg class="ic" viewBox="0 0 300 84" aria-hidden="true"><path d="M8 44c5-20 9-20 14 0s9 20 13 0 7-20 11 0 6 20 9 0 5-20 8 0 5 20 7 0"/><path class="w" d="M76 44h20m-5-4l5 4-5 4M204 44h18m-5-4l5 4-5 4"/><path d="M108 24h84a6 6 0 0 1 6 6v36a6 6 0 0 1-6 6h-84a6 6 0 0 1-6-6V30a6 6 0 0 1 6-6z"/><path d="M134 24v-3a5 5 0 0 1 5-5h22a5 5 0 0 1 5 5v3"/><path class="thin" d="M102 54h96"/><circle cx="118" cy="63" r="4.2"/><path d="M118 63l-2 -3.4"/><circle cx="134" cy="63" r="4.2"/><path d="M134 63l1.6 -3.4"/><circle cx="150" cy="63" r="4.2"/><path d="M150 63l2.4 -3.4"/><circle cx="166" cy="63" r="4.2"/><path d="M166 63l-1 -3.4"/><circle cx="182" cy="63" r="4.2"/><path d="M182 63l2 -3.4"/><path class="hot" d="M124 47V35h6v12M147 47V35h6v12M170 47V35h6v12"/><path class="hot" d="M230 44v-14h9l2 28h8l2-28h7l2 28h6l2-28h6l2 28h5V44h6"/></svg><h3>Record</h3><p>A test signal of a few minutes, from sweeps and noise to real guitar, goes through the real amp. Input x and output y are the only things the network will ever know.</p></div>
+<div><svg class="ic" viewBox="0 0 300 84" aria-hidden="true"><path stroke-width="4.5" class="w" style="stroke-width:4.5" d="M6 46c18-46 30-46 48 0s30 40 48 0 30-40 48 0 30 40 48 0 30-40 48 0 26 34 42 10"/><path class="hot" d="M6 46c18-30 30-34 48-2s30 26 48 4 30-34 48-4 30 36 48 2 30-38 48-2 26 32 42 10"/><path class="thin" d="M30 13v10M78 74v-8M126 13v9M222 14v7"/></svg><h3>Fit</h3><p>The network predicts ŷ, in orange, from x. The error is the gap with the real y, in grey. It is measured, and training works out how much each weight contributed to it, and nudges them all. Then again, over the whole recording, hundreds of times.</p></div>
+<div><svg class="ic" viewBox="0 0 300 84" aria-hidden="true"><path d="M44 10h32l16 16v48H44z"/><path d="M76 10v16h16"/><path class="thin" d="M52 38h32M52 46h26M52 54h32M52 62h20"/><path class="w" d="M104 43h26m-5-4l5 4-5 4M260 43h28m-5-4l5 4-5 4"/><circle class="dot" cx="150" cy="20" r="4.6"/><circle class="dot" cx="150" cy="35" r="4.6"/><circle class="off" cx="150" cy="50" r="4.6"/><circle class="off" cx="150" cy="65" r="4.6"/><circle class="off" cx="163" cy="20" r="4.6"/><circle class="dot" cx="163" cy="35" r="4.6"/><circle class="off" cx="163" cy="50" r="4.6"/><circle class="dot" cx="163" cy="65" r="4.6"/><circle class="off" cx="176" cy="20" r="4.6"/><circle class="dot" cx="176" cy="35" r="4.6"/><circle class="dot" cx="176" cy="50" r="4.6"/><circle class="off" cx="176" cy="65" r="4.6"/><circle class="dot" cx="189" cy="20" r="4.6"/><circle class="dot" cx="189" cy="35" r="4.6"/><circle class="dot" cx="189" cy="50" r="4.6"/><circle class="dot" cx="189" cy="65" r="4.6"/><circle class="dot" cx="202" cy="20" r="4.6"/><circle class="dot" cx="202" cy="35" r="4.6"/><circle class="off" cx="202" cy="50" r="4.6"/><circle class="off" cx="202" cy="65" r="4.6"/><circle class="off" cx="215" cy="20" r="4.6"/><circle class="dot" cx="215" cy="35" r="4.6"/><circle class="off" cx="215" cy="50" r="4.6"/><circle class="dot" cx="215" cy="65" r="4.6"/><circle class="off" cx="228" cy="20" r="4.6"/><circle class="dot" cx="228" cy="35" r="4.6"/><circle class="dot" cx="228" cy="50" r="4.6"/><circle class="off" cx="228" cy="65" r="4.6"/><circle class="dot" cx="241" cy="20" r="4.6"/><circle class="dot" cx="241" cy="35" r="4.6"/><circle class="dot" cx="241" cy="50" r="4.6"/><circle class="dot" cx="241" cy="65" r="4.6"/></svg><h3>Play</h3><p>The weights are frozen into a <code>.nam</code> file. No knob, no circuit: one amp, at one setting. Playing it is multiplying and adding, 48,000 times a second: all the figures of this page are for 48 kHz.</p></div>
+</div>
+<div class="math"><p><span>ESR = Σ (y − ŷ)² / Σ y²</span><i>Error-to-signal ratio: 0 is perfect, 1 is as bad as silence.</i></p></div>
+<p>The network is a <a href="https://arxiv.org/abs/1609.03499">WaveNet</a>, published in 2016 to generate speech one sample at a time, each fed back as the next input. Neural Amp Modeler keeps its dilated convolutions, which are causal: they look back, never ahead. It drops the feedback: the guitar goes in, the amp comes out, and nothing loops. So it is always stable, and it can be computed in blocks.</p>
+</div></section>
+
+<style>
+#versus{min-width:0}#versus th,#versus td{width:33%}
+</style>
+<section id="speaker"><div class="in">
+<h2>The speaker needs no network</h2>
+<p>You never hear an electric guitar amp directly. It drives a speaker in a wooden box, the cabinet, and a microphone picks up the sound. This last stage changes the tone a lot: it cuts nearly everything above 6 kHz, where raw distortion fizzes.</p>
+<p>But a speaker hardly reacts to how you play. The amp goes from clean to distorted; the speaker filters soft and loud notes in the same way. So there is nothing to train: one short recording, its <strong>impulse response</strong>, says all that it does.</p>
+<div class="rig four">
+<div class="stage"><svg viewBox="0 0 180 116" aria-hidden="true"><path class="w" d="M0 60H78V60H180"/><path class="hot" d="M78 60V16"/><circle class="hot" cx="78" cy="16" r="2.4"/></svg><h3>1. Send a click</h3><p>The shortest sound there is. In practice, a sweep that gives the same answer.</p></div>
+<div class="stage"><svg viewBox="0 0 180 116" aria-hidden="true"><path class="w" d="M0 60H44"/><path d="M106 12H33a7 7 0 0 0-7 7v82a7 7 0 0 0 7 7h73"/><path d="M106 12v9M106 99v9"/><rect x="44" y="44" width="15" height="32" rx="2"/><path d="M59 50h9v20h-9"/><path d="M68 50L102 24M68 70l34 26"/><path class="thin" d="M59 44L98 20M59 76l39 24"/><path d="M102 24q4-5 4-3M102 96q4 5 4 3"/><path d="M73 47q11 13 0 26"/><path class="hot" d="M84 60h22m-5-4l5 4-5 4"/><path class="wave" d="M104.5 23.9A46 46 0 0 1 104.5 96.1"/><path class="wave" d="M111.3 15.3A57 57 0 0 1 111.3 104.7"/><path class="wave" d="M118.2 6.6A68 68 0 0 1 118.2 113.4"/></svg><h3>2. The cone jumps</h3><p>It pushes the air once, then rings for a few milliseconds, in its own way.</p></div>
+<div class="stage"><svg viewBox="0 0 180 116" aria-hidden="true"><path d="M50 48h10v24H50a12 12 0 0 1 0-24z"/><path class="thin" d="M44 50v20M50 48v24M55 48v24M39 56h21M39 64h21"/><path d="M60 47h9v26h-9zM69 49l58 5v12l-58 5"/><path d="M127 55h8v10h-8z"/><path class="w" d="M135 60H180"/></svg><h3>3. Record it</h3><p>What the microphone hears is the impulse response, or IR.</p></div>
+<div class="stage"><svg viewBox="0 0 180 116" aria-hidden="true"><path class="w" d="M8 38H172M8 88H172"/><path class="hot" d="M14 38v-14.3"/><polyline class="thin" points="14.0,23.7 14.5,24.8 15.0,26.3 15.5,28.2 16.0,30.4 16.5,32.6 17.0,34.9 17.5,37.0 18.0,39.0 18.5,40.7 19.0,42.1 19.5,43.2 20.0,44.0 20.5,44.4 21.0,44.4 21.5,44.2 22.0,43.7 22.5,43.1 23.0,42.2 23.5,41.3 24.0,40.3 24.5,39.3 25.0,38.4 25.5,37.5 26.0,36.8 26.5,36.2 27.0,35.7 27.5,35.4 28.0,35.2 28.5,35.2 29.0,35.3 29.5,35.5 30.0,35.8 30.5,36.2 31.0,36.6 31.5,37.0 32.0,37.4 32.5,37.8 33.0,38.2 33.5,38.5 34.0,38.8 34.5,39.0 35.0,39.1 35.5,39.2 36.0,39.2 36.5,39.2 37.0,39.1 37.5,38.9 38.0,38.8 38.5,38.6 39.0,38.4 39.5,38.2 40.0,38.1 40.5,37.9 41.0,37.8 41.5,37.6 42.0,37.6 42.5,37.5 43.0,37.5 43.5,37.5 44.0,37.5 44.5,37.5 45.0,37.6 45.5,37.7 46.0,37.7 46.5,37.8 47.0,37.9 47.5,38.0 48.0,38.0 48.5,38.1 49.0,38.2 49.5,38.2"/><path class="hot" d="M40 38v-26.0"/><polyline class="thin" points="40.0,12.0 40.5,13.9 41.0,16.8 41.5,20.2 42.0,24.1 42.5,28.2 43.0,32.3 43.5,36.2 44.0,39.8 44.5,42.9 45.0,45.5 45.5,47.5 46.0,48.9 46.5,49.6 47.0,49.7 47.5,49.3 48.0,48.4 48.5,47.2 49.0,45.7 49.5,44.0 50.0,42.2 50.5,40.4 51.0,38.7 51.5,37.1 52.0,35.8 52.5,34.7 53.0,33.8 53.5,33.3 54.0,33.0 54.5,32.9 55.0,33.1 55.5,33.5 56.0,34.0 56.5,34.7 57.0,35.4 57.5,36.2 58.0,37.0 58.5,37.7 59.0,38.4 59.5,39.0 60.0,39.5 60.5,39.8 61.0,40.1 61.5,40.2 62.0,40.2 62.5,40.1 63.0,40.0 63.5,39.7 64.0,39.4 64.5,39.1 65.0,38.8 65.5,38.4 66.0,38.1 66.5,37.8 67.0,37.6 67.5,37.4 68.0,37.2 68.5,37.1 69.0,37.0 69.5,37.0 70.0,37.1 70.5,37.1 71.0,37.3 71.5,37.4 72.0,37.5 72.5,37.7 73.0,37.8 73.5,38.0 74.0,38.1 74.5,38.2 75.0,38.3 75.5,38.4"/><path class="hot" d="M66 38v15.6"/><polyline class="thin" points="66.0,53.6 66.5,52.4 67.0,50.7 67.5,48.7 68.0,46.3 68.5,43.9 69.0,41.4 69.5,39.1 70.0,36.9 70.5,35.0 71.0,33.5 71.5,32.3 72.0,31.5 72.5,31.1 73.0,31.0 73.5,31.2 74.0,31.7 74.5,32.5 75.0,33.4 75.5,34.4 76.0,35.5 76.5,36.6 77.0,37.6 77.5,38.5 78.0,39.3 78.5,40.0 79.0,40.5 79.5,40.8 80.0,41.0 80.5,41.1 81.0,40.9 81.5,40.7 82.0,40.4 82.5,40.0 83.0,39.5 83.5,39.1 84.0,38.6 84.5,38.2 85.0,37.8 85.5,37.4 86.0,37.1 86.5,36.9 87.0,36.8 87.5,36.7 88.0,36.7 88.5,36.7 89.0,36.8 89.5,37.0 90.0,37.1 90.5,37.3 91.0,37.5 91.5,37.7 92.0,37.9 92.5,38.1 93.0,38.3 93.5,38.4 94.0,38.5 94.5,38.5 95.0,38.6 95.5,38.6 96.0,38.6 96.5,38.5 97.0,38.4 97.5,38.4 98.0,38.3 98.5,38.2 99.0,38.1 99.5,38.0 100.0,37.9 100.5,37.9 101.0,37.8 101.5,37.8"/><path class="hot" d="M92 38v-22.1"/><polyline class="thin" points="92.0,15.9 92.5,17.6 93.0,19.9 93.5,22.9 94.0,26.2 94.5,29.7 95.0,33.2 95.5,36.5 96.0,39.5 96.5,42.2 97.0,44.4 97.5,46.1 98.0,47.2 98.5,47.8 99.0,47.9 99.5,47.6 100.0,46.9 100.5,45.8 101.0,44.5 101.5,43.1 102.0,41.6 102.5,40.0 103.0,38.6 103.5,37.3 104.0,36.1 104.5,35.2 105.0,34.5 105.5,34.0 106.0,33.7 106.5,33.7 107.0,33.8 107.5,34.2 108.0,34.6 108.5,35.2 109.0,35.8 109.5,36.5 110.0,37.1 110.5,37.8 111.0,38.3 111.5,38.8 112.0,39.2 112.5,39.6 113.0,39.8 113.5,39.9 114.0,39.9 114.5,39.8 115.0,39.7 115.5,39.5 116.0,39.2 116.5,38.9 117.0,38.7 117.5,38.4 118.0,38.1 118.5,37.8 119.0,37.6 119.5,37.5 120.0,37.3 120.5,37.2 121.0,37.2 121.5,37.2 122.0,37.2 122.5,37.3 123.0,37.4 123.5,37.5 124.0,37.6 124.5,37.7 125.0,37.8 125.5,38.0 126.0,38.1 126.5,38.2 127.0,38.2 127.5,38.3"/><path class="hot" d="M118 38v-10.4"/><polyline class="thin" points="118.0,27.6 118.5,28.4 119.0,29.5 119.5,30.9 120.0,32.4 120.5,34.1 121.0,35.7 121.5,37.3 122.0,38.7 122.5,40.0 123.0,41.0 123.5,41.8 124.0,42.3 124.5,42.6 125.0,42.7 125.5,42.5 126.0,42.2 126.5,41.7 127.0,41.1 127.5,40.4 128.0,39.7 128.5,39.0 129.0,38.3 129.5,37.7 130.0,37.1 130.5,36.7 131.0,36.3 131.5,36.1 132.0,36.0 132.5,36.0 133.0,36.0 133.5,36.2 134.0,36.4 134.5,36.7 135.0,37.0 135.5,37.3 136.0,37.6 136.5,37.9 137.0,38.2 137.5,38.4 138.0,38.6 138.5,38.7 139.0,38.8 139.5,38.9 140.0,38.9 140.5,38.9 141.0,38.8 141.5,38.7 142.0,38.6 142.5,38.4 143.0,38.3 143.5,38.2 144.0,38.0 144.5,37.9 145.0,37.8 145.5,37.7 146.0,37.7 146.5,37.6 147.0,37.6 147.5,37.6 148.0,37.6 148.5,37.7 149.0,37.7 149.5,37.8 150.0,37.8 150.5,37.9 151.0,37.9 151.5,38.0 152.0,38.0 152.5,38.1 153.0,38.1 153.5,38.1"/><polyline class="lit" points="8.0,88.0 9.0,88.0 10.0,88.0 11.0,88.0 12.0,88.0 13.0,88.0 14.0,73.7 15.0,76.3 16.0,80.4 17.0,84.9 18.0,89.0 19.0,92.1 20.0,94.0 21.0,94.4 22.0,93.7 23.0,92.2 24.0,90.3 25.0,88.4 26.0,86.8 27.0,85.7 28.0,85.2 29.0,85.3 30.0,85.8 31.0,86.6 32.0,87.4 33.0,88.2 34.0,88.8 35.0,89.1 36.0,89.2 37.0,89.1 38.0,88.8 39.0,88.4 40.0,62.1 41.0,66.5 42.0,73.7 43.0,81.8 44.0,89.3 45.0,95.1 46.0,98.6 47.0,99.6 48.0,98.5 49.0,95.8 50.0,92.4 51.0,88.9 52.0,86.0 53.0,84.0 54.0,83.0 55.0,83.1 56.0,84.0 57.0,85.3 58.0,86.9 59.0,88.3 60.0,89.4 61.0,90.0 62.0,90.2 63.0,90.0 64.0,89.5 65.0,88.8 66.0,103.8 67.0,100.3 68.0,95.6 69.0,90.5 70.0,86.0 71.0,82.7 72.0,81.0 73.0,80.8 74.0,81.8 75.0,83.7 76.0,85.9 77.0,88.0 78.0,89.7 79.0,90.8 80.0,91.2 81.0,91.0 82.0,90.3 83.0,89.4 84.0,88.4 85.0,87.6 86.0,87.0 87.0,86.7 88.0,86.6 89.0,86.8 90.0,87.2 91.0,87.6 92.0,65.9 93.0,70.3 94.0,76.7 95.0,83.8 96.0,90.1 97.0,94.8 98.0,97.5 99.0,98.0 100.0,96.8 101.0,94.3 102.0,91.3 103.0,88.3 104.0,85.9 105.0,84.3 106.0,83.6 107.0,83.8 108.0,84.7 109.0,85.9 110.0,87.2 111.0,88.4 112.0,89.3 113.0,89.8 114.0,89.9 115.0,89.7 116.0,89.2 117.0,88.6 118.0,77.6 119.0,79.1 120.0,81.7 121.0,84.9 122.0,87.9 123.0,90.4 124.0,92.0 125.0,92.5 126.0,92.3 127.0,91.3 128.0,90.0 129.0,88.6 130.0,87.4 131.0,86.6 132.0,86.1 133.0,86.0 134.0,86.3 135.0,86.8 136.0,87.4 137.0,88.0 138.0,88.5 139.0,88.8 140.0,88.9 141.0,88.8 142.0,88.6 143.0,88.4 144.0,88.1 145.0,87.9 146.0,87.7 147.0,87.6 148.0,87.6 149.0,87.7 150.0,87.8 151.0,87.9 152.0,88.0 153.0,88.1 154.0,88.1 155.0,88.2 156.0,88.2 157.0,88.1 158.0,88.1 159.0,88.0 160.0,88.0 161.0,87.9 162.0,87.9 163.0,87.9 164.0,87.9 165.0,88.0 166.0,88.0 167.0,88.0 168.0,88.0 169.0,88.0 170.0,88.0 171.0,88.0 172.0,88.0"/></svg><h3>4. Play through it</h3><p>Every sample of the amp starts a copy of the IR, large or small. All the copies add up.</p></div>
+</div>
+<div class="row" style="margin-top:26px">Hear each step <span class="pick" role="group" aria-label="Steps of the sound"><button data-path="raw">Guitar alone</button><button data-path="amp">+ network</button><button data-path="full">+ network + speaker</button></span><span class="pick" role="group" aria-label="Guitar part"><button data-pick="part" data-v="riff">Riff</button><button data-pick="part" data-v="chord">Chord</button><button data-pick="part" data-v="note">Pure note</button></span></div>
+<div class="trio" style="margin-top:22px">
+<figure><div class="cap"><span>The impulse response, 15 ms</span></div><canvas id="ir" height="150" role="img" aria-label="A click, then the sound that comes back from the speaker: a few strong swings that die in about 10 milliseconds"></canvas></figure>
+<figure><div class="cap"><span>Waveform, 20 ms</span></div><canvas id="after" height="150" role="img" aria-label="The amp before and after the speaker: the sharp corners are rounded"></canvas></figure>
+<figure><div class="cap"><span>Spectrum, and the filter behind</span></div><canvas id="response" height="150" role="img" aria-label="Spectrum before and after the speaker, over its frequency response, which falls steeply above 5 kilohertz"></canvas></figure>
+</div>
+<div class="cap" style="margin-top:8px;justify-content:flex-start"><span><span class="key"></span>before the speaker</span><span><span class="key" style="background:#fff"></span>after the speaker</span></div>
+<p>Adding up copies in this way is called <strong>convolution</strong>, and it is not new. Sonar and radar used it before music did, and the first commercial real-time reverb built on it, the <span style="white-space:nowrap">Sony DRE-S777</span>, dates from 1999. The layers of the network are convolutions too, much shorter ones, each followed by a bend.</p>
+<div class="scroll"><table id="versus"><caption class="unseen">A network and an impulse response compared</caption><thead><tr><td></td><th scope="col">Network, <code>.nam</code></th><th scope="col">Impulse response, <code>.wav</code></th></tr></thead><tbody>
+<tr><th scope="row">What it copies</th><td>the amp</td><td>the speaker, its box and the microphone</td></tr>
+<tr><th scope="row">How it is made</th><td>minutes of test signal, then training</td><td>one measurement, no training</td></tr>
+<tr><th scope="row">What is in the file</th><td>12,146 weights, for an A2 full</td><td>a sound: here, a quarter of a second</td></tr>
+<tr><th scope="row">If you play harder</th><td>it distorts more</td><td>it filters the same way</td></tr>
+<tr><th scope="row">New harmonics</th><td>yes</td><td>none</td></tr>
+</tbody></table></div>
+<p class="note">Some captures are made with the speaker and the microphone, and hold everything in one network. The three on this page stop at the amp, so they need an IR.</p>
+</div></section>
+
+<style>
+.swipe{display:none}@media(max-width:730px){.swipe{display:block;margin-top:4px}}
+#cell{min-width:700px;width:100%;display:block}
+.notes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 32px;margin-top:22px;color:var(--soft);font-size:16px;line-height:1.5}
+.notes b{color:var(--ink)}
+@media(max-width:680px){.notes{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section><div class="in">
+<h2>One layer, in full</h2>
+<p>Every layer has the same circuit. For the <strong data-net></strong>, it works on <span id="width"></span>. These are the real signals of one channel, 10 ms at a time. Play, then turn the guitar down: the wave leaves the bend, and the light goes out.</p>
+<div class="row"><span class="pick" role="group" aria-label="Guitar part"><button data-pick="part" data-v="riff">Riff</button><button data-pick="part" data-v="chord">Chord</button><button data-pick="part" data-v="note">Pure note</button></span><span class="vol"><span data-knob></span><span class="pick" role="group" aria-label="Guitar volume"><button data-pick="level" data-v="0">Full</button><button data-pick="level" data-v="1">−12</button><button data-pick="level" data-v="2">−24 dB</button></span></span></div>
+<div class="scroll" style="margin-top:22px"><svg id="cell" viewBox="0 0 960 316" role="img" aria-label="Signal path of one layer: convolution, guitar added, bend, copy to the output, remix, and a shortcut around it all"></svg></div>
+<p class="note swipe">Slide the drawing sideways to see all of it.</p>
+<div class="math" id="formula"></div>
+<p class="note"><b>Symbols.</b> x is the guitar, h the signal that goes from layer to layer, t the time in samples. W, m, L and H are weights, b and c are offsets: training sets them all.</p>
+<div class="notes">
+<p><b>Dilated convolution.</b> A small filter with k taps, d samples apart. It mixes all the channels, so each tap is a matrix, not a number.</p>
+<p><b>The guitar, again.</b> The input x is injected in every layer. In WaveNet terms it is the conditioning signal: deep layers keep an untouched reference.</p>
+<p><b>Shortcut.</b> The layer only adds a correction to h. The signal can cross all the layers unharmed, which is what makes a deep network trainable.</p>
+<p><b>Copy to the output.</b> z leaves for the output of the model, where the copies of all the layers are summed. That sum is what you mix further down.</p>
+</div>
+</div></section>
+
+<style>
+.live{margin-top:34px}
+.live .trio{margin-top:10px}
+</style>
+<section><div class="in">
+<h2>Distortion is a sum of bends</h2>
+<p>Everything in a layer is linear except one function per channel, the activation function: tanh in the A1, LeakyReLU in the A2. This page calls it the bend, after its shape. A linear system can only turn up or down frequencies that are already there. New harmonics, and so distortion, can only come from the bend.</p>
+<p>Here is the idea alone, outside the model: the guitar that you hear, in grey, goes through one bend, then through a sum of eight.</p>
+<div class="row" style="margin-top:14px"><label for="push">Level into the bends, for the drawing only</label><input type="range" id="push" min="10" max="200" value="100" style="flex:0 1 300px;height:34px;accent-color:var(--hot)"></div>
+<div class="trio" id="bends" style="margin-top:14px">
+<div><canvas height="96" aria-hidden="true"></canvas><h3>Near the bend</h3><p>While the wave stays above the bend, the dashed line, the channel is a plain gain and its light is dark. Only the loudest peaks are cut.</p></div>
+<div><canvas height="96" aria-hidden="true"></canvas><h3>On the bend</h3><p>The bend sits in the middle of the wave: one half is flattened, even when the wave is very small. That corner is where harmonics are born.</p></div>
+<div><canvas height="96" aria-hidden="true"></canvas><h3>Eight bends</h3><p>Each bend starts at its own level, set by b. Added up, the straight pieces get close to any curve: here, soft clipping. A louder guitar meets more of them.</p></div>
+</div>
+<div class="math" id="activation"></div>
+<div class="live"><h3>A pure 240 Hz note through the same amp</h3><p class="note">The grey curve is the pure note that goes in. Every harmonic after the first is made by the amp. While the riff plays, you do not hear this note, but its level follows the riff’s: watch how the pick attack changes the shape. Choose “Pure note” to hear it swell and die.</p>
+<div class="row"><span class="pick" role="group" aria-label="Guitar part"><button data-pick="part" data-v="riff">Riff</button><button data-pick="part" data-v="chord">Chord</button><button data-pick="part" data-v="note">Pure note</button></span><span class="pick" role="group" aria-label="Amp"><button data-pick="amp" data-v="fender">Fender</button><button data-pick="amp" data-v="marshall">Marshall</button><button data-pick="amp" data-v="mesa">Mesa</button></span><span class="vol"><span data-knob></span><span class="pick" role="group" aria-label="Guitar volume"><button data-pick="level" data-v="0">Full</button><button data-pick="level" data-v="1">−12</button><button data-pick="level" data-v="2">−24 dB</button></span></span></div>
+<div class="trio">
+<figure><div class="cap"><span>One period, in and out</span></div><canvas id="period" height="150" role="img" aria-label="One period of a pure note before and after the amp"></canvas></figure>
+<figure><div class="cap"><span>Harmonics, to −60 dB</span></div><canvas id="harmonics" height="150" role="img" aria-label="Level of the first ten harmonics"></canvas></figure>
+<figure><div class="cap"><span>Output against input</span></div><canvas id="loop" height="150" role="img" aria-label="Transfer loop of the amp"></canvas></figure>
+</div></div>
+<div class="notes">
+<p><b>Read the harmonics.</b> Odd ones (3, 5, 7) come from bending both halves of the wave alike, even ones (2, 4) from treating them differently, as a single-ended tube stage does.</p>
+<p><b>Read the loop.</b> A simple clipper would draw a single line. A loop means that the output also depends on what came before: filters, and memory.</p>
+<p><b>Aliasing.</b> Bends create harmonics without limit. Those above 24 kHz do not vanish, they fold back as false notes. <a href="https://github.com/Spinrad/nam-tui/blob/main/docs/usage.md">Oversampling</a>, which runs the model at a higher rate, pushes that limit up.</p>
+<p><b>Cleaning up.</b> A quiet guitar makes smaller waves, so fewer channels cross their bend. Turn the volume down and the lights go out: the network has become almost linear.<br><span class="row">Guitar volume <span class="vol"><span data-knob></span><span class="pick" role="group" aria-label="Guitar volume"><button data-pick="level" data-v="0">Full</button><button data-pick="level" data-v="1">−12</button><button data-pick="level" data-v="2">−24 dB</button></span></span></span></p>
+</div>
+</div></section>
+
+<style>
+#recall{margin-top:16px}#recall .note{margin:8px 0 0;max-width:68ch}#recall>div+div{margin-top:8px}
+@media(min-width:900px){#recall{display:grid;grid-template-columns:250px minmax(0,1fr);gap:0 34px;grid-template-rows:auto 1fr}#recall>div+div{margin-top:0;grid-area:1/2/3/3}#recall .note{margin-top:18px}}
+#memo{font-size:20px;line-height:1.45;min-height:2.9em;margin:0;max-width:64ch!important}
+#memo b{color:var(--hot)}#memo b.no{color:var(--blue)}
+#memory{display:block;width:100%;margin-top:6px;cursor:ew-resize;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+#when{direction:rtl;width:100%;height:36px;accent-color:var(--hot)}
+</style>
+<section><div class="in">
+<h2>What does it remember of what you just played?</h2>
+<p>A tube amp sags under a chord, then recovers: what it does now depends on about the last tenth of a second. The network feeds nothing back to itself. It only sees a window on the past, its receptive field. Drag the white handle, and see if a note played then can still change the sound now.</p>
+<div id="recall"><div>
+<p id="memo" aria-live="polite"></p>
+</div><div>
+<svg id="memory" role="img" aria-label="The route of a past note through the layers, up to now"></svg>
+<input type="range" id="when" min="1" max="140" value="100" aria-label="How long ago the note was played, in milliseconds">
+</div>
+<p class="note">Each line is a layer, and its dots are the taps of its filter. Dilation is what makes this affordable: with taps side by side, the same memory would take more than a thousand layers. The guitar scrolls while you play.</p>
+</div>
+<div class="math" id="field"></div>
+</div></section>
+
+<style>
+#legend{list-style:none;display:flex;flex-wrap:wrap;gap:6px 22px;margin:8px 0 0;padding:0;font-size:15px;color:var(--soft)}#legend li{display:flex;align-items:center;gap:8px}#legend strong{color:var(--ink)}
+#legend b{width:28px;height:26px;border:1px solid #8a8a8a;border-radius:6px;background:#3d3d3d;font-size:13px;line-height:24px;text-align:center}#legend .s{background:#ffd24a;border-color:#ffd24a;color:#221a00}#legend .m{background:var(--blue);border-color:var(--blue);color:#04162a}
+#legend i{width:26px;height:4px;background:var(--hot)}#legend i.c{background:#ffc38f}@media(max-width:680px){#legend .wide{display:none}}
+#mixline{display:flex;gap:10px 20px;align-items:center;justify-content:space-between;margin-top:6px;min-height:46px}
+#mix{font-size:17px;line-height:1.45;max-width:66ch;margin:0}#mix b{color:var(--hot)}#to-a2{height:30px;padding:0 10px;font-size:14px;margin-inline-start:6px}#reset{flex:none;height:34px;padding:0 12px;font-size:14px}
+/* 14 lines at most in a column: with their two headings they fit in the window, above the player, with the title if there is room. */
+#tracks{--h:clamp(26px,calc((100vh - 432px)/14),34px);display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 28px;margin-top:6px;align-items:start}
+.line{display:grid;grid-template-columns:32px 28px 28px minmax(0,1fr) 70px 46px;gap:0 6px;align-items:center;height:var(--h);border-top:1px solid #2a2a2a}
+.line.head{border:0;height:36px;align-items:end;padding-bottom:4px;font-size:13px;line-height:1.3;color:var(--mut)}.head span{white-space:nowrap}.head h3{font-size:15px;color:var(--ink);white-space:nowrap}
+.sm{height:calc(var(--h) - 5px);padding:0;font-size:13px;font-weight:650;background:#2a2a2a}.head .sm{height:26px}
+.sm:hover{background:#3a3a3a}
+.sm[data-s][aria-pressed=true]{background:#ffd24a;border-color:#ffd24a;color:#221a00}
+.sm[data-m][aria-pressed=true]{background:var(--blue);border-color:var(--blue);color:#04162a}
+.track.off .dim{opacity:.25}.track .dim{transition:opacity .15s}
+.num,.sm{line-height:1}.num{height:calc(var(--h) - 5px);padding:0;border-color:transparent;font-size:15px;font-weight:650;font-variant-numeric:tabular-nums}
+.num[aria-pressed=true]{background:#3d3d3d;border-color:#8a8a8a;color:var(--ink)}
+.line canvas{cursor:pointer}
+.bar{font-size:13px;line-height:1.1}.bar u{display:block;height:4px;margin-top:3px;background:#303030}.bar i{display:block;height:100%;background:var(--hot)}.bar.c i{background:#ffc38f}
+.nosm .sm{display:none}.nosm .line{grid-template-columns:32px minmax(0,1fr) 70px 46px}
+#detail{margin-top:12px;padding:10px 14px;background:var(--up);border-radius:8px;font-size:14px;line-height:1.35}
+#detail h3{font-size:15px;margin-bottom:5px}#detail dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 20px;margin:0}
+#detail dl div{display:flex;justify-content:space-between;gap:8px}#detail dt{color:var(--mut)}#detail dd{margin:0;white-space:nowrap}#detail p{color:var(--mut);margin-top:5px}
+@media(max-width:680px){#tracks{--h:clamp(24px,calc((100vh - 440px)/14),34px);gap:0 12px}#detail{padding:8px 12px;font-size:13px}#detail p{display:none}#mix{font-size:15px}.line{grid-template-columns:24px 26px 26px minmax(0,1fr);gap:0 4px}.nosm .line{grid-template-columns:24px minmax(0,1fr)}.line .bar,.head span{display:none}.head h3{font-size:13px}#side{display:contents}#detail{grid-column:1/-1}#mixline{flex-wrap:wrap}}
+</style>
+<section><div class="in">
+<h2>Every layer on its own track</h2>
+<p>The output is a plain sum of what the layers send, in the A1 and in the A2 alike. So this page can take it apart, like the tracks of a mixing desk. NAM itself has no solo or mute.</p>
+<ul id="legend"><li><b class="s">S</b><span><strong>Solo</strong>: hear only this layer</span></li><li><b class="m">M</b><span><strong>Mute</strong>: silence this layer</span></li><li><b>7</b><span>details of the layer</span></li><li class="wide"><i></i><span>share of the levels</span></li><li class="wide"><i class="c"></i><span>channels that bend</span></li></ul>
+<p class="note" style="margin-top:6px">Press again to undo. Next to the name of a group, S and M act on the whole group.</p>
+<div id="mixline"><p id="mix" aria-live="polite"></p><button id="reset">Clear solo and mute</button></div>
+<div id="tracks"></div>
+<p class="note">Muting cuts what a layer sends to the output, not what it passes on to the next one. “Alone” is the level of a layer against the whole amp, “centre” the middle of its spectrum with the riff at full volume. “Change if frozen” goes further than muting: the layer is held at its average, so the layers after it also receive a changed signal. The figure is how much the output changes.</p>
+</div></section>
+
+<style>
+.sizes{display:grid;grid-template-columns:calc((100% - 32px)/3) minmax(0,1fr);gap:0 16px;margin-top:24px}.one,.two{display:grid;gap:12px 16px;align-content:start}.two{grid-template-columns:1fr 1fr}
+.size{display:flex;flex-direction:column;gap:3px;padding:12px 14px;text-align:start;background:var(--up);border-color:#333;border-radius:10px;font-size:14px;line-height:1.4;color:var(--soft)}
+.size strong{font-size:17px;color:var(--ink)}.size canvas{margin:10px 0 6px}.size .lit-now{color:var(--ink);font-variant-numeric:tabular-nums}
+button.size[aria-pressed=true]{background:#241a14;border-color:var(--hot);color:var(--soft)}.size[aria-pressed=true] strong{color:var(--hot)}
+.cost{margin-top:4px;font-size:13px;color:var(--mut)}.cost i{display:block;height:4px;margin-top:4px;background:#8c8c8c}
+.sizes .who{margin:0;grid-column:1/-1}.one .who{border-color:#8c8c8c}
+@media(max-width:1300px){.size>span:first-of-type{min-height:2.8em}}
+@media(max-width:620px){.size>span:first-of-type{min-height:0}.sizes,.two{grid-template-columns:minmax(0,1fr)}.sizes{gap:22px}}
+table{border-collapse:collapse;width:100%;margin-top:26px;font-size:16px;min-width:600px}
+th,td{text-align:start;vertical-align:top;padding:9px 12px;border-bottom:1px solid var(--line)}
+th:first-child{padding-inline-start:0}
+tbody th{color:var(--mut);font-weight:400}
+thead th{font-size:18px}
+.sel{background:#2a1d15}thead .sel{color:var(--hot)}
+</style>
+<section><div class="in">
+<h2>From A1 to A2</h2>
+<p>A1 is the WaveNet that most captures used until 2026; A2 is its successor. The A2 also brings a choice of size. Its lite version keeps the 23 layers, with 3 channels in each instead of 8. Here are the three networks on the same sound: press one to hear it.</p>
+<div class="sizes">
+<div class="one"><button class="size" data-pick="net" data-v="a1"><strong>A1 standard</strong><span>20 layers: ten of 16 channels, ten of 8</span><canvas data-net-of="a1" height="200" aria-hidden="true"></canvas><span class="lit-now" data-lit="a1"></span><span class="cost"><span>660 million multiplications a second</span><i style="width:100%"></i></span></button><p class="who"><b>One file, one size.</b> <span id="a1-only">The Fender is the only amp of this page that has an A1.</span></p></div>
+<div class="two"><button class="size" data-pick="net" data-v="a2"><strong>A2 full</strong><span>23 layers of 8 channels</span><canvas data-net-of="a2" height="200" aria-hidden="true"></canvas><span class="lit-now" data-lit="a2"></span><span class="cost"><span>580 million multiplications a second</span><i style="width:88%"></i></span></button><button class="size" data-pick="net" data-v="lite"><strong>A2 lite</strong><span>the same 23 layers, 3 channels each</span><canvas data-net-of="lite" height="200" aria-hidden="true"></canvas><span class="lit-now" data-lit="lite"></span><span class="cost"><span>90 million multiplications a second</span><i style="width:14%"></i></span></button><p class="who"><b>One file, two sizes,</b> trained together. The software picks one, to suit the CPU.</p></div>
+</div>
+<p class="note">Between the two Fenders, A1 and A2 full, the difference is small to the ear. What changed is how they get there.</p>
+<div class="scroll"><table id="nets"><caption class="unseen">A1 standard, A2 full and A2 lite compared</caption><thead><tr><td></td><th data-col="a1" scope="col">A1 standard</th><th data-col="a2" scope="col">A2 full</th><th data-col="lite" scope="col">A2 lite</th></tr></thead><tbody>
+<tr><th scope="row">Layers × channels</th><td>10 × 16, then 10 × 8</td><td>23 × 8</td><td>23 × 3</td></tr>
+<tr><th scope="row">Taps per filter</th><td>3</td><td>6, and 15 in layers 15 and 16</td><td>same as full</td></tr>
+<tr><th scope="row">Dilations</th><td>1, 2, 4, 8 … 512, twice</td><td>1, 3, 7, 17, 41, 101, 239, three times; 1 and 13 in layers 15 and 16</td><td>same as full</td></tr>
+<tr><th scope="row">Bend</th><td>tanh, smooth</td><td>LeakyReLU, two straight lines</td><td>LeakyReLU</td></tr>
+<tr><th scope="row">Bends per sample</th><td>240</td><td>184</td><td>69</td></tr>
+<tr><th scope="row">Receptive field</th><td>4,093 samples, 85 ms</td><td>6,347 samples, 132 ms, output filter included</td><td>same as full</td></tr>
+<tr><th scope="row">Output stage</th><td>one sample at a time</td><td>filter over 16 samples</td><td>filter over 16 samples</td></tr>
+<tr><th scope="row">Weights</th><td>13,802</td><td>12,146</td><td>1,871</td></tr>
+<tr><th scope="row">Multiplications, about</th><td>660 million/s</td><td>580 million/s</td><td>90 million/s</td></tr>
+</tbody></table></div>
+<div class="notes">
+<p><b>Why drop tanh?</b> Its curve is closer to a tube’s, but it is costly in a network this small. LeakyReLU is almost free, and what it saves pays for a deeper network, more accurate for the same CPU.</p>
+<p><b>Why these odd dilations?</b> With powers of two, the taps of successive layers line up into a regular grid, which made some captures ring. Spacings tuned by hand, which never double, break it, and layers 15 and 16 blur what is left.</p>
+<p><b>Why a longer output filter?</b> Mixing 16 samples gives the last stage a say over the highest frequencies, where the A1 drifted away from the amp.</p>
+<p><b>Why two sizes in one file?</b> One capture then fits a computer, with the full size, and a small pedal, with the lite one.</p>
+</div>
+<p class="note">These reasons summarize what the A2 team said in <a href="https://www.tone3000.com/blog/nam-a2-team">an interview</a>. The figures come from the model files.</p>
+</div></section>
+
+<style>
+#notes li{max-width:76ch;margin-block:9px;color:var(--soft);font-size:16px}
+#notes ul{padding-inline-start:20px;margin:10px 0 0}#notes h3{margin-top:28px}
+#notes summary{display:inline-block;margin-top:16px;padding:6px 14px;border:1px solid #474747;border-radius:6px;cursor:pointer}#notes summary:hover{background:#2b2b2b}
+.unseen{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0}
+</style>
+<section id="notes"><div class="in">
+<h2>How it was measured</h2>
+<details><summary>Show the method and its limits</summary>
+<ul>
+<li>No model runs in this page. Every sound was computed in advance, layer by layer; solo and mute only mix these recordings.</li>
+<li>Nobody gave the layers a job. Training found one for them, and it changes from amp to amp. In the 29 A2 captures of a free library that we measured, the last pass always has the largest share of the four groups, but that share goes from 39 to 86%.</li>
+<li>For LeakyReLU, a light is brightest when a channel spends half of its time on each side of the bend. For tanh, when it stays where the curve has lost more than half of its slope. A channel counts as bending from 2% of the time. These are two different measures: compare amps and volumes, but do not compare the A1 with the A2.</li>
+<li>The guitar is nam-tui's dry test recording: its three loudest seconds, and its last chord. The pure note swells up to the loudness of the riff, then dies. The graphics show the network alone, before the cabinet, except for the white line of the spectrum.</li>
+<li>The signals inside one layer are the model's own: a window of 10 ms, 50 times a second. The channel was picked because it bends the loud guitar and not the quiet one. The drawings of the pure note come from the model too, computed at 29 levels, 2 dB apart.</li>
+<li>“Same loudness” turns quiet things up so that you compare tone, not level. “Share” is the RMS level of a layer over the sum of the levels of all layers. Layers can reinforce or cancel each other, so it is not their exact part of the sound: for the Fender riff, the last seven layers make 68% of the levels and 78% of the sound.</li>
+<li>The sounds and the figures come from <a href="https://github.com/Spinrad/nam-tui/blob/gh-pages/tools/build.py">this script</a>, which computes the models on its own. For the Fender, A1 and A2, its output matches nam-tui's own rendering, with a difference more than 110 dB below the signal. The sounds are then stored as MP3.</li>
+<li>What this costs on a real machine, block by block: <a href="https://github.com/Spinrad/nam-tui/blob/main/docs/results.md">nam-tui's measured results</a>.</li>
+</ul>
+</details>
+<h3>Models and credits</h3>
+<ul>
+<li>Models and cabinet: Fender Deluxe Reverb, Marshall JCM800 and Celestion impulse response from <a href="https://github.com/tone-3000/nam-wasm">nam-wasm</a>, © 2026 TONE3000, MIT license. Mesa Dual Rectifier from the <a href="https://github.com/ElectricGuitarInnovationLab/Puke-Amp">Puke Amp Asset Library</a>, © 2026 the RATLab, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</li>
+<li>nam-tui is an independent project, not affiliated with Neural Amp Modeler, TONE3000, Fender, Marshall or Mesa/Boogie; the names say which amps were captured. This page sets no cookies and loads nothing from other sites.</li>
+</ul>
+</div></section>
+
+<style>
+#deck{position:fixed;inset:auto 0 0;z-index:3;background:#0b0b0b;border-top:1px solid #444;padding-bottom:env(safe-area-inset-bottom)}
+#deck .in{max-width:1240px;display:flex;flex-wrap:wrap;gap:5px 6px;align-items:center;padding-block:5px}
+#deck button,#deck select{height:34px;font:14px system-ui,-apple-system,"Segoe UI","DejaVu Sans",sans-serif;border-radius:6px}
+#deck button{padding:0 10px;white-space:nowrap}
+#deck select{padding:0 4px;color:var(--ink);background:#1e1e1e;border:1px solid #474747;cursor:pointer}
+#deck #play{background:var(--hot);border-color:var(--hot);color:#1b0d04;font-weight:700;width:54px;padding:0}#deck #play:hover{background:#ff9150}
+.turn{display:flex;align-items:center;gap:6px;font-size:14px;color:var(--ink)}.turn [data-vol]{width:52px;font-variant-numeric:tabular-nums}
+#strip{flex:1 1 60px;width:60px;height:28px;cursor:pointer;touch-action:none}
+#deck button[aria-pressed=true]{background:var(--ink)}
+#now{position:absolute;bottom:100%;left:max(16px,3vw);padding:5px 10px;font-size:14px;background:#0b0b0b;border:1px solid #444;border-bottom:0;border-radius:6px 6px 0 0}
+#now:not(.say){width:1px;height:1px;padding:0;border:0;overflow:hidden;clip-path:inset(50%)}
+#more{display:none}
+#mini{padding:5px max(10px,3vw) 0;display:flex}#mini[hidden]{display:none}#deck #up{flex:1;height:auto;padding:0;border:0;background:none}
+@media(min-width:1100px){#mini{display:none}}
+@media(max-width:1000px){#more{display:block}#deck:not(.open) .opt{display:none}#deck.open .in::after{content:"";order:1;flex-basis:100%}.opt{order:2}}
+@media(max-width:740px){#deck .in{gap:5px;padding-inline:10px}#deck button{padding:0 8px}#deck select{padding:0}#deck #play{width:48px}.turn [data-vol]{display:none}#more{margin-inline-start:auto}#deck:not(.open) .small{display:none}.small{order:2}#deck #strip{order:3;flex-basis:100%}}
+</style>
+<div id="deck" role="region" aria-label="Player">
+<div id="mini" hidden><button id="up" aria-label="Back to the lights" title="Back to the lights"><canvas height="10" aria-hidden="true"></canvas></button></div>
+<div class="in" id="controls">
+<button id="play">Play</button>
+<select data-set="amp" aria-label="Amp"><option value="fender">Fender</option><option value="marshall">Marshall</option><option value="mesa">Mesa</option></select>
+<select data-set="net" aria-label="Network"><option value="a1">A1</option><option value="a2">A2 full</option><option value="lite">A2 lite</option></select>
+<select class="small" data-set="part" aria-label="Guitar part"><option value="riff">Riff</option><option value="chord">Chord</option><option value="note">Pure note</option></select>
+<span class="turn"><span data-knob="34"></span><span data-vol></span></span>
+<canvas id="strip" class="small" height="28" role="slider" tabindex="0" aria-label="Position" aria-valuemin="0" aria-valuemax="3" aria-valuenow="0" aria-valuetext="0 s of 3"></canvas>
+<button class="small" data-flip="bypass">Bypass</button>
+<button class="opt" data-flip="cab">Speaker cab</button>
+<button class="opt" data-flip="match">Same loudness</button>
+<button id="more" aria-expanded="false" aria-controls="controls">More</button>
+<span id="now" aria-live="polite"></span>
+</div></div>
+
+<script>
+{
+const $=q=>document.querySelector(q),$$=q=>[...document.querySelectorAll(q)];
+const AMPS={fender:'Fender Deluxe Reverb',marshall:'Marshall JCM800',mesa:'Mesa Dual Rectifier'};
+const DROP=[0,12,24],CLIP=2.97,FADE=.015,HOT='#ff7a2f',GUI='#8c8c8c',DIM='#a6a6a6';
+const a2={taps:[...Array(14).fill(6),15,15,...Array(7).fill(6)],gap:[1,3,7,17,41,101,239,1,3,7,17,41,101,239,1,13,1,3,7,17,41,101,239],head:15,breaks:[7,14,16],banks:[[1,7,'First pass'],[8,14,'Second pass'],[15,16,'Blur'],[17,23,'Last pass']]};
+const NETS={
+ a2:{...a2,name:'A2 full',chan:Array(23).fill(8),wide:'8 channels',weights:12146},
+ lite:{...a2,name:'A2 lite',chan:Array(23).fill(3),wide:'3 channels',weights:1871},
+ a1:{name:'A1',taps:Array(20).fill(3),gap:[...Array(20)].map((_,i)=>2**(i%10)),head:0,breaks:[10],banks:[[1,10,'First block'],[11,20,'Second block']],chan:[...Array(10).fill(16),...Array(10).fill(8)],wide:'16 channels in its first ten layers, then 8',weights:13802}};
+const set={amp:'fender',net:'a2',part:'riff',level:0,bypass:false,cab:true,match:true};
+const solo=new Set,mute=new Set,still=matchMedia('(prefers-reduced-motion:reduce)');
+let loop=0,starting,notice={until:0},picked=22,data,moving={},audio,g={},voices=null,began=0,held=0,request=0,sounds=new Map,volumes=[];
+
+const net=()=>NETS[set.net],name=()=>set.part+set.level,facts=()=>data[set.amp].settings[name()],own=()=>facts().nets[set.net],file=()=>`${set.amp}-${name()}`,live=()=>moving[file()];
+/* Every layer of the A2 full and of the A1 has its own track. After them come the guitar and the whole sound; the A2 lite plays whole. */
+const split=()=>set.net!=='lite',tracks=()=>facts().nets[set.net==='a1'?'a1':'a2'].stored,dry=()=>net().gap.length,whole=()=>dry()+(set.net==='lite'?2:1),sound=()=>file()+(set.net==='a1'?'-a1':'');
+const db=v=>10**(v/20),reach=i=>net().gap[i]*(net().taps[i]-1);
+const total=()=>net().gap.reduce((t,_,i)=>t+reach(i),net().head);
+const position=()=>voices?(((audio.currentTime-began)%CLIP)+CLIP)%CLIP:held;
+const playing=()=>!!voices,moves=()=>playing()&&!still.matches;
+
+/* Which layers are heard, and how loud each stored clip must play. */
+const heard=n=>!split()||(!mute.has(n)&&(!solo.size||solo.has(n)));
+const open=()=>net().gap.map((_,i)=>i+1).filter(heard);
+/* No layer reaches the output: the page plays the guitar itself, past the cabinet too. */
+const raw=()=>set.bypass||!open().length;
+function power(list){const c=own().together;let sum=0;for(const a of list)for(const b of list)sum+=a>=b?c[a-1][b-1]:c[b-1][a-1];return Math.max(1e-9,sum)}
+/* What is left is played as the whole sound minus the muted layers, or as the sum of the layers in solo: the shortest of the two. */
+function gains(){
+ const s=tracks(),out=Array(s.length).fill(0),level=i=>db(s[i][0])/s[i][1],list=open(),all=net().gap.length,few=list.length<=all/2,meters=Array(all).fill(0);
+ const lift=!set.match?1:!split()||list.length===all?1/db(own().db):1/Math.sqrt(power(list));
+ if(raw())out[dry()]=1;
+ else{if(few&&split())for(const n of list)out[n-1]=level(n-1)*lift;else{out[whole()]=level(whole())*lift;for(let n=1;n<=all;n++)if(!heard(n))out[n-1]=-level(n-1)*lift}for(const n of list)if(split())meters[n-1]=level(n-1)*lift}
+ const top=Math.max(...out.map(Math.abs)),safe=top>1.6?1.6/top:1;volumes=meters;return out.map(v=>v*safe);
+}
+const wanted=()=>split()?[...Array(whole()+1).keys()]:[dry(),whole()];
+
+/* Sound */
+const say=t=>{$('#now').textContent=t;$('#now').className='say'};
+const warn=t=>{notice={t,until:performance.now()+6000};setTimeout(()=>{if($('#now').textContent===t)$('#now').className=''},6000)};
+const fetched=(f,how)=>fetch(f).then(r=>{if(!r.ok)throw Error(r.status);return r[how]()});
+const decode=async f=>audio.decodeAudioData(await fetched(f,'arrayBuffer'));
+/* The five sounds used last stay ready. */
+async function buffer(f){const b=sounds.get(f)??await decode(f+'.mp3');sounds.delete(f);sounds.set(f,b);if(sounds.size>5)sounds.delete(sounds.keys().next().value);return b}
+/* The other two positions of the knob, so that it answers at once. */
+async function warm(mine){
+ if(navigator.connection?.saveData)return;const base=`${set.amp}-${set.part}`,end=set.net==='a1'?'-a1':'';
+ try{for(const l of[0,1,2]){if(mine!==request)return;const f=base+l;if(!sounds.has(f+end)){await buffer(f+end);await settle(f)}}}catch{}
+}
+async function start(){
+ audio??=new AudioContext();const make=n=>{const a=audio.createAnalyser();a.fftSize=n;return a};
+ g={bus:audio.createGain(),dry:audio.createGain(),out:audio.createGain(),wave:make(2048),spec:make(8192),gwave:make(2048),gspec:make(8192)};
+ g.spec.smoothingTimeConstant=g.gspec.smoothingTimeConstant=.55;
+ for(const a of[g.wave,g.spec,g.out])g.bus.connect(a);for(const a of[g.gwave,g.gspec])g.dry.connect(a);
+ const b=await decode('cabinet.wav'),x=b.getChannelData(0),size=.35/Math.sqrt(x.reduce((p,q)=>p+q*q,0));for(let i=0;i<x.length;i++)x[i]*=size;
+ g.room=audio.createConvolver();g.room.normalize=false;g.room.buffer=b;g.after=make(2048);g.direct=audio.createGain();g.wet=audio.createGain();g.out.connect(g.room);g.room.connect(g.after);g.room.connect(g.wet);g.out.connect(g.direct);g.wet.connect(audio.destination);g.direct.connect(audio.destination);g.wet.gain.value=+set.cab;g.direct.gain.value=+!set.cab;
+}
+/* The speaker always works, for the drawings; this only chooses what is heard. */
+function wire(){if(!g.wet)return;const t=audio.currentTime;ramp(g.wet,+set.cab,t,.03);ramp(g.direct,+!set.cab,t,.03)}
+function ramp(gain,v,t,d){gain.gain.cancelScheduledValues(t);gain.gain.setValueAtTime(gain.gain.value,t);gain.gain.linearRampToValueAtTime(v,t+d)}
+function release(){if(!voices)return;held=position();const t=audio.currentTime;for(const v of Object.values(voices)){ramp(v.gain,0,t,FADE);v.source.stop(t+FADE+.01)}voices=null}
+function stop(){request++;release();show()}
+async function play(from){
+ const mine=++request,f=sound(),guitar=dry(),layers=split()?guitar:0;
+ try{
+  await(starting??=start().catch(e=>{starting=null;throw e}));await audio.resume();if(!sounds.has(f))say('Loading the sound…');
+  const b=await buffer(f);await settle();if(mine!==request)return;
+  const at=from??position(),t=audio.currentTime+.02,level=gains(),next={};release();
+  for(const i of wanted()){
+   const source=audio.createBufferSource(),gain=audio.createGain(),begin=i*3+.01;
+   source.buffer=b;source.loop=true;source.loopStart=begin;source.loopEnd=begin+CLIP;gain.gain.setValueAtTime(0,t);gain.gain.linearRampToValueAtTime(level[i],t+FADE);
+   source.connect(gain);const v=next[i]={source,gain};
+   if(i<layers){v.tap=audio.createAnalyser();v.tap.fftSize=2048;source.connect(v.tap)}
+   if(i===guitar){source.connect(g.dry);gain.connect(audio.destination)}else gain.connect(g.bus);
+   source.start(t,begin+at);
+  }
+  voices=next;began=t-at;show();turnOver();setTimeout(warm,300,mine);
+ }catch{if(mine===request){stop();say('The sound could not be loaded. Reload the page to try again.')}}
+}
+const settle=async(f=file())=>{moving[f]??=await fetched(f+'.json','json')};
+/* Solo, mute, bypass and loudness only move levels: nothing restarts. */
+function levels(){if(voices){const t=audio.currentTime,l=gains();for(const[i,v]of Object.entries(voices))ramp(v.gain,l[i],t,.03)}show()}
+async function change(){if(playing())play();else{try{await settle();show()}catch{say('The figures could not be loaded. Reload the page to try again.')}}}
+
+/* Drawing. In one image, each measure is taken once and shared by the drawings that show it. */
+let tick=0,kept={};const once=(k,f)=>{if(kept.tick!==tick)kept={tick};return kept[k]??=f()};
+const instant=()=>moves()?Math.min(149,Math.floor(position()*50)):set.part==='note'?85:50;
+const lamps=(k=set.net)=>set.bypass||!live().lights[k]?null:moves()?live().lights[k][instant()]:average(k);
+const seen=new Set,watch=new IntersectionObserver(list=>{for(const e of list)e.isIntersecting?seen.add(e.target):seen.delete(e.target);if(data&&!moves())paint()});
+function pen(c,h){const w=c.clientWidth,s=devicePixelRatio||1;if(c.width!==Math.round(w*s)||c.height!==Math.round(h*s)){c.width=Math.round(w*s);c.height=Math.round(h*s);c.style.height=h+'px'}const p=c.getContext('2d');p.setTransform(s,0,0,s,0,0);p.clearRect(0,0,w,h);p.font='13px system-ui,sans-serif';p.lineJoin='round';return[p,w,h]}
+function trace(p,list,x0,w,mid,tall,colour,thick){p.strokeStyle=colour;p.lineWidth=thick;p.beginPath();const n=list.length-1;for(let i=0;i<=n;i++)p.lineTo(x0+i/n*w,mid-Math.max(-1,Math.min(1,list[i]))*tall);p.stroke()}
+const STOPS=[[40,40,40],[146,60,22],[255,122,47],[255,216,156]];
+const shade=v=>{const x=Math.min(1,v/9)*3,i=Math.min(2,Math.floor(x)),f=x-i;return`rgb(${STOPS[i].map((c,k)=>Math.round(c+(STOPS[i+1][k]-c)*f)).join()})`};
+const means={};
+const average=(k=set.net)=>means[file()+k]??=(()=>{const l=live().lights[k];return[...l[0]].map((_,i)=>l.reduce((s,f)=>s+ +f[i],0)/l.length)})();
+let columns=[];
+function drawLights(){
+ const c=$('#lights'),n=net(),count=n.chan.length,w0=c.clientWidth,gap=w0<500?6:w0<700?9:16,cell=(w0-gap*n.breaks.length)/count,tall=Math.round(w0/23*8),[p,w]=pen(c,tall+26);
+ const now=lamps();columns=[];
+ for(let i=0,x=0,k=0;i<count;i++){
+  if(n.breaks.includes(i))x+=gap;const m=n.chan[i],step=tall/m,r=Math.min(cell,step)*.41,lit=heard(i+1);columns.push(x);
+  for(let j=0;j<m;j++,k++){p.globalAlpha=lit?1:.22;p.fillStyle=shade(now?+now[k]:0);p.beginPath();p.arc(x+cell/2,step*(j+.5),r,0,7);p.fill()}
+  p.globalAlpha=1;if(cell>19||i%3===0){p.fillStyle=lit?DIM:'#555';p.textAlign='center';p.fillText(i+1,x+cell/2,tall+20)}x+=cell;
+ }
+}
+/* The same lights, small: all of them in the column, or one per layer, on one line, above the player. */
+function drawDots(c,h,flat){
+ const n=net(),count=n.chan.length,gap=flat?6:4,[p,w]=pen(c,h),cell=(w-gap*n.breaks.length)/count,now=lamps();
+ for(let i=0,x=0,k=0;i<count;i++){
+  if(n.breaks.includes(i))x+=gap;const m=n.chan[i],rows=flat?1:m,step=h/rows;let sum=0;p.globalAlpha=heard(i+1)?1:.22;
+  for(let j=0;j<m;j++,k++){const v=now?+now[k]:0;sum+=v;if(flat&&j<m-1)continue;p.fillStyle=shade(flat?sum/m:v);p.beginPath();p.arc(x+cell/2,step*(flat?.5:j+.5),Math.min(cell,step)*.42,0,7);p.fill()}
+  x+=cell;
+ }
+ p.globalAlpha=1;
+}
+/* The three networks at one scale: a light has the same size everywhere, so a thinner network looks thinner. */
+function drawSizes(){
+ for(const c of $$('[data-net-of]')){
+  const k=c.dataset.netOf,n=NETS[k],w0=c.clientWidth,gap=5,pitch=(w0-gap*3)/23,rows=innerWidth<=620?Math.max(...n.chan):16,tall=Math.round(pitch*rows),[p]=pen(c,tall),now=lamps(k),got=!!live().lights[k];let x=0,q=0,on=0;
+  n.chan.forEach((m,i)=>{if(n.breaks.includes(i))x+=gap;const top=(tall-m*pitch)/2;for(let j=0;j<m;j++,q++){const v=now?+now[q]:0;if(v>=1)on++;p.globalAlpha=got?1:.45;p.fillStyle=shade(v);p.beginPath();p.arc(x+pitch/2,top+pitch*(j+.5),pitch*.41,0,7);p.fill()}x+=pitch});p.globalAlpha=1;
+  const t=got?`${on} of ${q} channels lit`:'no A1 for this amp',e=$(`[data-lit="${k}"]`);if(e.textContent!==t)e.textContent=t;
+ }
+}
+function drawMini(){const box=$('#mini');box.hidden=wide()||seen.has($('#lights'));if(!box.hidden)drawDots(box.querySelector('canvas'),10,true)}
+const bytes=new Float32Array(2048),other=new Float32Array(2048);
+const tame=l=>{const top=Math.max(...l.map(Math.abs));return l.map(v=>v/top*.92)};
+const waves=()=>once('waves',()=>{
+ if(!moves()){const l=live().scope;const a=l[set.net].map(v=>v/100),n=a.length;return{guitar:l.guitar.map(v=>v/100),amp:a,after:tame(a.map((_,i)=>CLICK.reduce((s,c,k)=>s+c*a[(i-k+n)%n],0)))}}
+ g.gwave.getFloatTimeDomainData(bytes);g.wave.getFloatTimeDomainData(other);let s=1;while(s<1060&&!(bytes[s-1]<0&&bytes[s]>=0))s++;
+ const cut=b=>Array.from(b.subarray(s,s+960)).filter((_,i)=>i%2===0).map(v=>v*2.6);const pair={guitar:cut(bytes),amp:cut(other)};g.after.getFloatTimeDomainData(other);pair.after=cut(other);return pair;
+});
+function drawScope(c=$('#scope'),h=150){
+ const[p,w]=pen(c,h),mid=h/2,thin=h<100?.6:1;p.strokeStyle='#2c2c2c';p.beginPath();p.moveTo(0,mid);p.lineTo(w,mid);p.stroke();
+ trace(p,waves().guitar,0,w,mid,h/2-3,GUI,4*thin);if(!raw())trace(p,waves().amp,0,w,mid,h/2-3,HOT,2*thin);
+}
+const BANDS=[...Array(96)].map((_,i)=>60*(300)**(i/96)),bins=new Float32Array(4096);let ceiling={};
+function bands(node,key){node.getFloatFrequencyData(bins);const step=audio.sampleRate/8192,out=BANDS.map((f,i)=>{let a=Math.max(1,Math.round(f/step)),b=Math.max(a+1,Math.round((BANDS[i+1]||18000)/step)),m=-200;for(;a<b;a++)m=Math.max(m,bins[a]);return m});const top=Math.max(...out);ceiling[key]=Math.max(top,(ceiling[key]??-200)-.15);return out.map(v=>v-ceiling[key])}
+/* What the cabinet does to each band, in dB. */
+const SPEAKER=[-13,-13,-13,-12,-9,-7,-5,-5,-6,-7,-5,-2,0,0,0,-1,-1,-1,-1,-1,-1,-1,-1,-2,-3,-3,-3,-3,-4,-5,-6,-7,-6,-5,-6,-7,-9,-11,-5,-2,-3,-4,-5,-6,-6,-7,-9,-9,-12,-10,-7,-8,-11,-13,-12,-9,-8,-7,-8,-10,-9,-9,-8,-9,-11,-13,-15,-11,-9,-8,-8,-6,-7,-10,-10,-12,-14,-17,-21,-24,-28,-29,-31,-32,-31,-35,-37,-38,-40,-43,-48,-48,-46,-47,-52,-52];
+const spectra=()=>once('spectra',()=>{const l=live().spectrum;return moves()?{amp:bands(g.spec,'a'),guitar:bands(g.gspec,'g')}:{amp:l[set.net],guitar:l.guitar}});
+/* The start of the cabinet's impulse response, at 12 kHz: 15 ms. */
+const CLICK=[-0.0,-0.0,-0.0,-0.0,0.0,0.0,0.0,0.0,-0.0,-0.001,-0.0,-0.0,0.064,0.5,0.523,-0.225,0.114,-0.071,-0.14,0.091,-0.109,-0.222,-0.153,-0.089,-0.157,-0.095,-0.14,-0.009,-0.036,-0.091,-0.08,-0.038,-0.102,0.001,-0.014,-0.055,-0.131,-0.078,-0.136,-0.091,-0.037,-0.036,0.098,0.025,-0.06,0.097,0.055,-0.006,0.059,0.032,0.048,0.055,0.099,0.063,0.061,0.049,0.016,0.015,0.014,0.01,0.045,0.056,0.036,0.043,0.086,0.104,0.086,0.046,0.03,0.033,0.055,0.079,0.072,0.064,0.02,0.022,0.015,-0.012,-0.008,-0.02,-0.033,-0.032,-0.015,-0.003,0.014,0.024,0.02,0.014,0.012,0.008,0.012,0.011,-0.012,0.002,-0.008,-0.014,-0.015,-0.015,-0.02,-0.037,-0.048,-0.049,-0.035,-0.033,-0.026,-0.019,-0.024,-0.018,-0.017,-0.012,-0.012,-0.022,-0.015,-0.018,-0.004,-0.002,-0.017,-0.022,-0.034,-0.025,-0.026,-0.029,-0.026,-0.03,-0.024,-0.011,-0.007,0.003,0.006,0.0,0.01,0.017,0.031,0.012,-0.003,-0.013,-0.016,-0.01,-0.01,-0.003,-0.016,-0.015,-0.022,-0.018,-0.017,-0.008,0.0,0.0,-0.001,0.011,0.016,0.022,0.021,0.01,-0.0,-0.003,0.0,0.009,0.012,0.009,-0.003,-0.02,-0.007,0.009,0.004,0.004,0.008,-0.002,-0.009,-0.002,0.012,0.018,0.008,0.002,0.011,0.013,0.006,0.009,0.008,0.003];
+function drawSpeaker(){
+ let[p,w,h]=pen($('#ir'),150);const foot=h-20,mid=foot*.6,top=Math.max(...CLICK.map(Math.abs)),turn=moves()?position()/CLIP*2%1:1,shown=Math.max(1,Math.round(Math.min(1,Math.max(0,turn-.06)/.6)*180)),flash=turn<.16;
+ p.strokeStyle='#2c2c2c';p.beginPath();p.moveTo(0,mid);p.lineTo(w,mid);p.stroke();
+ p.strokeStyle=flash||!moves()?HOT:'#7a4526';p.lineWidth=flash?5:3;p.beginPath();p.moveTo(3,mid);p.lineTo(3,6);p.stroke();
+ p.strokeStyle='#fff';p.lineWidth=2;p.beginPath();for(let i=0;i<shown;i++)p.lineTo(i/179*w,mid-CLICK[i]/top*(mid-6));p.stroke();
+ if(shown>1&&shown<180){p.fillStyle='#fff';p.beginPath();p.arc((shown-1)/179*w,mid-CLICK[shown-1]/top*(mid-6),3.5,0,7);p.fill()}
+ p.fillStyle=DIM;for(const t of[0,5,10,15]){p.textAlign=t?t===15?'right':'center':'left';p.fillText(t?`${t} ms`:'0',t/15*w,h-4)}
+ [p,w,h]=pen($('#after'),150);p.strokeStyle='#2c2c2c';p.beginPath();p.moveTo(0,h/2);p.lineTo(w,h/2);p.stroke();
+ if(!raw()){trace(p,waves().amp,0,w,h/2,h/2-3,HOT,2);trace(p,waves().after,0,w,h/2,h/2-3,'#fff',2.4)}
+ [p,w,h]=pen($('#response'),150);const x=i=>i/95*w,y=v=>6+Math.min(1,Math.max(0,-v/70))*(foot-6),line=(l,c,t)=>{p.beginPath();l.forEach((v,i)=>p.lineTo(x(i),y(v)));p.strokeStyle=c;p.lineWidth=t;p.stroke()};
+ p.beginPath();p.moveTo(0,foot);SPEAKER.forEach((v,i)=>p.lineTo(x(i),y(v)));p.lineTo(w,foot);p.fillStyle='#292929';p.fill();line(SPEAKER,'#5c5c5c',1.5);
+ if(!raw()){const a=[...spectra().amp];line(a,HOT,2);line(a.map((v,i)=>v+SPEAKER[i]),'#fff',2)}
+ p.fillStyle=DIM;p.textAlign='center';for(const[f,t]of[[100,'100 Hz'],[1000,'1 kHz'],[10000,'10 kHz']])p.fillText(t,Math.log(f/60)/Math.log(300)*w,h-4);
+}
+function drawSpectrum(c=$('#spectrum'),h=150){
+ const small=h<100,[p,w]=pen(c,h),foot=small?h:h-20,y=v=>6+Math.min(1,Math.max(0,-v/70))*(foot-6),x=i=>i/95*w;
+ const shape=(list,line,fill)=>{p.beginPath();p.moveTo(0,foot);list.forEach((v,i)=>p.lineTo(x(i),y(v)));p.lineTo(w,foot);p.closePath();if(fill){p.fillStyle=fill;p.fill()}p.beginPath();list.forEach((v,i)=>p.lineTo(x(i),y(v)));p.strokeStyle=line;p.lineWidth=small?1.3:2;p.stroke()};
+ const amp=raw()?null:spectra().amp,after=amp&&set.cab;$('#aft').style.visibility=after?'':'hidden';
+ if(amp)shape(amp,HOT,'rgba(255,122,47,.28)');shape(spectra().guitar,GUI,'rgba(140,140,140,.35)');
+ if(after)shape([...amp].map((v,i)=>v+SPEAKER[i]),'#fff');
+ if(small)return;
+ p.fillStyle=DIM;for(const[f,t]of[[100,'100 Hz'],[1000,'1 kHz'],[10000,'10 kHz']]){const at=Math.log(f/60)/Math.log(300)*w;p.textAlign='center';p.fillText(t,at,h-4)}
+}
+/* The pure note was computed at 29 levels, from +10 to -46 dB. While the sound plays, its level follows the guitar. */
+let force=0;
+const pure=()=>once('pure',()=>{
+ const to=moves()?live().loud[instant()]:-DROP[set.level];force=moves()?force+(to-force)*.4:to;
+ const list=data[set.amp].nets[set.net],at=Math.max(0,Math.min(27.999,(10-force)/2)),i=Math.floor(at),f=at-i,mix=k=>list[i][k].map((v,j)=>v+(list[i+1][k][j]-v)*f);
+ return{out:mix('out').map(v=>v/99),harmonics:mix('harmonics'),size:moves()?Math.max(.3,Math.min(1,1+force/45)):1};
+});
+const sine=[...Array(100)].map((_,i)=>Math.sin(i/50*Math.PI)),round=l=>[...l,l[0]];
+function drawNote(){
+ const n=pure();let[p,w,h]=pen($('#period'),150);trace(p,round(sine),0,w,h/2,(h/2-8)*n.size,GUI,4);trace(p,round(n.out),0,w,h/2,(h/2-8)*n.size,HOT,2.4);
+ [p,w,h]=pen($('#harmonics'),150);const step=w/10;n.harmonics.forEach((v,i)=>{const t=Math.max(2,(v+60)/60*(h-26));p.fillStyle=i?HOT:GUI;p.fillRect(i*step+step*.16,h-20-t,step*.68,t);p.fillStyle=DIM;p.textAlign='center';p.fillText(i+1,i*step+step/2,h-4)});
+}
+function drawLoop(c=$('#loop'),h=150){
+ const n=pure(),[p,w]=pen(c,h),size=Math.min(w/2-10,h/2-5),x=w/2,y=h/2;p.strokeStyle='#333';p.lineWidth=1;p.beginPath();p.moveTo(x,2);p.lineTo(x,h-2);p.moveTo(x-size*1.3,y);p.lineTo(x+size*1.3,y);p.stroke();
+ p.strokeStyle=HOT;p.lineWidth=h<100?1.6:2.4;p.beginPath();round(n.out).forEach((v,i)=>p.lineTo(x+sine[i%100]*size*1.25*n.size,y-v*size*n.size));p.stroke();
+}
+/* The guitar through one bend and through eight. */
+const knots=[-3,-.95,-.62,-.36,-.12,.12,.36,.62,.95,3],soft=v=>Math.tanh(2.6*v),lean=v=>v>0?v:v*.01;
+const eight=v=>{const i=Math.max(0,Math.min(8,knots.findIndex(k=>v<k)-1)),a=knots[i],b=knots[i+1];return soft(a)+(soft(b)-soft(a))*(v-a)/(b-a)};
+const still2=[...Array(241)].map((_,i)=>.8*Math.sin(i/60*Math.PI));
+function drawBends(){
+ const size=$('#push').value/100*db(-DROP[set.level]),x=(moves()?waves().guitar:still2).map(v=>v*size);
+ const lit=k=>{const over=x.filter(v=>v>k).length/x.length;return shade(Math.min(over,1-over)*18)};
+ [[-.6,v=>-.6+lean(v+.6),[-.6]],[0,lean,[0]],[null,eight,knots.slice(1,9)]].forEach(([line,to,marks],i)=>{
+  const[p,w,h]=pen($$('#bends canvas')[i],96),room=w-48,mid=h/2,tall=36;
+  if(line!==null){p.setLineDash([3,4]);p.strokeStyle='#8a8a8a';p.lineWidth=1;p.beginPath();p.moveTo(0,mid-line*tall);p.lineTo(room,mid-line*tall);p.stroke();p.setLineDash([])}
+  trace(p,x,0,room,mid,tall,'#5c5c5c',4.5);trace(p,x.map(to),0,room,mid,tall,HOT,2.2);
+  marks.forEach((k,j)=>{p.fillStyle=lit(k);p.beginPath();p.arc(w-26+(j%2)*18,marks.length>1?21+Math.floor(j/2)*18:mid,7,0,7);p.fill()});
+ });
+}
+/* The inside of a layer: 80 points for each 1/50 s, one byte each. */
+const spot=()=>data[set.amp].probe[set.net],bend=v=>set.net==='a1'?Math.tanh(v):lean(v);
+function inside(k){return once('in'+k,()=>{const d=live().inside,q=k==='x'?d.x:d[set.net][k];q.bytes??=Uint8Array.from(atob(q.data),c=>c.charCodeAt(0));const at=instant()*80;return Array.from(q.bytes.subarray(at,at+80),v=>q.low+v/255*(q.high-q.low))})}
+const spans=()=>{const q=spot(),pad=([a,b])=>[a-(b-a)*.06,b+(b-a)*.06],h=pad([Math.min(q.h[0],q.next[0]),Math.max(q.h[1],q.next[1])]);return{x:pad(q.x),h,next:h,a:pad([Math.min(q.a[0],set.net==='a1'?-1.2:-.1),Math.max(q.a[1],set.net==='a1'?1.2:.1)])}};
+const edges=()=>set.net==='a1'?[-.8814,.8814]:[0];
+const place=(v,[a,b])=>Math.max(0,Math.min(1,(v-a)/(b-a)));
+function drawInside(){
+ const r=spans(),put=(id,list,span,[x,y,w,h])=>$('#w-'+id)?.setAttribute('points',list.map((v,i)=>`${(x+i/79*w).toFixed(1)},${(y+h-place(v,span)*h).toFixed(1)}`).join(' ')),a=inside('a'),z=a.map(bend);
+ put('h',inside('h'),r.h,BOX.h);put('x',inside('x'),r.x,BOX.x);put('a',a,r.a,BOX.a);put('za',a,r.a,BOX.z);put('z',z,r.a,BOX.z);put('nh',inside('h'),r.h,BOX.next);put('next',inside('next'),r.h,BOX.next);
+ const[x,y,w,h]=BOX.f,low=Math.min(...a),high=Math.max(...a);$('#w-f').setAttribute('points',[...Array(25)].map((_,i)=>{const v=low+(high-low)*i/24;return`${(x+place(v,r.a)*w).toFixed(1)},${(y+h-place(bend(v),r.a)*h).toFixed(1)}`}).join(' '));
+ const n=net(),q=spot(),from=n.chan.slice(0,q.layer-1).reduce((p,v)=>p+v,0),now=lamps();$$('#cell .lamp').forEach((c,i)=>c.setAttribute('fill',shade(now?+now[from+i]:0)));
+}
+function drawBend(c,h){
+ const[p,w]=pen(c,h),r=spans().a,a=inside('a'),f=l=>l.map(v=>place(v,r)*2-1);p.setLineDash([3,3]);p.strokeStyle='#8a8a8a';p.lineWidth=1;for(const e of edges()){const y=h/2-(place(e,r)*2-1)*(h/2-3);p.beginPath();p.moveTo(0,y);p.lineTo(w,y);p.stroke()}p.setLineDash([]);
+ trace(p,f(a),0,w,h/2,h/2-3,GUI,2.4);trace(p,f(a.map(bend)),0,w,h/2,h/2-3,HOT,1.4);
+}
+function drawTracks(){
+ const tall=($('.track')?.clientHeight||30)-5,now=lamps(),chan=net().chan;
+ for(const c of $$('.track canvas')){
+  const i=+c.dataset.i,m=chan[i];if(!seen.has(c)||!m)continue;
+  const[p,w,h]=pen(c,tall),from=chan.slice(0,i).reduce((a,b)=>a+b,0),step=Math.min(24,w/m);
+  for(let k=0;k<m;k++){p.fillStyle=shade(now?+now[from+k]:0);p.beginPath();p.arc(step*(k+.5),h/2,Math.min(step*.42,h/2-1),0,7);p.fill()}
+ }
+}
+function drawStrip(){
+ const[p,w,h]=pen($('#strip'),28),l=live().overview,at=position()/CLIP;l.forEach((v,i)=>{const x=i/l.length*w,t=Math.max(1,v/99*(h-6));p.fillStyle=i/l.length<at?HOT:'#4a4a4a';p.fillRect(x,(h-t)/2,Math.max(1,w/l.length-1),t)});p.fillStyle='#fff';p.fillRect(at*w-1,0,2,h);
+}
+let scale,past;
+function drawPast(){
+ const line=$('#past');if(!line)return;const list=heardPast();
+ const n=list.length-1;line.setAttribute('points',list.map((v,i)=>`${(scale.left+i/n*(scale.right-scale.left)).toFixed(1)},${(scale.mid-Math.max(-1,Math.min(1,v))*34).toFixed(1)}`).join(' '));
+}
+const heardPast=()=>once('past',()=>{
+ const x=moves()&&sounds.get(sound())?.getChannelData(0);if(!x)return live().past.map(v=>v/100);
+ const rate=audio.sampleRate,end=Math.round((dry()*3+.01+position())*rate),first=Math.round((dry()*3+.01)*rate),step=rate*.14/280;return[...Array(281)].map((_,i)=>{const k=Math.round(end-(280-i)*step);return k<first?0:x[k]*2.2});
+});
+/* Small: the route of the past note, over the guitar as it goes by. */
+function drawTrail(c,h){
+ const[p,w]=pen(c,h),n=net(),ago=+$('#when').value*48,[steps,known,rest]=route(ago),x=v=>w-3-v/6720*(w-6),top=3,floor=h*.58,row=(floor-top)/n.gap.length;
+ p.fillStyle='rgba(255,122,47,.16)';p.fillRect(x(total()),floor+2,w-3-x(total()),h-floor-3);trace(p,heardPast(),3,w-6,(floor+h)/2,(h-floor)/2-2,GUI,1.2);
+ let at=rest;p.strokeStyle=known?HOT:'#6b6b6b';p.lineWidth=1.7;p.beginPath();p.moveTo(x(0),top);for(let i=n.gap.length-1;i>=0;i--){const y=top+(n.gap.length-1-i)*row;p.lineTo(x(at),y);at+=steps[i]*n.gap[i];p.lineTo(x(at),y)}p.lineTo(x(at),known?h-3:floor);p.stroke();
+ p.fillStyle='#fff';p.beginPath();p.arc(x(ago),h-4,2.6,0,7);p.fill();
+}
+/* Small: the level that each layer sends, like the meters of a desk. */
+function drawMeters(c,h){
+ const[p,w]=pen(c,h),n=net(),count=n.gap.length,cell=w/count,share=own().share,most=Math.max(...share),dead=set.bypass;
+ for(let i=0;i<count;i++){
+  const on=heard(i+1)&&!dead;let v=Math.sqrt(share[i]/most);
+  if(moves()&&voices[i]?.tap){voices[i].tap.getFloatTimeDomainData(bytes);let e=0;for(let k=0;k<1024;k++)e+=bytes[k]**2;v=Math.max(0,Math.min(1,(10*Math.log10(e/1024*volumes[i]**2+1e-9)+62)/48))}
+  p.fillStyle='#2c2c2c';p.fillRect(i*cell+1,0,cell-2,h);if(on){p.fillStyle=HOT;p.fillRect(i*cell+1,h-v*h,cell-2,v*h)}
+ }
+}
+function route(ago){
+ const n=net(),steps=Array(n.gap.length).fill(0);let left=ago;
+ for(const i of n.gap.map((_,i)=>i).sort((p,q)=>n.gap[q]-n.gap[p]||q-p)){steps[i]=Math.min(n.taps[i]-1,Math.floor(left/n.gap[i]));left-=steps[i]*n.gap[i]}
+ return[steps,left<=n.head,Math.min(left,n.head)]; /* the output filter covers the last samples */
+}
+const lines=l=>l.map(([f,t])=>`<p><span>${f}</span><i>${t}</i></p>`).join('');
+function drawMemory(){
+ const s=$('#memory'),n=net(),count=n.gap.length,w=s.clientWidth,/* The drawing, its slider and its text fit in the window. */
+  spare=document.documentElement.clientHeight-(innerWidth<900?576:426),row=Math.max(innerWidth<900?11:9,Math.min(16,spare/22)),side=w<600?46:66,top=30,floor=top+22*row+30,h=floor+100,x=v=>w-10-v/48/140*(w-10-side),span=total();
+ scale={left:side,right:w-10,mid:floor+42};$('#when').style.cssText=`width:${w-10-side+16}px;margin:0 0 0 ${side-8}px;display:block`;
+ const ms=+$('#when').value,ago=ms*48,[steps,known,rest]=route(ago),colour=known?HOT:'#6b6b6b';let out='',line=`M${x(0)} ${top-8}`,at=rest;
+ for(const t of[0,50,100])out+=`<line x1="${x(t*48)}" x2="${x(t*48)}" y1="${top-8}" y2="${floor+84}" stroke="#2a2a2a"/><text x="${x(t*48)}" y="14" font-size="13" fill="${DIM}" text-anchor="${t?'middle':'end'}">${t?`${t} ms ago`:'now'}</text>`;
+ out+=`<rect x="${x(span)}" y="${floor}" width="${x(0)-x(span)}" height="84" fill="${HOT}" opacity=".16"/>`;
+ for(let i=count-1;i>=0;i--){
+  const y=top+(count-1-i)*row;out+=`<line x1="${x(0)}" x2="${side}" y1="${y}" y2="${y}" stroke="#222"/>`;
+  for(let k=0;k<n.taps[i];k++){const far=at+k*n.gap[i];if(far<=6720)out+=`<circle cx="${x(far).toFixed(1)}" cy="${y}" r="2.6" fill="${known?'#8a5136':'#4a4a4a'}"/>`}
+  line+=`L${x(at).toFixed(1)} ${y}`;at+=steps[i]*n.gap[i];line+=`L${x(at).toFixed(1)} ${y}`;
+  if(i===count-1||i===0||(i+1)%5===0)out+=`<text x="0" y="${y+4}" font-size="13" fill="${DIM}">${w<600?'':'layer '}${i+1}</text>`;
+ }
+ line+=`L${x(at).toFixed(1)} ${known?floor+42:floor}`;
+ out+=`<path d="${line}" fill="none" stroke="${colour}" stroke-width="3.5" stroke-linejoin="round"/>`;
+ if(known&&!still.matches)out+=`<circle r="6" fill="#ffe2b8"><animateMotion dur="1.8s" repeatCount="indefinite" calcMode="linear" keyPoints="1;0" keyTimes="0;1" path="${line}"/></circle>`;
+ out+=`<polyline id="past" fill="none" stroke="${GUI}" stroke-width="1.7"/><text x="0" y="${floor+46}" font-size="13" fill="${DIM}">guitar</text><line x1="${x(ago)}" x2="${x(ago)}" y1="${floor-6}" y2="${floor+84}" stroke="#fff" stroke-width="2"/><circle cx="${x(ago)}" cy="${floor+84}" r="9" fill="#fff"/><circle cx="${x(0)}" cy="${top-8}" r="6" fill="${colour}"/>`;
+ s.setAttribute('viewBox',`0 0 ${w} ${h}`);s.style.height=h+'px';s.innerHTML=out;drawPast();
+ $('#field').innerHTML=lines(n===NETS.a1?[['R = 1 + Σ (k − 1) d','Receptive field: each layer adds k − 1 steps of d samples.'],['1 + 2 × 2 × 1,023 = 4,093','Two blocks, whose dilations add up to 1,023. In samples: 85 ms at 48 kHz.']]:[['R = 1 + Σ (k − 1) d','Receptive field: each layer adds k − 1 steps of d samples.'],['1 + 3 × 5 × 409 + 14 × 14 = 6,332','The 23 layers: three passes, whose dilations add up to 409, then layers 15 and 16.'],['6,332 + 15 = 6,347','With the output filter. In samples: 132 ms at 48 kHz.']]);
+ const used=steps.filter(Boolean).length,field=total();
+ $('#memo').innerHTML=known?`${ms} ms ago: <b>remembered</b>. The ${n.name} still hears it, through ${used} layer${used>1?'s':''} that look${used>1?'':'s'} back.`:`${ms} ms ago: <b class="no">forgotten</b>. The ${n.name} goes back ${Math.round(field/48)} ms${n===NETS.a1?', an A2 goes back 132':''}.`;
+}
+const BOX={h:[8,98,120,58],a:[350,98,120,58],f:[520,98,120,58],next:[816,98,136,58],x:[350,248,120,58],z:[520,248,120,58]};
+function drawCell(){
+ const n=net(),leaky=set.net!=='a1',q=spot(),c=n.chan[q.layer-1],r=spans(),line=(id,colour,wide)=>`<polyline id="w-${id}" fill="none" stroke="${colour}" stroke-width="${wide}" stroke-linejoin="round"/>`;
+ const text=(x,y,t,size=14,fill='#f1f1f1',more='')=>`<text x="${x}" y="${y}" font-size="${size}" fill="${fill}" ${more}>${t}</text>`,mid='text-anchor="middle"',frame=(x,y,w,h=94,k='#232323',e='#3c3c3c')=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="7" fill="${k}" stroke="${e}"/>`;
+ const box=(k,t,waves,edge)=>{const[x,y,w,h]=BOX[k];return frame(x-8,y-28,w+16,94,undefined,edge)+text(x,y-10,t,14,'#f1f1f1','font-weight="600"')+(['a','z'].includes(k)?edges().map(e=>{const l=y+h-place(e,r.a)*h;return`<path d="M${x} ${l}h${w}" stroke="#a0a0a0" stroke-dasharray="3 4"/>`}).join(''):'')+waves};
+ const go=(d,t)=>`<path d="${d}" fill="none" stroke="#8a8a8a" stroke-width="1.7"/><path d="${t}" fill="#8a8a8a"/>`,right=(x,t)=>go(`M${x} 117H${t-7}`,`M${t} 117l-9 -5v10z`);
+ const[fx,fy,fw,fh]=BOX.f,curve=[...Array(61)].map((_,i)=>{const v=r.a[0]+(r.a[1]-r.a[0])*i/60;return`${(fx+i/60*fw).toFixed(1)},${(fy+fh-place(bend(v),r.a)*fh).toFixed(1)}`}).join(' ');
+ $('#cell').innerHTML=box('h','h, coming in',line('h',GUI,2))+right(136,170)+frame(170,70,138)+text(239,100,'Dilated',15,'#f1f1f1',mid+' font-weight="600"')+text(239,119,'convolution',15,'#f1f1f1',mid+' font-weight="600"')+text(239,143,`${n.taps[q.layer-1]} taps, ${n.gap[q.layer-1]} apart`,14,DIM,mid)+right(308,342)
+  +box('a','a = past + guitar',line('a',GUI,2))+right(478,512)+box('f',leaky?'LeakyReLU':'tanh',`<polyline points="${curve}" fill="none" stroke="#777" stroke-width="1.6"/>${edges().map(e=>`<path d="M${(fx+place(e,r.a)*fw).toFixed(1)} ${fy}v${fh}" stroke="#a0a0a0" stroke-dasharray="3 4"/>`).join('')}`+line('f',HOT,5),HOT)+right(648,682)
+  +frame(682,70,92)+text(728,112,'Remix',15,'#f1f1f1',mid+' font-weight="600"')+text(728,134,`${c} to ${c}`,14,DIM,mid)+right(774,808)+box('next','h′ = h + remix',line('nh','#666',4)+line('next',HOT,2))
+  +box('x','x, the guitar',line('x',GUI,2))+go('M410 220V171','M410 164l-5 9h10z')+box('z','z, to the output',line('za','#666',4)+line('z',HOT,2))+go('M580 164V213','M580 220l-5 -9h10z')
+  +go('M68 70V32H884V63','M884 70l-5 -9h10z')+text(476,22,'shortcut: h goes around the layer, unchanged',14,DIM,mid)
+  +text(0,246,`Layer ${q.layer}, channel ${q.channel}`,15,'#f1f1f1','font-weight="600"')+[...Array(c)].map((_,i)=>`<circle class="lamp" cx="${9+i*(c>8?19:24)}" cy="270" r="${c>8?6.5:8}" ${i===q.channel-1?'stroke="#fff" stroke-width="2"':''}/>`).join('')+text(0,303,'the white ring is the channel drawn here',14,DIM)
+  +`<path d="M684 243h22" stroke="${GUI}" stroke-width="4"/><path d="M684 267h22" stroke="${HOT}" stroke-width="4"/><path d="M684 291h22" stroke="#a0a0a0" stroke-dasharray="3 4"/>`+text(716,248,'before',14,DIM)+text(716,272,'after',14,DIM)+text(716,296,leaky?'the bend':'half of the slope is lost',14,DIM);
+ $('#width').textContent=n.wide;for(const e of $$('[data-net]'))e.textContent=n.name;
+ $('#formula').innerHTML=lines([['a[t] = Σₖ Wₖ · h[t − k·d] + b + m · x[t]','Filter the past with taps d samples apart, add the guitar.'],[`z[t] = ${leaky?'LeakyReLU':'tanh'}(a[t])`,'Bend, channel by channel.'],['h′[t] = h[t] + L · z[t] + c','Correct the signal for the next layer.'],[leaky?'y[t] = Σₙ (H ∗ zₙ)[t] + c₀':'y[t] = Σₙ Hₙ · zₙ[t] + c₀',leaky?'Sum the copies of all the layers, through a filter H of 16 samples.':'Sum the copies of all the layers.']]);
+ $('#activation').innerHTML=lines(leaky?[['LeakyReLU(a) = a','if a > 0'],['LeakyReLU(a) = 0.01 a','if a ≤ 0. Two straight lines, one bend at zero.']]:[['tanh(a) = (eᵃ − e⁻ᵃ) / (eᵃ + e⁻ᵃ)','One smooth curve, flat at both ends.']]);
+}
+
+/* Tracks */
+const f1=v=>v.toFixed(1),many=(n,w)=>`${n} ${w}${n===1?'':'s'}`;
+function build(){
+ const n=net(),o=own(),most=Math.max(...o.share),sm=(kind,attr,who)=>`<button class="sm" data-${kind} ${attr} aria-label="${kind==='s'?'Solo':'Mute'} ${who}" title="${kind==='s'?'Solo: hear only':'Mute: silence'} ${who}">${kind.toUpperCase()}</button>`;
+ for(const c of $$('.track canvas')){watch.unobserve(c);seen.delete(c)}
+ $('#tracks').className=split()?'':'nosm';
+ const bank=([a,b,title],k)=>`<div class="line head"><span></span>${sm('s',`data-bank="${k}"`,`layers ${a} to ${b}`)}${sm('m',`data-bank="${k}"`,`layers ${a} to ${b}`)}<h3>${title}</h3><span>${Math.round(o.share.slice(a-1,b).reduce((p,q)=>p+q,0))}% share</span><span>bend</span></div>`+n.gap.slice(a-1,b).map((_,j)=>{
+  const i=a-1+j,id=i+1,c=n.chan[i];
+  return`<div class="track" data-n="${id}"><div class="line"><button class="num" data-open="${id}" aria-label="Details of layer ${id}">${id}</button>${sm('s',`data-layer="${id}"`,`layer ${id}`)}${sm('m',`data-layer="${id}"`,`layer ${id}`)}<canvas class="dim" height="30" data-i="${i}" aria-hidden="true"></canvas><div class="bar dim">${f1(o.share[i])}%<u><i style="width:${o.share[i]/most*100}%"></i></u></div><div class="bar c dim">${o.bend[i]}/${c}<u><i style="width:${o.bend[i]/c*100}%"></i></u></div></div></div>`}).join('');
+ const half=n.banks.length/2,all=n.banks.map(bank);
+ $('#tracks').innerHTML=`<div>${all.slice(0,half).join('')}</div><div id="side"><div>${all.slice(half).join('')}</div><div id="detail" aria-live="polite"></div></div>`;
+ for(const c of $$('.track canvas'))watch.observe(c);
+}
+function detail(){
+ const n=net(),o=own(),f=data[set.amp];picked=Math.min(picked,n.gap.length);const i=picked-1,c=n.chan[i],t=n.taps[i],d=n.gap[i],ms=v=>`${v<480?(v/48).toFixed(2):f1(v/48)} ms`;let past=0;for(let k=0;k<=i;k++)past+=reach(k);
+ const rows=[['Taps, k',t],['Spacing, d',d],['Looks back',ms(reach(i))],['Past seen',ms(past)]];
+ if(split())rows.push(['Alone',`${Math.round(tracks()[i][0]-o.db)} dB`.replace('-','−')],['Centre',`${f.centre[set.net][i].toLocaleString('en-US')} Hz`],['Change if frozen',`${f.frozen[set.net][i]}%`]);
+ rows.push(['Weights',(t*c*c+c+c+c*c+c).toLocaleString('en-US')]);
+ $('#detail').innerHTML=`<h3>Layer ${picked}</h3><dl>${rows.map(([a,b])=>`<div><dt>${a}</dt><dd>${b}</dd></div>`).join('')}</dl><p>Weights: ${t} × ${c} × ${c} filter, ${c} guitar, ${c} × ${c} remix, ${2*c} offsets.</p>`;
+ for(const b of $$('.num'))b.setAttribute('aria-pressed',String(+b.dataset.open===picked));
+}
+const members=b=>b.dataset.layer?[+b.dataset.layer]:(([a,z])=>[...Array(z-a+1)].map((_,i)=>a+i))(net().banks[b.dataset.bank]);
+function ranges(){const runs=[];for(const n of open()){const last=runs[runs.length-1];if(last&&last[1]===n-1)last[1]=n;else runs.push([n,n])}return runs.map(([a,b])=>a===b?a:b===a+1?`${a}, ${b}`:`${a} to ${b}`).join(', ')}
+
+/* State to page */
+let built='';
+function show(){
+ const n=net(),o=own(),list=open(),all=list.length===n.gap.length;
+ for(const b of $$('[data-set]'))b.value=String(set[b.dataset.set]);
+ for(const b of $$('[data-pick]'))b.setAttribute('aria-pressed',String(String(set[b.dataset.pick])===b.dataset.v));
+ turn();
+ for(const e of $$('[data-vol]'))e.textContent=set.level?`−${DROP[set.level]} dB`:'Full';
+ const step=raw()?'raw':set.cab?'full':'amp';for(const b of $$('[data-path]'))b.setAttribute('aria-pressed',String(b.dataset.path===step));
+ $('#reset').disabled=!solo.size&&!mute.size;
+ for(const b of $$('[data-cab]'))b.setAttribute('aria-pressed',String(set.cab===(b.dataset.cab==='1')));
+ $('#path-net').classList.toggle('out',raw());$('#path-cab').classList.toggle('out',raw()||!set.cab);
+ $('#louder').textContent=set.match?'The loudness stays the same: listen for the tone.':'';
+ for(const b of $$('[data-flip]'))b.setAttribute('aria-pressed',String(set[b.dataset.flip]));
+ for(const c of $$('#nets [data-col]'))for(const r of $$('#nets tr'))r.children[c.cellIndex].classList.toggle('sel',c.dataset.col===set.net);
+ const id=set.amp+set.net+name();if(built!==id){built=id;build();drawCell();drawMemory()}
+ detail();
+ for(const b of $$('.sm')){const s='s' in b.dataset?solo:mute;b.setAttribute('aria-pressed',String(members(b).every(v=>s.has(v))))}
+ for(const t of $$('.track'))t.classList.toggle('off',!heard(+t.dataset.n));
+ const count=o.bend.reduce((a,b)=>a+b,0),whole=n.chan.reduce((a,b)=>a+b,0),drop=Math.round(data[set.amp].settings[set.part+0].nets[set.net].db-o.db),layers=all?'all layers':list.length?`layer${list.length>1?'s':''} ${ranges()}`:'no layer heard, raw guitar';
+ $('#stat').innerHTML=set.bypass?'Bypassed: this is the <b>dry guitar</b>, and the network is dark.':!list.length?'No layer reaches the output: this is the <b>raw guitar</b>.':`<b>${count} of ${whole} channels</b> bend the wave.${set.level?` The guitar went down by ${DROP[set.level]} dB, the amp by only ${drop}: that is its compression.`:set.part==='chord'?' Watch them go out as the chord dies.':set.part==='note'?' Watch them come on as the note swells.':` Turn the guitar down to see which ones go out${split()?', or press a column to solo a layer':''}.`}`;
+ const level=split()&&list.length?10*Math.log10(power(list))-o.db:0;
+ $('#mix').innerHTML=!split()?`On this page, the A2 lite plays as a whole. To hear its layers one by one: <button id="to-a2">Open the A2 full</button>`:!list.length?`${mute.size===n.gap.length?'Every layer is muted':'The layers in solo are muted too'}, so the network sends nothing. You hear the <b>raw guitar</b> instead.`:all?'All <b>'+n.gap.length+' layers</b> are open: this is the amp. Try the S of the last group, then its M.':`You hear <b>${layers}</b>, ${Math.abs(level)<.5?'as loud as the whole amp':`${Math.abs(Math.round(level))} dB ${level<0?'below':'above'} the whole amp`}.${set.match&&level<-3?' Turned up so that you can hear it.':''}`;
+ for(const b of[$('#play'),...$$('[data-play]')])b.textContent=playing()?'Stop':'Play';$('#now').className='';$('#now').textContent=set.bypass?'The guitar, bypassing the amp':`${AMPS[set.amp]}, ${n.name}, ${layers}`;
+ if(performance.now()<notice.until)say(notice.t);
+ paint();
+}
+function paint(){
+ if(!data||!live())return;tick++;
+ for(const[q,draw]of[['#lights',drawLights],['#scope',drawScope],['#spectrum',drawSpectrum],['#cell',drawInside],['#bends',drawBends],['#loop',drawLoop],['#memory',drawPast],['.sizes',drawSizes]])if(seen.has($(q)))draw();
+ if(seen.has($('#ir')))drawSpeaker();
+ if(seen.has($('#period'))||seen.has($('#harmonics')))drawNote();
+ drawTracks();drawStrip();drawMini();drawRail();
+}
+/* The column on the right. A drawing joins it once you have met it, and leaves it while the large one is on screen. */
+const RAIL=[['Every channel','#lights',drawDots],['In and out','#scope',drawScope],['Spectrum','#spectrum',drawSpectrum],['One layer','#cell',drawBend],['Output against input','#loop',drawLoop],['Memory','#memory',drawTrail],['Level of each layer','#tracks',drawMeters]];
+const met=new Set,near=new Set,wide=()=>innerWidth>=1100;let plain=false;
+$('#rail').innerHTML=RAIL.map(([t],i)=>`<button data-i="${i}">${t}<span class="view"><canvas height="30" aria-hidden="true"></canvas></span></button>`).join('')+'<button id="plain">Titles only</button>';
+const tall=()=>Math.round(Math.max(22,Math.min(62,(document.documentElement.clientHeight-100)/7-38)));
+const docked=i=>met.has(i)&&!near.has(i)&&!plain;
+function dock(){
+ $('#rail').style.setProperty('--m',tall()+'px');
+ for(const b of $$('#rail [data-i]')){const i=+b.dataset.i;b.classList.toggle('on',docked(i));b.setAttribute('aria-current',String(near.has(i)))}
+ if(data&&live()&&!moves())paint();
+}
+function drawRail(){if(wide())RAIL.forEach(([,,draw],i)=>{if(docked(i))draw($(`#rail [data-i="${i}"] canvas`),tall())})}
+const meet=new IntersectionObserver(list=>{
+ for(const e of list){const i=RAIL.findIndex(([,q])=>$(q)===e.target);if(e.isIntersecting&&e.intersectionRatio>.3){near.add(i);for(let k=0;k<=i;k++)met.add(k)}else near.delete(i)}dock();
+},{threshold:[0,.3,.35]});
+for(const[,q]of RAIL)meet.observe($(q));
+for(const b of $$('#rail [data-i]'))b.onclick=()=>$(RAIL[b.dataset.i][1]).scrollIntoView({block:'center',behavior:still.matches?'auto':'smooth'});
+$('#plain').onclick=()=>{plain=!plain;$('#plain').textContent=plain?'Show the drawings':'Titles only';dock()};
+/* The knob has three positions. It turns freely under the hand, then settles on the nearest one. */
+const ANGLE=l=>120-120*l;
+for(const host of $$('[data-knob]')){
+ host.innerHTML=`<svg class="knob" viewBox="0 0 64 64" tabindex="0" role="slider" aria-label="Guitar volume" aria-valuemin="-24" aria-valuemax="0">${[0,1,2].map(l=>{const a=(ANGLE(l)-90)*Math.PI/180;return`<circle data-mark="${l}" cx="${(32+29*Math.cos(a)).toFixed(1)}" cy="${(32+29*Math.sin(a)).toFixed(1)}" r="2.6"/>`}).join('')}<circle cx="32" cy="32" r="23" fill="#0d0d0d" stroke="#4d4d4d" stroke-width="1.5"/><g>${[...Array(18)].map((_,i)=>`<path d="M32 9.5v4" stroke="#4a4a4a" stroke-width="1.6" transform="rotate(${i*20} 32 32)"/>`).join('')}<circle cx="32" cy="32" r="16.5" fill="#333" stroke="#5a5a5a"/><path d="M32 11v13" stroke="${HOT}" stroke-width="3.6" stroke-linecap="round"/></g></svg>`;
+ const k=host.firstChild,face=k.querySelector('g');if(host.dataset.knob)k.style.width=k.style.height=host.dataset.knob+'px';let from=null,pull=null,angle=0,travel=0;
+ const at=e=>{const b=k.getBoundingClientRect();return Math.atan2(e.clientY-b.top-b.height/2,e.clientX-b.left-b.width/2)*180/Math.PI};
+ k.onpointerdown=e=>{k.setPointerCapture(e.pointerId);const b=k.getBoundingClientRect();pull=Math.hypot(e.clientX-b.left-b.width/2,e.clientY-b.top-b.height/2)<b.width*.3?[e.clientX,e.clientY]:null;from=at(e);angle=ANGLE(set.level);travel=0};
+ k.onpointermove=e=>{if(from===null)return;let d;if(pull){d=(e.clientX-pull[0]-e.clientY+pull[1])*2;pull=[e.clientX,e.clientY]}else{const now=at(e);d=((now-from+540)%360)-180;from=now}travel+=Math.abs(d);if(travel<4)return;k.classList.add('held');angle=Math.max(-135,Math.min(135,angle+d));face.style.transform=`rotate(${Math.max(-126,Math.min(126,angle))}deg)`;const l=Math.round((120-angle)/120);if(l!==set.level)choose('level',Math.max(0,Math.min(2,l)),true)};
+ k.onpointerup=()=>{if(from===null)return;from=null;k.classList.remove('held');if(travel<4)choose('level',(set.level+1)%3,true);turn()};
+ k.onpointercancel=()=>{from=null;k.classList.remove('held');turn()};
+ k.onkeydown=e=>{const d={ArrowUp:-1,ArrowRight:-1,ArrowDown:1,ArrowLeft:1}[e.key];if(!d)return;e.preventDefault();const l=Math.max(0,Math.min(2,set.level+d));if(l!==set.level)choose('level',l,true)};
+}
+function turn(){for(const k of $$('.knob')){if(!k.classList.contains('held'))k.querySelector('g').style.transform=`rotate(${ANGLE(set.level)}deg)`;k.setAttribute('aria-valuenow',-DROP[set.level]);k.setAttribute('aria-valuetext',set.level?`−${DROP[set.level]} dB`:'Full');for(const m of k.querySelectorAll('[data-mark]'))m.setAttribute('fill',+m.dataset.mark===set.level?HOT:'#666')}}
+/* One loop, however often the sound restarts. */
+function turnOver(){cancelAnimationFrame(loop);loop=requestAnimationFrame(frame)}
+function frame(){if(!playing())return paint();if(!still.matches)paint();else drawStrip();tell();turnOver()}
+let told='';
+function tell(){const at=position().toFixed(0);if(at===told)return;told=at;const c=$('#strip');c.setAttribute('aria-valuenow',at);c.setAttribute('aria-valuetext',`${at} s of 3`)}
+
+for(const b of[$('#play'),...$$('[data-play]')])b.onclick=()=>playing()?stop():play();
+for(const b of $$('[data-path]'))b.onclick=()=>{const k=b.dataset.path;if(k!=='raw'){solo.clear();mute.clear();set.cab=k==='full'}set.bypass=k==='raw';wire();playing()?levels():play()};
+addEventListener('keydown',e=>{if(e.key===' '&&e.target===document.body){e.preventDefault();$('#play').click()}});
+/* One rule: what you touch in the page starts the sound; the choices of the player only change it. */
+function choose(k,to,start){
+ const v=set[k]=k==='level'?+to:to;
+ if(k==='net'){solo.clear();mute.clear();if(v==='a1'&&set.amp!=='fender'){set.amp='fender';warn('Only the Fender has an A1 here: the amp is now the Fender.')}}
+ if(k==='amp'&&v!=='fender'&&set.net==='a1'){set.net='a2';warn('Only the Fender has an A1 here: the network is now the A2 full.')}
+ set.bypass=false;start&&!playing()?play():change();
+}
+for(const b of $$('[data-set]'))b.onchange=()=>choose(b.dataset.set,b.value);
+for(const b of $$('[data-pick]'))b.onclick=()=>choose(b.dataset.pick,b.dataset.v,true);
+const cabinet=on=>{set.cab=on;set.bypass=false;wire()};
+for(const b of $$('[data-cab]'))b.onclick=()=>{cabinet(b.dataset.cab==='1');playing()?levels():play()};
+$('#push').oninput=()=>paint();
+for(const b of $$('[data-flip]'))b.onclick=()=>{const k=b.dataset.flip;k==='cab'?cabinet(!set.cab):set[k]=!set[k];levels()};
+$('#more').onclick=()=>{const o=$('#deck').classList.toggle('open');$('#more').setAttribute('aria-expanded',String(o));$('#more').textContent=o?'Less':'More'};
+$('#tracks').onclick=e=>{
+ const line=e.target.closest('.track'),b=e.target.closest('button');if(line)picked=+line.dataset.n;
+ if(!b||b.dataset.open){if(line)detail();return}
+ const s='s' in b.dataset?solo:mute,list=members(b),every=list.every(n=>s.has(n));for(const n of list)every?s.delete(n):s.add(n);set.bypass=false;playing()?levels():play();
+};
+$('#mix').onclick=e=>{if(e.target.id==='to-a2')choose('net','a2',true)};
+$('#reset').onclick=()=>{solo.clear();mute.clear();levels()};
+$('#lights').onclick=e=>{if(!split())return;const x=e.offsetX,i=columns.findLastIndex(c=>x>=c)+1;if(i<1)return;const only=solo.size===1&&solo.has(i);solo.clear();picked=i;if(!only)solo.add(i);set.bypass=false;playing()?levels():play()};
+const seek=v=>{held=Math.max(0,Math.min(CLIP-.01,v));tell();playing()?play(held):drawStrip()};
+$('#strip').onpointerdown=e=>seek(e.offsetX/$('#strip').clientWidth*CLIP);
+$('#strip').onkeydown=e=>{const d={ArrowLeft:-.1,ArrowRight:.1}[e.key];if(d){e.preventDefault();seek(position()+d)}};
+$('#when').oninput=()=>{drawMemory();paint()};
+addEventListener('resize',()=>{if(data&&live()){drawMemory();dock();paint()}});
+$('#up').onclick=()=>$('#lights').scrollIntoView({block:'center',behavior:still.matches?'auto':'smooth'});
+const drag=e=>{const b=$('#memory').getBoundingClientRect(),v=(scale.right-(e.clientX-b.left))/(scale.right-scale.left)*140;$('#when').value=Math.max(1,Math.min(140,Math.round(v)));drawMemory()};
+$('#memory').onpointerdown=e=>{$('#memory').setPointerCapture(e.pointerId);drag(e)};
+$('#memory').onpointermove=e=>{if(e.buttons)drag(e)};
+for(const q of['#lights','#scope','#spectrum','#cell','#ir','#bends','.sizes','#period','#harmonics','#loop','#memory'])watch.observe($(q));
+new ResizeObserver(()=>{document.body.style.paddingBottom=$('#deck').offsetHeight+'px'}).observe($('#deck'));
+(async()=>{
+ try{data=await fetched('data.json','json');await settle();show();new ResizeObserver(()=>{drawMemory();paint()}).observe(document.body)}
+ catch{$('#stat').textContent='The figures could not be loaded. Reload the page to try again.'}
+})();
+}
+</script>
+</body>
+</html>
