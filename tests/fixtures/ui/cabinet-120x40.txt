@@ -9,9 +9,9 @@
 │ Input    -7.5 dB  █████████████████████░░░ ││ > IR               cab-4x12.wav                                        │|
 │ Output   -8.6 dB  █████████████████████░░░ ││   Cabinet          ON                                                  │|
 │ Clip 0/0  •  OS 4x  •  CAB on              ││   Normalize        PEAK                                                │|
-│ Lat 12.0 ms  •  P128 B256 (2 p.)           ││   Remove           (press Enter)                                       │|
-│ ┌ DSP load — 10.0% avg ──────────────────┐ ││                                                                        │|
-│ │                                        │ ││                                                                        │|
+│ Lat 12.0 ms  •  P128 B256 (2 p.)           ││   Low cut          OFF                                                 │|
+│ ┌ DSP load — 10.0% avg ──────────────────┐ ││   High cut         OFF                                                 │|
+│ │                                        │ ││   Remove           (press Enter)                                       │|
 │ │                                        │ ││                                                                        │|
 │ │         #         #         #         #│ ││                                                                        │|
 │ │         #         #         #         #│ ││                                                                        │|

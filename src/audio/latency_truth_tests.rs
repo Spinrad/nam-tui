@@ -11,11 +11,11 @@ use crate::audio::align::{
     band_lag, guitar_band_noise, measure_ir_delay, measure_resampler_delay, ALIGN_NOISE_LEN,
     ALIGN_RMS_DB, ALIGN_SEED, ALIGN_SKIP,
 };
-use crate::audio::cab::CabConvolver;
+use crate::audio::cab::{load_ir, CabConvolver};
 use crate::audio::trace::NoTrace;
 use crate::ipc::SpscQueue;
+use crate::irs::IrNormalize;
 use crate::nam::{LoadOutcome, LoadRequest};
-use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
 use neural_amp_modeler_rs::dsp::resampler::NamResampler;
 use neural_amp_modeler_rs::prelude::*;
 
@@ -27,9 +27,7 @@ const IMPULSE_BLOCKS: usize = 40;
 #[derive(Clone, Copy)]
 struct CaseSpec {
     model: &'static str,
-    oversample: u8,
     ir: Option<&'static str>,
-    expected_oversample: u32,
     expected_resampler: u32,
     expected_cab: u32,
     impulse_tolerance: i32,
@@ -37,35 +35,13 @@ struct CaseSpec {
 
 impl CaseSpec {
     fn published_latency(&self) -> u32 {
-        self.expected_oversample + self.expected_resampler + self.expected_cab
+        self.expected_resampler + self.expected_cab
     }
 }
 
 const CASE_A: CaseSpec = CaseSpec {
     model: "linear_delay_0_pos.nam",
-    oversample: 0,
     ir: None,
-    expected_oversample: 0,
-    expected_resampler: 0,
-    expected_cab: 0,
-    impulse_tolerance: 0,
-};
-
-const CASE_B: CaseSpec = CaseSpec {
-    model: "linear_delay_0_pos.nam",
-    oversample: 1,
-    ir: None,
-    expected_oversample: 12,
-    expected_resampler: 0,
-    expected_cab: 0,
-    impulse_tolerance: 0,
-};
-
-const CASE_C: CaseSpec = CaseSpec {
-    model: "linear_delay_0_pos.nam",
-    oversample: 2,
-    ir: None,
-    expected_oversample: 18,
     expected_resampler: 0,
     expected_cab: 0,
     impulse_tolerance: 0,
@@ -73,9 +49,7 @@ const CASE_C: CaseSpec = CaseSpec {
 
 const CASE_D: CaseSpec = CaseSpec {
     model: "linear_delay_0_pos.nam",
-    oversample: 0,
     ir: Some("dirac_48000.wav"),
-    expected_oversample: 0,
     expected_resampler: 0,
     expected_cab: 0,
     impulse_tolerance: 0,
@@ -83,9 +57,7 @@ const CASE_D: CaseSpec = CaseSpec {
 
 const CASE_E: CaseSpec = CaseSpec {
     model: "linear_delay_0_pos.nam",
-    oversample: 0,
     ir: Some("dirac_44100.wav"),
-    expected_oversample: 0,
     expected_resampler: 0,
     expected_cab: 4,
     impulse_tolerance: 0,
@@ -93,9 +65,7 @@ const CASE_E: CaseSpec = CaseSpec {
 
 const CASE_F: CaseSpec = CaseSpec {
     model: "linear_delay_0_pos_44100.nam",
-    oversample: 0,
     ir: None,
-    expected_oversample: 0,
     expected_resampler: 7,
     expected_cab: 0,
     impulse_tolerance: 1,
@@ -126,9 +96,8 @@ fn fixture_ir(name: &str) -> std::path::PathBuf {
 }
 
 /// Loads a truth fixture the way the loader loads a real model, then pins the
-/// calibration multipliers to unity. The loader's LUT residual at 0 dB is
-/// `1.0000014`; it is a gain, not a delay, and these tests compare dry and
-/// processed samples, so unity keeps the comparison exact.
+/// calibration multipliers to unity: they are a gain, not a delay, and these
+/// tests compare dry and processed samples.
 fn load_model(name: &str) -> Box<LoadedNam> {
     let path = fixture_model(name);
     let system = SystemSnapshot::capture();
@@ -144,15 +113,14 @@ fn load_model(name: &str) -> Box<LoadedNam> {
         .expect("reset");
     let dispatch_profile = crate::nam::model::dispatch_profile(&model);
     let mut loaded = LoadedNam::for_test(model, native_rate, Some(MAX_MODEL_BLOCK as usize), &path)
-        .with_os_window(MAX_MODEL_BLOCK as usize)
         .with_architecture(pair.architecture)
         .with_topology(&pair.topology)
         .with_dispatch_profile(dispatch_profile)
         .with_calibration(1.0, 1.0);
     if native_rate != RATE {
-        let mut resampler = NamResampler::new_simple(RATE, native_rate).expect("resampler");
+        let mut resampler = NamResampler::new(RATE, native_rate).expect("resampler");
         let latency = measure_resampler_delay(&mut resampler, RATE)
-            .unwrap_or_else(|_| resampler.latency_samples(RATE));
+            .unwrap_or_else(|_| resampler.latency_samples());
         resampler.reset();
         loaded = loaded
             .with_resampler(resampler, latency)
@@ -215,10 +183,10 @@ fn run_case(spec: &CaseSpec, input: &[f32], initial_bypass: bool) -> Run {
     assert!(models.current().is_some(), "fixture did not install");
 
     if let Some(name) = spec.ir {
-        let ir = CabSimIr::load(&fixture_ir(name), RATE, false)
+        let ir = load_ir(&fixture_ir(name), IrNormalize::Off, RATE)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
-        let ir_align_samples = measure_ir_delay(&ir.samples, RATE).unwrap_or(0);
-        let adapter = CabConvolver::new(&ir.samples).unwrap_or_else(|e| panic!("{e}"));
+        let ir_align_samples = measure_ir_delay(&ir, RATE).unwrap_or(0);
+        let adapter = CabConvolver::new(&ir).unwrap_or_else(|e| panic!("{e}"));
         cab_requests_tx
             .push(CabCommand::Set {
                 ir_align_samples,
@@ -229,7 +197,6 @@ fn run_case(spec: &CaseSpec, input: &[f32], initial_bypass: bool) -> Run {
     cab.poll(&mut cab_requests_rx);
     let cab_enabled = spec.ir.is_some();
     engine.controls.set_cab_enabled(cab_enabled);
-    engine.controls.set_oversample(spec.oversample);
     engine.controls.set_bypass(initial_bypass);
     let cab_latency = cab.latency(cab_enabled);
     engine
@@ -312,13 +279,13 @@ fn check_case(spec: &CaseSpec) {
         published.oversample + published.resampler + published.cab,
         impulse_lag
     );
-    if published.oversample != spec.expected_oversample
+    if published.oversample != 0
         || published.resampler != spec.expected_resampler
         || published.cab != spec.expected_cab
     {
         failures.push(format!(
-            "published chain latency {:?} != expected ({}, {}, {})",
-            published, spec.expected_oversample, spec.expected_resampler, spec.expected_cab
+            "published chain latency {:?} != expected (0, {}, {})",
+            published, spec.expected_resampler, spec.expected_cab
         ));
     }
     if impulse_lag.abs() > spec.impulse_tolerance {
@@ -388,16 +355,6 @@ fn band_lag_is_negative_for_an_inverted_copy() {
 #[test]
 fn case_a_off_no_ir_dry_wet_lag_is_zero() {
     check_case(&CASE_A);
-}
-
-#[test]
-fn case_b_x2_no_ir_dry_wet_lag_is_zero() {
-    check_case(&CASE_B);
-}
-
-#[test]
-fn case_c_x4_no_ir_dry_wet_lag_is_zero() {
-    check_case(&CASE_C);
 }
 
 #[test]

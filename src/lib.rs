@@ -69,6 +69,7 @@ pub use measure_latency::{
 };
 pub use metrics::write_snapshot;
 pub use models::{absolute_model_path, first_available_model};
+pub use nam::convert::to_namb as convert_to_namb;
 pub use nam::model::FixedText;
 pub use nam::{
     spawn_loader, stop_loader, LoadKind, LoadOutcome, LoadRequest, LoadedNam, ModelFacts,
@@ -77,7 +78,7 @@ pub use nam::{
 pub use panic_hook::{
     captured_panic, install_panic_hook, panic_action, print_captured_panic, PanicAction,
 };
-pub use render_cli::{load_render_preset, run as run_render_wav};
+pub use render_cli::{load_render_preset, render_base, run as run_render_wav};
 pub use rt::{allowed_cpus, apply_rt_cpu, remember_original_affinity, validate_rt_cpu, Hardening};
 pub use settings::Settings;
 pub use shared::{

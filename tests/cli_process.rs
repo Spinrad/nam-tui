@@ -468,9 +468,9 @@ fn render_wav_runs_without_settings_or_audio_device() {
         "render: 2048 frames (0.04 s), period 128, input channel 0\n\
          model: {}\n\
          cabinet: off\n\
-         model gains: input +0.0 dB, output +0.0 dB\n\
+         model gains: input +0.0 dB, output +6.7 dB (measured)\n\
          latency: 0 frames, not compensated (the model's own delay is not counted)\n\
-         output: {}, peak -12.0 dBFS, 0 clipped samples\n",
+         output: {}, peak -5.4 dBFS, 0 clipped samples\n",
         model.display(),
         output.display()
     );
@@ -906,6 +906,34 @@ fn render_wav_reports_a_silent_peak_as_minus_infinity() {
 }
 
 #[test]
+fn render_wav_keeps_the_interface_level_of_the_settings_under_a_preset() {
+    let root = temporary_directory("render-wav-preset-interface");
+    let presets = root.join("nam-tui/presets");
+    fs::create_dir_all(&presets).expect("preset directory");
+    fs::write(
+        root.join("nam-tui/settings.json"),
+        r#"{"interface_dbu":18}"#,
+    )
+    .expect("settings");
+    fs::write(presets.join("old.json"), r#"{"interface_dbu":-20}"#).expect("preset");
+    let input = root.join("input.wav");
+    wav::write_float32_mono(&input, &[0.1f32; 128], 48_000).expect("write input");
+    let model = fixture_model("wavenet_small.nam");
+    let model = model.to_string_lossy();
+    for (extra, gain) in [(&[][..], "-0.3"), (&["--interface-dbu", "12"][..], "-6.3")] {
+        let mut args = vec!["--preset", "old", "--model", &*model];
+        args.extend_from_slice(extra);
+        let result = render_command(&root, &input, &root.join("output.wav"), &args);
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            stdout.contains(&format!("model gains: input {gain} dB")),
+            "{result:?}"
+        );
+    }
+    fs::remove_dir_all(root).expect("remove temporary directory");
+}
+
+#[test]
 fn render_wav_uses_a_named_preset_and_reports_its_ir() {
     let root = temporary_directory("render-wav-preset");
     let preset_dir = root.join("nam-tui/presets");
@@ -1152,6 +1180,69 @@ fn render_wav_without_preset_uses_the_saved_ir() {
         stdout.contains(&format!("cabinet: {}\n", ir.display())),
         "{stdout}"
     );
+    fs::remove_dir_all(root).expect("remove temporary directory");
+}
+
+/// The settings and a preset both name an IR whose folder has moved: into the
+/// default folder, then into one given with `--ir-dir`.  Their cuts apply.
+#[test]
+fn a_saved_ir_that_moved_is_found_and_cut() {
+    let root = temporary_directory("render-wav-moved-ir");
+    let input = root.join("input.wav");
+    let model = root.join("saved.nam");
+    fs::copy(fixture_model("linear.nam"), &model).expect("copy model");
+    let tone: Vec<f32> = (0..9_600)
+        .map(|index| 0.1 * (std::f32::consts::TAU * 50.0 * index as f32 / 48_000.0).sin())
+        .collect();
+    wav::write_float32_mono(&input, &tone, 48_000).expect("write input");
+    fs::create_dir_all(root.join("nam-tui/presets")).expect("config dirs");
+    for folder in ["nam/irs/pack", "elsewhere"] {
+        fs::create_dir_all(root.join(folder)).expect("IR folder");
+        wav::write_float32_mono(&root.join(folder).join("cab.wav"), &[1.0], 48_000)
+            .expect("write ir");
+    }
+    let saved = |low_cut_hz: u32| {
+        format!(
+            "{{\"model\":\"{}\",\"ir\":\"/gone/cab.wav\",\"cab_enabled\":true,\"ir_low_cut_hz\":{low_cut_hz}}}",
+            model.display(),
+        )
+    };
+    let render = |low_cut_hz, extra: &[&str], cabinet: &str| {
+        let bare = saved(0);
+        let cut = saved(low_cut_hz);
+        let (settings, preset) = if extra.contains(&"--preset") {
+            (bare, cut)
+        } else {
+            (cut, bare)
+        };
+        fs::write(root.join("nam-tui/settings.json"), settings).expect("write settings");
+        fs::write(root.join("nam-tui/presets/clean.json"), preset).expect("write preset");
+        let output = root.join("output.wav");
+        let run = render_command(&root, &input, &output, extra);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{extra:?}: {stderr}");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let expected = format!("cabinet: {}\n", root.join(cabinet).display());
+        assert!(stdout.contains(&expected), "{extra:?}: {stdout}");
+        let played = wav::read_wav(&output, 0).expect("read output");
+        fs::remove_file(output).expect("remove output");
+        played.samples[4_800..]
+            .iter()
+            .fold(0.0f32, |peak, sample| peak.max(sample.abs()))
+    };
+    let elsewhere = root.join("elsewhere").display().to_string();
+    let folder = ["--ir-dir", elsewhere.as_str()];
+    for preset in [&[][..], &["--preset", "clean"][..]] {
+        for (extra, cabinet) in [
+            (&[][..], "nam/irs/pack/cab.wav"),
+            (&folder[..], "elsewhere/cab.wav"),
+        ] {
+            let extra = [preset, extra].concat();
+            // One octave below the cut: -12.3 dB.
+            let ratio = render(100, &extra, cabinet) / render(0, &extra, cabinet);
+            assert!((ratio - 0.243).abs() < 0.01, "{extra:?}: {ratio}");
+        }
+    }
     fs::remove_dir_all(root).expect("remove temporary directory");
 }
 

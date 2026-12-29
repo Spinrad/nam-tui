@@ -254,7 +254,9 @@ pub fn measure_resampler_delay(
     host_rate: u32,
 ) -> Result<u32, BandLagError> {
     let reference = guitar_band_noise(ALIGN_NOISE_LEN, host_rate, ALIGN_SEED, ALIGN_RMS_DB);
-    let output = resampler_identity_roundtrip(resampler, &reference)?;
+    let output = through_resampler(resampler, &reference, |input, output| {
+        output.copy_from_slice(input);
+    })?;
     let (lag, _) = band_lag_detail(
         &reference,
         &output,
@@ -265,9 +267,12 @@ pub fn measure_resampler_delay(
     u32::try_from(lag).map_err(|_| BandLagError::NoClearCorrelationPeak)
 }
 
-fn resampler_identity_roundtrip(
+/// Plays `input` through the resampler and back, with `model` in the middle.
+/// Runs on the loader thread and allocates.
+pub(crate) fn through_resampler(
     resampler: &mut NamResampler,
     input: &[f32],
+    mut model: impl FnMut(&[f32], &mut [f32]),
 ) -> Result<Vec<f32>, BandLagError> {
     const BLOCK: usize = 128;
     let host_rate = resampler.host_rate();
@@ -275,11 +280,9 @@ fn resampler_identity_roundtrip(
     let native_capacity = NamResampler::min_output_samples(BLOCK, host_rate, nam_rate)
         .max(BLOCK)
         .saturating_mul(2);
-    // `native_capacity * BLOCK` is larger than `native_capacity + BLOCK`; the
-    // extra scratch room changes nothing, so the `*` mutant is equivalent. The
-    // `-` mutant is not: it makes the stage too small when the carry is one
-    // sample and the rates are close, covered by
-    // `resampler_roundtrip_keeps_a_carry_sample_when_rates_are_close`.
+    // The `*` and `-` mutants are equivalent.  `*` only adds room.  `-` leaves
+    // enough: since the engine's 5.0, `min_output_samples` counts one sample
+    // more than a block needs, and it is doubled above.
     let carry_capacity = native_capacity + BLOCK;
     let mut native_l = vec![0.0f32; native_capacity];
     let mut native_r = vec![0.0f32; native_capacity];
@@ -301,7 +304,7 @@ fn resampler_identity_roundtrip(
             return Err(BandLagError::NoClearCorrelationPeak);
         }
         stage[..carry_len].copy_from_slice(&carry[..carry_len]);
-        stage[carry_len..total].copy_from_slice(&native_l[..native_len]);
+        model(&native_l[..native_len], &mut stage[carry_len..total]);
         let output_progress = resampler.process_output_mono(
             &stage[..total],
             &mut host_out_l[..chunk.len()],
@@ -355,7 +358,8 @@ pub fn resampler_latency_or_log(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
+    use crate::audio::cab::load_ir;
+    use crate::irs::IrNormalize;
     use std::path::PathBuf;
     use std::time::Instant;
 
@@ -599,13 +603,13 @@ mod tests {
 
     #[test]
     fn ir_measurement_returns_the_literal_starts() {
-        let dirac_48 =
-            CabSimIr::load(&fixture_ir("dirac_48000.wav"), 48_000, false).expect("dirac 48 khz");
-        assert_eq!(measure_ir_delay(&dirac_48.samples, 48_000).ok(), Some(0));
+        let dirac_48 = load_ir(&fixture_ir("dirac_48000.wav"), IrNormalize::Off, 48_000)
+            .expect("dirac 48 khz");
+        assert_eq!(measure_ir_delay(&dirac_48, 48_000).ok(), Some(0));
 
-        let dirac_44 =
-            CabSimIr::load(&fixture_ir("dirac_44100.wav"), 48_000, false).expect("dirac 44.1 khz");
-        assert_eq!(measure_ir_delay(&dirac_44.samples, 48_000).ok(), Some(4));
+        let dirac_44 = load_ir(&fixture_ir("dirac_44100.wav"), IrNormalize::Off, 48_000)
+            .expect("dirac 44.1 khz");
+        assert_eq!(measure_ir_delay(&dirac_44, 48_000).ok(), Some(4));
 
         let mut delayed = vec![0.0f32; 64];
         delayed[10] = 1.0;
@@ -624,7 +628,7 @@ mod tests {
 
     #[test]
     fn resampler_measurement_returns_the_literal_lag() {
-        let mut resampler = NamResampler::new_simple(48_000, 44_100).expect("resampler");
+        let mut resampler = NamResampler::new(48_000, 44_100).expect("resampler");
         assert_eq!(
             measure_resampler_delay(&mut resampler, 48_000).ok(),
             Some(7)
@@ -633,10 +637,12 @@ mod tests {
 
     #[test]
     fn resampler_roundtrip_keeps_a_carry_sample_when_rates_are_close() {
-        let mut resampler = NamResampler::new_simple(48_000, 47_999).expect("resampler");
+        let mut resampler = NamResampler::new(48_000, 47_999).expect("resampler");
         let input = vec![0.0f32; 256];
-        let output = resampler_identity_roundtrip(&mut resampler, &input)
-            .expect("the stage buffer holds the carry");
+        let output = through_resampler(&mut resampler, &input, |input, output| {
+            output.copy_from_slice(input);
+        })
+        .expect("the stage buffer holds the carry");
         assert_eq!(output.len(), 256);
     }
 
@@ -657,25 +663,25 @@ mod tests {
             IR_ALIGN_TAPS, ir_times[2], ir_times
         );
 
-        let dirac =
-            CabSimIr::load(&fixture_ir("dirac_44100.wav"), 48_000, false).expect("dirac 44.1 khz");
+        let dirac = load_ir(&fixture_ir("dirac_44100.wav"), IrNormalize::Off, 48_000)
+            .expect("dirac 44.1 khz");
         let mut fixture_times = Vec::new();
         for _ in 0..5 {
             let start = Instant::now();
-            let _ = measure_ir_delay(&dirac.samples, 48_000);
+            let _ = measure_ir_delay(&dirac, 48_000);
             fixture_times.push(start.elapsed().as_secs_f64() * 1_000.0);
         }
         fixture_times.sort_by(f64::total_cmp);
         println!(
             "IR alignment (dirac_44100, {} taps): median {:.3} ms (passes {:?})",
-            dirac.samples.len(),
+            dirac.len(),
             fixture_times[2],
             fixture_times
         );
 
         let mut resampler_times = Vec::new();
         for _ in 0..5 {
-            let mut resampler = NamResampler::new_simple(48_000, 44_100).expect("resampler");
+            let mut resampler = NamResampler::new(48_000, 44_100).expect("resampler");
             let start = Instant::now();
             let _ = measure_resampler_delay(&mut resampler, 48_000);
             resampler_times.push(start.elapsed().as_secs_f64() * 1_000.0);

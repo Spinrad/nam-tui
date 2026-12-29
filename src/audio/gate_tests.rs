@@ -2,6 +2,12 @@ use super::*;
 
 const RATE: u32 = 48_000;
 
+/// No Input gain, and an amp without latency.
+pub(super) const ALONE: Around = Around {
+    input_gain: 1.0,
+    amp_latency: 0,
+};
+
 /// Our gate, on, with values that make the arithmetic easy to follow.
 fn ours() -> GateSettings {
     GateSettings {
@@ -26,6 +32,25 @@ fn musical() -> GateSettings {
     }
 }
 
+fn expander(ratio: f32) -> GateSettings {
+    GateSettings {
+        enabled: true,
+        kind: GateKind::Expander,
+        expander_threshold_db: -40.0,
+        expander_ratio: ratio,
+        ..GateSettings::default()
+    }
+}
+
+fn eco() -> GateSettings {
+    GateSettings {
+        enabled: true,
+        kind: GateKind::Eco,
+        eco_threshold_db: -40.0,
+        ..GateSettings::default()
+    }
+}
+
 /// The gains in front of the amp and after it, for each sample of `input`.
 fn gains(gate: &mut Gate, input: &[f32], settings: &GateSettings) -> (Vec<f32>, Vec<f32>) {
     gains_by(gate, input, settings, 64)
@@ -39,7 +64,7 @@ fn gains_by(
 ) -> (Vec<f32>, Vec<f32>) {
     let (mut before, mut after) = (Vec::new(), Vec::new());
     for chunk in input.chunks(block) {
-        gate.process(chunk, RATE, settings);
+        gate.process(chunk, RATE, settings, ALONE);
         let mut ones = vec![1.0f32; chunk.len()];
         gate.apply_before(&mut ones);
         before.extend(ones);
@@ -81,14 +106,14 @@ fn falling(from_db: f32, to_db: f32, rate: f32) -> Vec<f32> {
 fn a_gate_that_is_off_touches_nothing() {
     let mut gate = Gate::new();
     let input = sine(200.0, -80.0, 50);
-    for kind in [GateKind::NamRs, GateKind::NamTui] {
+    for kind in GateKind::ALL {
         let settings = GateSettings {
             enabled: false,
             kind,
             ..ours()
         };
         for chunk in input.chunks(64) {
-            assert_eq!(gate.process(chunk, RATE, &settings), GateState::Off);
+            assert_eq!(gate.process(chunk, RATE, &settings, ALONE), GateState::Off);
             assert!(!gate.before_applies && !gate.after_applies);
         }
         let mut samples = [f32::MIN_POSITIVE, -0.3];
@@ -116,7 +141,7 @@ fn the_size_of_the_blocks_changes_nothing() {
         position: GatePosition::AfterAmp,
         ..everything
     };
-    for settings in [everything, after, musical()] {
+    for settings in [everything, after, musical(), expander(4.0)] {
         let expected = gains_by(&mut Gate::new(), &input, &settings, 1_024);
         assert!(expected.0.iter().chain(&expected.1).any(|gain| *gain < 0.5));
         for block in [8, 32, 100, 128] {
@@ -360,8 +385,15 @@ fn each_gate_applies_at_its_place() {
         position: GatePosition::AfterAmp,
         ..ours()
     };
-    for (settings, front) in [(ours(), true), (after, false), (musical(), false)] {
-        let (before, after) = gains(&mut Gate::new(), &quiet, &settings);
+    for (settings, front) in [
+        (ours(), true),
+        (after, false),
+        (musical(), false),
+        (eco(), false),
+    ] {
+        let mut gate = Gate::new();
+        gains(&mut gate, &quiet, &settings);
+        let (before, after) = gains(&mut gate, &quiet, &settings);
         let (applied, free) = if front {
             (before, after)
         } else {
@@ -410,10 +442,24 @@ fn each_gate_has_its_own_threshold() {
         nam_threshold_db: 0.0,
         ..ours()
     }));
-    assert!(!shut(&GateSettings {
-        threshold_db: 0.0,
-        ..musical()
-    }));
+    for settings in [musical(), expander(20.0), eco()] {
+        assert!(!shut(&GateSettings {
+            threshold_db: 0.0,
+            ..settings
+        }));
+    }
+    for settings in [
+        GateSettings {
+            expander_threshold_db: 0.0,
+            ..expander(20.0)
+        },
+        GateSettings {
+            eco_threshold_db: 0.0,
+            ..eco()
+        },
+    ] {
+        assert!(shut(&settings));
+    }
 }
 
 /// A note that rings between the two thresholds, while the gate is switched on,
@@ -440,7 +486,18 @@ fn switching_gates_neither_clicks_nor_cuts_a_note() {
     // The same with a closed gate on one side: 10 ms, without a jump.
     let hiss = level(-90.0, 300);
     gains(&mut gate, &hiss, &ours());
-    for settings in [off, musical(), off, musical(), ours(), after, off] {
+    for settings in [
+        off,
+        musical(),
+        off,
+        eco(),
+        musical(),
+        expander(20.0),
+        ours(),
+        after,
+        eco(),
+        off,
+    ] {
         let previous = gate.gains_before[63] * gate.gains_after[63];
         let (before, after) = gains(&mut gate, &hiss, &settings);
         let mut last = previous;
@@ -488,8 +545,7 @@ fn a_closed_gate_lets_nothing_through_while_it_moves() {
             assert!(before * after < 1.0e-6, "{settings:?}: {before} {after}");
         }
         // 20 ms later, only the one you chose is left.
-        let place = [BEFORE, AFTER, NAM_AFTER].map(|place| gate.blend.weights[place]);
-        assert_eq!(place.iter().sum::<f32>(), 1.0);
+        assert_eq!(gate.blend.weights.iter().sum::<f32>(), 1.0);
     }
 }
 
@@ -523,12 +579,188 @@ fn a_session_starts_with_a_closed_gate() {
 fn the_state_says_what_you_hear() {
     for settings in [ours(), musical()] {
         let mut gate = Gate::new();
-        assert_eq!(gate.process(&[0.0; 64], RATE, &settings), GateState::Closed);
+        assert_eq!(
+            gate.process(&[0.0; 64], RATE, &settings, ALONE),
+            GateState::Closed
+        );
         for chunk in level(-10.0, 50).chunks(64) {
-            gate.process(chunk, RATE, &settings);
+            gate.process(chunk, RATE, &settings, ALONE);
         }
-        assert_eq!(gate.process(&[0.3; 64], RATE, &settings), GateState::Open);
-        assert_eq!(gate.process(&[], RATE, &settings), GateState::Open);
+        assert_eq!(
+            gate.process(&[0.3; 64], RATE, &settings, ALONE),
+            GateState::Open
+        );
+        assert_eq!(gate.process(&[], RATE, &settings, ALONE), GateState::Open);
+    }
+}
+
+/// `distance × (1 − 1/ratio)`, whatever the distance: never silence.
+#[test]
+fn the_expander_takes_a_share_of_the_distance() {
+    for (level_db, ratio, expected) in [
+        (-60.0, 2.0, -10.0),
+        (-60.0, 4.0, -15.0),
+        (-60.0, 20.0, -19.0),
+        (-80.0, 2.0, -20.0),
+        (-30.0, 20.0, 0.0),
+    ] {
+        // Above the 90 Hz under which its detector hears less.
+        let tone = sine(1_000.0, level_db + 3.01, 1_500);
+        let (before, after) = gains(&mut Gate::new(), &tone, &expander(ratio));
+        let actual = db(after[after.len() - 1]);
+        let context = format!("{level_db} dB at {ratio}: {actual}");
+        assert!((actual - expected).abs() < 0.3, "{context}");
+        assert!(before.iter().all(|gain| *gain == 1.0));
+    }
+}
+
+/// The gain it works out is for the guitar; the amp plays it later.
+#[test]
+fn the_expander_waits_for_the_amp() {
+    let mut input = level(-90.0, 200);
+    input.extend(sine(1_000.0, -10.0, 50));
+    let run = |amp_latency| {
+        let mut gate = Gate::new();
+        let mut gains = Vec::new();
+        for chunk in input.chunks(64) {
+            let around = Around {
+                amp_latency,
+                ..ALONE
+            };
+            gate.process(chunk, RATE, &expander(10.0), around);
+            let mut ones = vec![1.0f32; chunk.len()];
+            gate.apply_after(&mut ones);
+            gains.extend(ones);
+        }
+        gains
+    };
+    let (at_once, later) = (run(0), run(37));
+    let from = frames(150);
+    assert!(at_once[from..]
+        .windows(2)
+        .any(|pair| pair[1] - pair[0] > 1.0e-4));
+    for index in from..input.len() - 37 {
+        assert_eq!(later[index + 37], at_once[index], "sample {index}");
+    }
+}
+
+#[test]
+fn eco_stops_the_amp_only_while_nothing_of_it_is_heard() {
+    let mut gate = Gate::new();
+    let mut input = level(-20.0, 100);
+    input.extend(level(-80.0, 200));
+    input.extend(level(-20.0, 100));
+    let mut states = Vec::new();
+    for chunk in input.chunks(64) {
+        states.push(gate.process(chunk, RATE, &eco(), ALONE));
+        let mut ones = vec![1.0f32; chunk.len()];
+        gate.apply_after(&mut ones);
+        if gate.amp_stops() {
+            assert!(ones.iter().all(|gain| *gain == 0.0));
+        }
+    }
+    let stopped = GateState::AmpStopped;
+    let first = states.iter().position(|state| *state == stopped);
+    let last = states.iter().rposition(|state| *state == stopped);
+    // 45 ms of hold and 12 of fade after the note, to the block of the next.
+    let first = first.expect("stops") * 64;
+    assert!((frames(150)..frames(165)).contains(&first), "{first}");
+    assert_eq!(last, Some(frames(300) / 64 - 1));
+    assert_eq!(states.last(), Some(&GateState::Open));
+}
+
+/// A note during the fade-out, at every moment of it: the engine alone goes
+/// from 0 to 1 in one sample.
+#[test]
+fn eco_never_jumps() {
+    for block in [16, 32, 64, 128] {
+        for fading_blocks in 0..=576 / block {
+            let mut gate = Gate::new();
+            let mut input = level(-20.0, 20);
+            input.resize(input.len().next_multiple_of(block), 0.1);
+            gains_by(&mut gate, &input, &eco(), block);
+            let quiet = vec![0.0; block];
+            let (mut last, mut waited) = (1.0f32, 0);
+            while last == 1.0 && waited < 4_000 {
+                let (_, after) = gains_by(&mut gate, &quiet, &eco(), block);
+                last = after[after.len() - 1];
+                waited += block;
+            }
+            let quiet = vec![0.0; block * fading_blocks];
+            let (_, fade) = gains_by(&mut gate, &quiet, &eco(), block);
+            last = fade.last().copied().unwrap_or(last);
+            let (_, after) = gains_by(&mut gate, &level(-20.0, 20), &eco(), block);
+            for gain in &after {
+                assert!((gain - last).abs() < 0.041, "{block}: {last} -> {gain}");
+                last = *gain;
+            }
+            assert_eq!(last, 1.0);
+        }
+    }
+}
+
+/// Apart from that, it is the gate of the engine and nothing else.
+#[test]
+fn eco_is_the_gate_of_the_engine() {
+    let mut input = level(-20.0, 100);
+    input.extend(level(-80.0, 200));
+    input.extend(level(-20.0, 100));
+    let (_, actual) = gains(&mut Gate::new(), &input, &eco());
+    let mut engine = UnifiedNoiseGate::new(NoiseGateMode::EcoSilence, RATE);
+    engine.set_threshold(-40.0, true);
+    let mut expected = vec![1.0f32; input.len()];
+    for (chunk, out) in input.chunks(64).zip(expected.chunks_mut(64)) {
+        engine.process_trigger(chunk, &[], chunk.len(), true, 1.0);
+        engine.apply_gain(out, &mut [], chunk.len(), true);
+    }
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn the_other_gates_never_stop_the_amp() {
+    let off = GateSettings {
+        enabled: false,
+        ..eco()
+    };
+    for settings in [ours(), musical(), expander(20.0), off] {
+        let mut gate = Gate::new();
+        for chunk in level(-100.0, 300).chunks(64) {
+            gate.process(chunk, RATE, &eco(), ALONE);
+        }
+        assert!(gate.amp_stops());
+        // Once the change is heard, the amp runs.
+        gains(&mut gate, &level(-100.0, 20), &settings);
+        for chunk in level(-100.0, 300).chunks(64) {
+            gate.process(chunk, RATE, &settings, ALONE);
+            assert!(!gate.amp_stops(), "{settings:?}");
+        }
+    }
+}
+
+/// The gates of the engine can hear what the amp gets; ours never does.
+#[test]
+fn a_gate_can_hear_the_input_gain() {
+    let input = sine(1_000.0, -47.0, 300);
+    for settings in [musical(), expander(20.0), eco(), ours()] {
+        for (after_input, input_db, opens) in
+            [(false, 20.0, false), (true, 20.0, true), (true, 0.0, false)]
+        {
+            let settings = GateSettings {
+                after_input,
+                ..settings
+            };
+            let around = Around {
+                input_gain: db_to_linear(input_db),
+                ..ALONE
+            };
+            let mut gate = Gate::new();
+            for chunk in input.chunks(64) {
+                gate.process(chunk, RATE, &settings, around);
+            }
+            let gain = gate.gains_before[31] * gate.gains_after[31];
+            let opens = opens && settings.kind != GateKind::NamTui;
+            assert_eq!(gain > 0.99, opens, "{settings:?}, {input_db} dB");
+        }
     }
 }
 
@@ -538,10 +770,10 @@ fn broken_samples_do_not_break_the_gate() {
         low_cut_hz: 100,
         ..ours()
     };
-    for settings in [ours(), settings, musical()] {
+    for settings in [ours(), settings, musical(), eco()] {
         let mut gate = Gate::new();
         for sample in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX] {
-            gate.process(&[sample; 64], RATE, &settings);
+            gate.process(&[sample; 64], RATE, &settings, ALONE);
         }
         gains(&mut gate, &level(-120.0, 2_000), &settings);
         let (before, after) = gains(&mut gate, &sine(500.0, -10.0, 50), &settings);

@@ -35,13 +35,15 @@ CPU is not the limit: the card itself runs at 36 kHz instead of 48 kHz.
 
 | Period | Buffer | Chain bypassed | Whole chain | Header estimate | Slowest block |
 |---|---|---|---|---|---|
-| 32 | 64 | 7.62 ms | 7.71 ms | 5.00 ms | 17% |
-| 64 | 128 | 11.83 ms | 11.92 ms | 10.00 ms | 13% |
-| 128 | 256 | 20.50 ms | 20.58 ms | 19.98 ms | 6% |
+| 32 | 64 | 7.62 ms | 7.71 ms | 4.33 ms | 17% |
+| 64 | 128 | 11.83 ms | 11.92 ms | 8.67 ms | 13% |
+| 128 | 256 | 20.50 ms | 20.58 ms | 17.31 ms | 6% |
 
 The latency comes from `--measure-latency`, with two cables, and includes the
-converters. Each figure is the median of 20 pulses, and the pulses agreed within
-0.02 ms. The slowest block comes from the 30-second trials of `--find-settings`:
+converters. The header estimate leaves them out: 3.3 ms on this card, whatever
+the period. (0.3.0 counted one block too many, as in the picture above, 5.0 ms at
+32 frames. The table leaves that block out.) Each figure is the median of 20
+pulses, and the pulses agreed within 0.02 ms. The slowest block comes from the 30-second trials of `--find-settings`:
 its time, as a share of the time it has. That tool refuses a setting from 70%.
 
 A shorter period leaves less time to absorb a delay, so the slowest block weighs

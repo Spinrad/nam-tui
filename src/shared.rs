@@ -13,9 +13,10 @@ use crate::audio::cab::CabCommand;
 use crate::audio::cab::CabConvolver;
 use crate::audio::gate::{
     GateKind, GatePosition, GateSettings, MAX_ATTACK_MS, MAX_DEPTH_DB, MAX_HOLD_MS,
-    MAX_HYSTERESIS_DB, MAX_LOW_CUT_HZ, MAX_RELEASE_MS, MAX_THRESHOLD_DB, MIN_ATTACK_MS,
-    MIN_AUTO_MAX_MS, MIN_DEPTH_DB, MIN_LOW_CUT_HZ, MIN_RELEASE_MS, MIN_THRESHOLD_DB,
+    MAX_HYSTERESIS_DB, MAX_LOW_CUT_HZ, MAX_RATIO, MAX_RELEASE_MS, MAX_THRESHOLD_DB, MIN_ATTACK_MS,
+    MIN_AUTO_MAX_MS, MIN_DEPTH_DB, MIN_LOW_CUT_HZ, MIN_RATIO, MIN_RELEASE_MS, MIN_THRESHOLD_DB,
 };
+use crate::audio::output::LimiterKind;
 use crate::audio::trace::TraceStateCell;
 use crate::ipc::{AudioCommand, Consumer, Producer, SpscQueue};
 use crate::nam::{
@@ -52,7 +53,7 @@ pub struct Controls {
     output_mode: AtomicU32,
     interface_dbu: AtomicU32,
     gate_enabled: AtomicBool,
-    gate_nam_rs: AtomicBool,
+    gate_kind: AtomicU8,
     gate_nam_threshold_db: AtomicU32,
     gate_threshold_db: AtomicU32,
     gate_after_amp: AtomicBool,
@@ -64,10 +65,17 @@ pub struct Controls {
     gate_auto_max_ms: AtomicU32,
     gate_depth_db: AtomicU32,
     gate_low_cut_hz: AtomicU32,
+    gate_expander_threshold_db: AtomicU32,
+    gate_expander_ratio: AtomicU32,
+    gate_eco_threshold_db: AtomicU32,
+    gate_after_input: AtomicBool,
     /// Number of noise measurements asked for; the audio thread answers the last.
     noise_request: AtomicU32,
     activation_fast: AtomicBool,
+    dc_filter: AtomicBool,
+    limiter: AtomicU8,
     oversample: AtomicU8,
+    layers: AtomicU8,
     adaptive_mode: AtomicU8,
     slim_override: AtomicU8,
     cab_enabled: AtomicBool,
@@ -85,7 +93,7 @@ impl Controls {
             output_mode: AtomicU32::new(OutputMode::Normalized.to_u32()),
             interface_dbu: AtomicU32::new(DEFAULT_INTERFACE_DBU.to_bits()),
             gate_enabled: AtomicBool::new(gate.enabled),
-            gate_nam_rs: AtomicBool::new(gate.kind == GateKind::NamRs),
+            gate_kind: AtomicU8::new(gate.kind as u8),
             gate_nam_threshold_db: AtomicU32::new(gate.nam_threshold_db.to_bits()),
             gate_threshold_db: AtomicU32::new(gate.threshold_db.to_bits()),
             gate_after_amp: AtomicBool::new(gate.position == GatePosition::AfterAmp),
@@ -97,9 +105,16 @@ impl Controls {
             gate_auto_max_ms: AtomicU32::new(gate.auto_max_ms),
             gate_depth_db: AtomicU32::new(gate.depth_db.unwrap_or(f32::NEG_INFINITY).to_bits()),
             gate_low_cut_hz: AtomicU32::new(gate.low_cut_hz),
+            gate_expander_threshold_db: AtomicU32::new(gate.expander_threshold_db.to_bits()),
+            gate_expander_ratio: AtomicU32::new(gate.expander_ratio.to_bits()),
+            gate_eco_threshold_db: AtomicU32::new(gate.eco_threshold_db.to_bits()),
+            gate_after_input: AtomicBool::new(gate.after_input),
             noise_request: AtomicU32::new(0),
             activation_fast: AtomicBool::new(false),
+            dc_filter: AtomicBool::new(false),
+            limiter: AtomicU8::new(0),
             oversample: AtomicU8::new(0),
+            layers: AtomicU8::new(0),
             adaptive_mode: AtomicU8::new(0),
             slim_override: AtomicU8::new(0),
             cab_enabled: AtomicBool::new(false),
@@ -212,6 +227,10 @@ impl Controls {
             auto_max_ms: self.gate_auto_max_ms(),
             depth_db: self.gate_depth_db(),
             low_cut_hz: self.gate_low_cut_hz(),
+            expander_threshold_db: self.gate_expander_threshold_db(),
+            expander_ratio: self.gate_expander_ratio(),
+            eco_threshold_db: self.gate_eco_threshold_db(),
+            after_input: self.gate_after_input(),
         }
     }
 
@@ -229,6 +248,10 @@ impl Controls {
         self.set_gate_auto_max_ms(gate.auto_max_ms);
         self.set_gate_depth_db(gate.depth_db);
         self.set_gate_low_cut_hz(gate.low_cut_hz);
+        self.set_gate_expander_threshold_db(gate.expander_threshold_db);
+        self.set_gate_expander_ratio(gate.expander_ratio);
+        self.set_gate_eco_threshold_db(gate.eco_threshold_db);
+        self.set_gate_after_input(gate.after_input);
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -242,16 +265,11 @@ impl Controls {
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn gate_kind(&self) -> GateKind {
-        if self.gate_nam_rs.load(Ordering::Relaxed) {
-            GateKind::NamRs
-        } else {
-            GateKind::NamTui
-        }
+        GateKind::from_u8(self.gate_kind.load(Ordering::Relaxed))
     }
 
     pub fn set_gate_kind(&self, kind: GateKind) {
-        self.gate_nam_rs
-            .store(kind == GateKind::NamRs, Ordering::Relaxed);
+        self.gate_kind.store(kind as u8, Ordering::Relaxed);
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -280,6 +298,57 @@ impl Controls {
                 Ordering::Relaxed,
             );
         }
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn gate_expander_threshold_db(&self) -> f32 {
+        f32::from_bits(self.gate_expander_threshold_db.load(Ordering::Relaxed))
+    }
+
+    pub fn set_gate_expander_threshold_db(&self, value: f32) {
+        if value.is_finite() {
+            self.gate_expander_threshold_db.store(
+                value.clamp(MIN_THRESHOLD_DB, MAX_THRESHOLD_DB).to_bits(),
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn gate_expander_ratio(&self) -> f32 {
+        f32::from_bits(self.gate_expander_ratio.load(Ordering::Relaxed))
+    }
+
+    pub fn set_gate_expander_ratio(&self, value: f32) {
+        if value.is_finite() {
+            self.gate_expander_ratio.store(
+                value.clamp(MIN_RATIO, MAX_RATIO).to_bits(),
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn gate_eco_threshold_db(&self) -> f32 {
+        f32::from_bits(self.gate_eco_threshold_db.load(Ordering::Relaxed))
+    }
+
+    pub fn set_gate_eco_threshold_db(&self, value: f32) {
+        if value.is_finite() {
+            self.gate_eco_threshold_db.store(
+                value.clamp(MIN_THRESHOLD_DB, MAX_THRESHOLD_DB).to_bits(),
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn gate_after_input(&self) -> bool {
+        self.gate_after_input.load(Ordering::Relaxed)
+    }
+
+    pub fn set_gate_after_input(&self, value: bool) {
+        self.gate_after_input.store(value, Ordering::Relaxed);
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -420,10 +489,38 @@ impl Controls {
         self.activation_fast.store(value, Ordering::Relaxed);
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn dc_filter(&self) -> bool {
+        self.dc_filter.load(Ordering::Relaxed)
+    }
+
+    pub fn set_dc_filter(&self, value: bool) {
+        self.dc_filter.store(value, Ordering::Relaxed);
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn limiter(&self) -> LimiterKind {
+        LimiterKind::from_u8(self.limiter.load(Ordering::Relaxed))
+    }
+
+    pub fn set_limiter(&self, kind: LimiterKind) {
+        self.limiter.store(kind as u8, Ordering::Relaxed);
+    }
+
     /// 0 = off, 1 = 2x, 2 = 4x.
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn oversample(&self) -> u8 {
         self.oversample.load(Ordering::Relaxed).min(2)
+    }
+
+    pub fn set_layers(&self, value: u8) {
+        self.layers.store(value, Ordering::Relaxed);
+    }
+
+    /// How many layers of the model play, 0 being all of them.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn layers(&self) -> u8 {
+        self.layers.load(Ordering::Relaxed)
     }
 
     pub fn set_oversample(&self, value: u8) {
@@ -571,6 +668,8 @@ pub struct EngineShared {
     pub pending_config: Mutex<Option<EngineConfig>>,
     /// Model that must be loaded when an audio session starts (or restarts).
     pub desired_model: Mutex<Option<PathBuf>>,
+    /// The models measured so far, for [`OutputMode::Measured`].
+    pub measured_loudness: crate::nam::loudness::Measured,
     /// CPUs reserved for UI and loader when RT hardening selected a dedicated core.
     pub housekeeping_cpus: Mutex<Vec<usize>>,
     /// Device actually opened by the current audio session.
@@ -599,6 +698,7 @@ impl EngineShared {
             loader_alive: std::sync::atomic::AtomicBool::new(false),
             pending_config: Mutex::new(None),
             desired_model: Mutex::new(None),
+            measured_loudness: crate::nam::loudness::Measured::default(),
             housekeeping_cpus: Mutex::new(Vec::new()),
             active_device: Mutex::new(String::new()),
             active_config: Mutex::new(None),
@@ -666,6 +766,10 @@ mod tests {
             auto_max_ms: 0,
             depth_db: Some(-200.0),
             low_cut_hz: 1,
+            expander_threshold_db: -200.0,
+            expander_ratio: 0.0,
+            eco_threshold_db: -200.0,
+            after_input: true,
         });
         let lowest = GateSettings {
             enabled: true,
@@ -681,10 +785,17 @@ mod tests {
             auto_max_ms: 50,
             depth_db: Some(-80.0),
             low_cut_hz: 40,
+            expander_threshold_db: -100.0,
+            expander_ratio: 1.5,
+            eco_threshold_db: -100.0,
+            after_input: true,
         };
         assert_eq!(controls.gate(), lowest);
         controls.set_gate_nam_threshold_db(f32::NAN);
         controls.set_gate_threshold_db(f32::NAN);
+        controls.set_gate_expander_threshold_db(f32::NAN);
+        controls.set_gate_expander_ratio(f32::NAN);
+        controls.set_gate_eco_threshold_db(f32::NAN);
         controls.set_gate_hysteresis_db(f32::NAN);
         controls.set_gate_attack_ms(f32::NAN);
         controls.set_gate_depth_db(Some(f32::NAN));
@@ -703,6 +814,10 @@ mod tests {
             auto_max_ms: 9_999,
             depth_db: Some(0.0),
             low_cut_hz: 9_999,
+            expander_threshold_db: 20.0,
+            expander_ratio: 99.0,
+            eco_threshold_db: 20.0,
+            after_input: false,
         });
         assert_eq!(
             controls.gate(),
@@ -720,6 +835,10 @@ mod tests {
                 auto_max_ms: 1_000,
                 depth_db: Some(-6.0),
                 low_cut_hz: 200,
+                expander_threshold_db: 0.0,
+                expander_ratio: 20.0,
+                eco_threshold_db: 0.0,
+                after_input: false,
             }
         );
         controls.set_gate_depth_db(None);

@@ -110,6 +110,12 @@ impl BypassCrossfade {
         self.wet == 1.0
     }
 
+    /// True when the processed signal had no weight in the previous mix.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn processed_weight_is_zero(&self) -> bool {
+        self.wet == 0.0
+    }
+
     /// Mixes dry input and processed output in place on `processed`.
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn mix(&mut self, bypassed: bool, dry: &[f32], processed: &mut [f32], frames: u32) {

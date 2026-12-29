@@ -19,6 +19,7 @@ use crate::audio::buffers::Buffers;
 use crate::audio::cab::{build_cab_convolver, CabConvolver, CabSlot};
 use crate::audio::engine::BlockProcessor;
 use crate::audio::gate::GateSettings;
+use crate::audio::output::LimiterKind;
 use crate::audio::trace::NoTrace;
 use crate::audio::{MAX_BLOCK, MAX_MODEL_BLOCK};
 use crate::error::{AppError, Result};
@@ -39,14 +40,17 @@ pub struct RenderOptions {
     pub period: u32,
     pub input_channel: u32,
     pub ir: Option<PathBuf>,
-    pub ir_normalize: crate::irs::IrNormalize,
+    pub ir_shape: crate::irs::IrShape,
     pub oversample: u8,
+    pub layers: u8,
     pub input_db: f32,
     pub output_db: f32,
     pub quality: f32,
     pub bypass: bool,
     pub gate: GateSettings,
     pub activation_fast: bool,
+    pub dc_filter: bool,
+    pub limiter: LimiterKind,
     pub calibrate_input: bool,
     pub output_mode: OutputMode,
     pub interface_dbu: f32,
@@ -62,7 +66,11 @@ pub struct RenderReport {
     pub resampler_latency_frames: u32,
     pub oversampling_latency_frames: u32,
     pub cabinet_latency_frames: u32,
+    pub limiter_latency_frames: u32,
+    /// How many layers the whole model has, 0 when it cannot play fewer.
+    pub layer_count: u8,
     pub peak: f32,
+    /// Samples above ±1.0 in front of the limiter.
     pub clipped: u64,
     pub input_mult_adj: f32,
     pub output_mult_adj: f32,
@@ -71,11 +79,13 @@ pub struct RenderReport {
 }
 
 impl RenderReport {
-    /// The known software latency: resampler or oversampling, plus cabinet.
+    /// The known software latency: resampler or oversampling, plus cabinet
+    /// and limiter.
     pub fn latency_frames(&self) -> u32 {
         self.resampler_latency_frames
             .saturating_add(self.oversampling_latency_frames)
             .saturating_add(self.cabinet_latency_frames)
+            .saturating_add(self.limiter_latency_frames)
     }
 }
 
@@ -125,11 +135,12 @@ pub fn render_wav(options: &RenderOptions) -> Result<RenderReport> {
     controls.set_gate(&options.gate);
     controls.set_activation_fast(options.activation_fast);
     controls.set_oversample(options.oversample);
+    controls.set_dc_filter(options.dc_filter);
+    controls.set_limiter(options.limiter);
     controls.set_adaptive_mode(AdaptiveComputeMode::Off);
     controls.set_slim_override(SlimOverride::Auto);
     controls.set_cab_enabled(options.ir.is_some());
     let quality = controls.quality();
-    let oversample = controls.oversample();
 
     // The live loader and audio threads set DAZ/FTZ before prewarming and
     // processing.  This render runs both on the calling thread, so it sets
@@ -156,6 +167,8 @@ pub fn render_wav(options: &RenderOptions) -> Result<RenderReport> {
         calibrate_input,
         output_mode,
         interface_dbu: options.interface_dbu,
+        oversample: controls.oversample(),
+        layers: options.layers,
     };
     let loaded = match load_model_blocking(&system, &engine, request, RATE, MAX_MODEL_BLOCK) {
         LoadOutcome::Loaded(loaded) => loaded,
@@ -170,11 +183,8 @@ pub fn render_wav(options: &RenderOptions) -> Result<RenderReport> {
     } else {
         0
     };
-    let oversampling_latency_frames = if loaded.resampler.is_some() {
-        0
-    } else {
-        loaded.oversample_latency(oversample)
-    };
+    let oversampling_latency_frames = loaded.oversample_latency();
+    let layer_count = loaded.facts.layer_count;
 
     let rt_status = RtStatusFlags::new();
     let (mut requests_tx, _requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
@@ -206,8 +216,7 @@ pub fn render_wav(options: &RenderOptions) -> Result<RenderReport> {
 
     if let Some(path) = &options.ir {
         let (convolver, ir_align_samples) =
-            build_cab_convolver(path, options.ir_normalize, RATE, &engine)
-                .map_err(AppError::cli)?;
+            build_cab_convolver(path, options.ir_shape, RATE, &engine).map_err(AppError::cli)?;
         cab.install_active_for_render(convolver, ir_align_samples);
     }
     let cab_enabled = controls.cab_enabled();
@@ -254,6 +263,10 @@ pub fn render_wav(options: &RenderOptions) -> Result<RenderReport> {
         .iter()
         .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
     let clipped = engine.telemetry.output_clips.load(Ordering::Relaxed);
+    let limiter_latency_frames = engine
+        .telemetry
+        .limiter_latency_frames
+        .load(Ordering::Relaxed);
 
     Ok(RenderReport {
         output,
@@ -261,6 +274,8 @@ pub fn render_wav(options: &RenderOptions) -> Result<RenderReport> {
         resampler_latency_frames,
         oversampling_latency_frames,
         cabinet_latency_frames,
+        limiter_latency_frames,
+        layer_count,
         peak,
         clipped,
         input_mult_adj,
@@ -311,14 +326,17 @@ mod tests {
             period: 128,
             input_channel: 0,
             ir: None,
-            ir_normalize: crate::irs::IrNormalize::Off,
+            ir_shape: crate::irs::IrNormalize::Off.into(),
             oversample: 0,
+            layers: 0,
             input_db: 0.0,
             output_db: 0.0,
             quality: 1.0,
             bypass: false,
             gate: GateSettings::default(),
             activation_fast: false,
+            dc_filter: false,
+            limiter: LimiterKind::Off,
             calibrate_input: true,
             output_mode: OutputMode::Normalized,
             interface_dbu: 12.0,
@@ -440,17 +458,18 @@ mod tests {
             .take(64)
             .collect();
         write_input(&input, &source, 48_000);
-        let calibrated = options(fixture("metadata_control.nam"), &input);
+        let mut calibrated = options(fixture("metadata_control.nam"), &input);
+        calibrated.interface_dbu = 18.0;
         let mut raw = calibrated.clone();
         raw.raw_model_gains = true;
         let calibrated_report = render_wav(&calibrated).expect("calibrated render");
         let raw_report = render_wav(&raw).expect("raw render");
         assert_same_bits(&raw_report.output, &source, "raw output is the input");
 
-        // metadata_control.nam declares input_level_dbu 12 and loudness
-        // -18.5, so the loader's table gives these two f32 multipliers.
-        const INPUT_ADJ: f32 = f32::from_bits(0x3f80_000c); // 1.0000014
-        const OUTPUT_ADJ: f32 = f32::from_bits(0x3f87_95a1); // 1.0592538
+        // metadata_control.nam declares 12 dBu at the input and a loudness of
+        // -18.5: 6 dB for an interface at 18 dBu, and 0.5 dB at the output.
+        const INPUT_ADJ: f32 = f32::from_bits(0x3fff_64c1); // 1.9952623
+        const OUTPUT_ADJ: f32 = f32::from_bits(0x3f87_95a0); // 1.0592537
         let expected: Vec<f32> = source
             .iter()
             .map(|sample| (sample * INPUT_ADJ) * OUTPUT_ADJ)
@@ -486,9 +505,11 @@ mod tests {
             .take(64)
             .collect();
         write_input(&input, &source, 48_000);
+        // At 18 dBu, neither gain of this file is 0 dB.
         let mut raw = options(fixture("metadata_control.nam"), &input);
+        raw.interface_dbu = 18.0;
+        let mut off = raw.clone();
         raw.raw_model_gains = true;
-        let mut off = options(fixture("metadata_control.nam"), &input);
         off.calibrate_input = false;
         off.output_mode = OutputMode::Raw;
         let raw_report = render_wav(&raw).expect("raw render");
@@ -579,7 +600,7 @@ mod tests {
         late_ir[10] = 1.0;
         write_input(&ir, &late_ir, 48_000);
         for (model, oversample, ir, check) in [
-            ("linear.nam", 1u8, None, "oversampling"),
+            ("wavenet_small.nam", 1u8, None, "oversampling"),
             ("linear.nam", 0, Some(ir.clone()), "cabinet"),
             ("linear_delay_0_pos_44100.nam", 0, None, "resampler"),
         ] {
@@ -598,6 +619,83 @@ mod tests {
                 "resampler" => assert!(report.resampler_latency_frames > 0),
                 _ => unreachable!(),
             }
+        }
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    /// The filter sits in front of the meter, and the meter in front of the
+    /// limiter: a level that is wrong shows, even when the limiter holds it.
+    #[test]
+    fn the_output_steps_filter_then_measure_then_limit() {
+        let root = temp_directory("output-steps");
+        let input = root.join("input.wav");
+        let samples: Vec<f32> = (0..96_000)
+            .map(|n| 0.2 + 0.5 * (n as f32 * 0.1).sin())
+            .collect();
+        write_input(&input, &samples, 48_000);
+        let play = |dc_filter: bool, limiter: LimiterKind| {
+            let mut options = options(fixture("linear_delay_0_pos.nam"), &input);
+            options.raw_model_gains = true;
+            options.output_db = 9.0;
+            options.dc_filter = dc_filter;
+            options.limiter = limiter;
+            render_wav(&options).expect("render")
+        };
+        let highest = |report: &RenderReport| {
+            let tail = &report.output[48_000..];
+            tail.iter().fold(0.0f32, |high, sample| high.max(*sample))
+        };
+        let lowest = |report: &RenderReport| {
+            let tail = &report.output[48_000..];
+            tail.iter().fold(0.0f32, |low, sample| low.min(*sample))
+        };
+        let plain = play(false, LimiterKind::Off);
+        assert_eq!((highest(&plain), plain.latency_frames()), (1.0, 0));
+        assert!((lowest(&plain) + 0.3 * 10.0f32.powf(0.45)).abs() < 0.01);
+
+        let filtered = play(true, LimiterKind::Off);
+        assert_eq!((highest(&filtered), lowest(&filtered)), (1.0, -1.0));
+
+        for (limiter, high, latency) in [
+            (LimiterKind::Soft, 0.98..1.0, 0),
+            (LimiterKind::TruePeak, 0.92..0.95, 72),
+        ] {
+            let limited = play(true, limiter);
+            assert_eq!(limited.clipped, filtered.clipped, "{limiter:?}");
+            assert!(limited.clipped > 0);
+            assert!(high.contains(&highest(&limited)), "{limiter:?}");
+            assert!(high.contains(&-lowest(&limited)), "{limiter:?}");
+            assert_eq!(limited.latency_frames(), latency, "{limiter:?}");
+        }
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    /// Oversampling takes aliasing away, not the tone: the same sound comes out,
+    /// late by the latency that nam-tui publishes.  It used to run the model
+    /// faster, which moved the response of this amp by up to 32 dB.
+    #[test]
+    fn oversampling_keeps_the_tone_of_a_real_amp() {
+        let root = temp_directory("oversampling-tone");
+        let input = root.join("input.wav");
+        let guitar =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio/guitar_di.wav");
+        let guitar = crate::wav::read_wav(&guitar, 0).expect("guitar").samples;
+        write_input(&input, &guitar[307_200..307_200 + 24_000], 48_000);
+        let play = |oversample: u8| {
+            let mut options = options(fixture("a2.nam"), &input);
+            options.oversample = oversample;
+            render_wav(&options).expect("render")
+        };
+        let native = play(0).output;
+        for oversample in [1, 2] {
+            let report = play(oversample);
+            let late = &report.output[report.latency_frames() as usize..];
+            let power =
+                |samples: &mut dyn Iterator<Item = f32>| samples.map(|s| s * s).sum::<f32>();
+            let error = power(&mut native.iter().zip(late).map(|(a, b)| a - b));
+            let error_db = 10.0 * (error / power(&mut native.iter().copied())).log10();
+            println!("{oversample}: {error_db:.1} dB");
+            assert!(error_db < -50.0, "{oversample}: {error_db:.1} dB");
         }
         std::fs::remove_dir_all(root).expect("cleanup");
     }

@@ -2,7 +2,7 @@
 
 ## NeuralAmpModeler-rs
 
-- Package: `NeuralAmpModeler-rs` 4.0.0
+- Package: `NeuralAmpModeler-rs` 5.0.0
 - Repository: https://github.com/fabiohl/NeuralAmpModeler-rs
 - License: Apache License 2.0
 - Copyright: Fábio Henrique de Lima Silva (fhl.bsb@gmail.com)
@@ -20,8 +20,49 @@ are in `THIRD_PARTY_LICENSES.md`, generated from the crate package. If you
 redistribute a binary that statically links this crate, include both.
 
 The NAM model files used by the application are user-supplied and are not part
-of this repository. Small test fixtures copied from Mike Oliphant's NeuralAmpModelerCore repository (https://github.com/mikeoliphant/NeuralAmpModelerCore) are
+of this repository. Small test fixtures copied from NeuralAmpModelerCore
+(https://github.com/sdatkinson/NeuralAmpModelerCore) and from Mike Oliphant's
+fork of it (https://github.com/mikeoliphant/NeuralAmpModelerCore) are
 MIT-licensed; see `tests/fixtures/LICENSE-NeuralAmpModelerCore.txt`.
+
+One test fixture, `tests/fixtures/irs/orange_v30_sm57.wav`, is an impulse
+response from the Puke Amp Asset Library, copyright © 2026 the RATLab,
+https://puke.studio, licensed under CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/). The metadata of the file, text
+and picture, was removed; the audio is unchanged. It is not shipped with the
+application.
+
+## Neural Amp Modeler
+
+- Repository: https://github.com/sdatkinson/neural-amp-modeler, commit
+  `89d9a19d774ac3b22e69f3234039b9fe85a747c7`
+- Used here: `nam/models/_resources/loudness_input.wav`, unchanged, as
+  `src/nam/loudness_input.wav`, which is part of the binary; and the loudness
+  calculation of `nam/models/base.py`, rewritten in `src/nam/loudness.rs`
+
+```text
+MIT License
+
+Copyright (c) 2019-2025 Steven Atkinson
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## Direct Rust dependencies
 
@@ -38,7 +79,7 @@ license texts and those of the crates they depend on, build-only crates such as
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 |
 | `sha2` | 0.11.1 | MIT OR Apache-2.0 |
 | `alsa-sys` | 0.3.1 | MIT |
-| `libc` | 0.2.191 | MIT OR Apache-2.0 |
+| `libc` | 0.2.192 | MIT OR Apache-2.0 |
 | `cc` (build only) | 1.11.3 | MIT OR Apache-2.0 |
 
 `Cargo.lock` is the authoritative list of transitive dependencies and their

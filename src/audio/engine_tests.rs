@@ -31,44 +31,27 @@ mod golden_audio_tests {
     }
 
     #[test]
-    fn golden_synthetic_model_oversampling_bits() {
+    fn golden_synthetic_model_bits() {
         let input: Vec<f32> = (0..128)
             .map(|index| 0.1 * (index as f32 * 0.02).sin())
             .collect();
         let mut model = identity();
         model.model.set_max_buffer_size(4096).expect("max buffer");
         model.model.reset(48_000, 4096).expect("reset");
-        let mut os_in = vec![0.0f32; 512];
-        let mut os_out = vec![0.0f32; 512];
         let rt = RtStatusFlags::new();
-        let mut hashes = Vec::new();
-        for factor in [0u8, 1, 2] {
-            let mut output = vec![0.0f32; 128];
-            render_model(
-                &mut model,
-                &input,
-                &mut output,
-                factor,
-                &mut os_in,
-                &mut os_out,
-                &mut [],
-                &mut [],
-                &mut [],
-                &mut [],
-                &rt,
-            );
-            hashes.push(hash(&output));
-        }
-        assert_eq!(
-            hashes,
-            [
-                9220762570654274764,
-                14124496082554590433,
-                13722142049037421971
-            ]
-        );
-
         let mut output = vec![0.0f32; 128];
+        render_model(
+            &mut model,
+            &input,
+            &mut output,
+            &mut [],
+            &mut [],
+            &mut [],
+            &mut [],
+            &rt,
+        );
+        assert_eq!(hash(&output), 9220762570654274764);
+
         crate::alloc_audit::enter_audio();
         let before = crate::alloc_audit::allocations();
         let dealloc_before = crate::alloc_audit::deallocations();
@@ -77,9 +60,6 @@ mod golden_audio_tests {
                 &mut model,
                 &input,
                 &mut output,
-                2,
-                &mut os_in,
-                &mut os_out,
                 &mut [],
                 &mut [],
                 &mut [],
@@ -101,10 +81,10 @@ mod block_processor_tests {
     use crate::alsa::pcm::{SampleFormat, Transfer};
     use crate::audio::cab::CabConvolver;
     use crate::audio::gate::{GateKind, GateSettings};
+    use crate::audio::output::LimiterKind;
     use crate::audio::trace::NoTrace;
     use crate::ipc::SpscQueue;
     use crate::nam::{LoadOutcome, LoadRequest};
-    use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
     use neural_amp_modeler_rs::dsp::resampler::NamResampler;
     use neural_amp_modeler_rs::prelude::*;
 
@@ -137,12 +117,15 @@ mod block_processor_tests {
                 Some(MAX_MODEL_BLOCK as usize),
                 &path,
             )
-            .with_os_window(MAX_MODEL_BLOCK as usize)
             .with_architecture(pair.architecture)
             .with_topology(&pair.topology)
             .with_dispatch_profile(dispatch_profile)
             .with_calibration(pair.input_mult_adj, pair.output_mult_adj),
         )
+    }
+
+    fn oversampled_model(name: &str, oversample: u8) -> Box<LoadedNam> {
+        Box::new(fixture_model(name).with_oversampling(oversample))
     }
 
     fn resampled_model() -> Box<LoadedNam> {
@@ -168,11 +151,7 @@ mod block_processor_tests {
                 Some(MAX_MODEL_BLOCK as usize),
                 std::path::Path::new("/tmp/resampled-44100.nam"),
             )
-            .with_os_window(MAX_MODEL_BLOCK as usize)
-            .with_resampler(
-                NamResampler::new_simple(RATE, 44_100).expect("resampler"),
-                12,
-            )
+            .with_resampler(NamResampler::new(RATE, 44_100).expect("resampler"), 12)
             .with_resample_carry(MAX_MODEL_BLOCK as usize + 512)
             .with_architecture(pair.architecture)
             .with_topology("resampled")
@@ -182,13 +161,7 @@ mod block_processor_tests {
     }
 
     fn cabinet() -> Box<CabConvolver> {
-        let ir = CabSimIr {
-            samples: vec![1.0, 0.5, 0.25, 0.125],
-            sample_rate: RATE,
-            original_rate: RATE,
-            normalized: false,
-        };
-        Box::new(CabConvolver::new(&ir.samples).expect("cab adapter"))
+        Box::new(CabConvolver::new(&[1.0, 0.5, 0.25, 0.125]).expect("cab adapter"))
     }
 
     fn linear_model(path: &str, input_mult_adj: f32, output_mult_adj: f32) -> Box<LoadedNam> {
@@ -445,8 +418,7 @@ mod block_processor_tests {
         output
     }
 
-    /// Controls that exercise gain smoothing, the gate, 4x oversampling, the
-    /// cabinet fade-in, the bypass crossfade and the dry delay.
+    /// Controls that exercise gain smoothing, the gate, the cabinet fade-in, the bypass crossfade and the dry delay.
     fn golden_controls(index: usize, engine: &EngineShared) {
         engine.controls.set_input_db(-6.0);
         engine.controls.set_output_db(3.0);
@@ -457,7 +429,6 @@ mod block_processor_tests {
         engine.controls.set_gate_release_auto(false);
         engine.controls.set_gate_hold_ms(0);
         engine.controls.set_gate_release_ms(1);
-        engine.controls.set_oversample(2);
         engine.controls.set_bypass(index >= 2);
         engine.controls.set_activation_fast(false);
     }
@@ -522,7 +493,6 @@ mod block_processor_tests {
             engine.controls.set_output_muted();
             engine.controls.set_gate_enabled(false);
             engine.controls.set_bypass(false);
-            engine.controls.set_oversample(0);
         }
         let output = run_chain(
             fixture_model("wavenet_small.nam"),
@@ -571,7 +541,6 @@ mod block_processor_tests {
             engine.controls.set_gate_release_auto(false);
             engine.controls.set_gate_hold_ms(20);
             engine.controls.set_gate_release_ms(10);
-            engine.controls.set_oversample((index / 4) as u8 % 3);
             engine.controls.set_bypass(index >= 8);
             engine.controls.set_activation_fast(index.is_multiple_of(2));
         }
@@ -618,7 +587,6 @@ mod block_processor_tests {
             engine.controls.set_output_db(2.0);
             engine.controls.set_gate_enabled(true);
             engine.controls.set_gate_threshold_db(-45.0);
-            engine.controls.set_oversample(1);
         }
         fn input(index: usize, buffer: &mut [f32]) {
             fill_noise(index, buffer);
@@ -661,8 +629,8 @@ mod block_processor_tests {
         assert!(rms <= 1.0e-6, "{label}: rms {rms}");
     }
 
-    fn matrix_controls(oversample: u8) -> impl Fn(usize, &EngineShared) {
-        move |index, engine| {
+    fn matrix_controls() -> impl Fn(usize, &EngineShared) {
+        |index, engine| {
             engine.controls.set_input_db(-6.0);
             engine.controls.set_output_db(3.0);
             engine.controls.set_gate_enabled(true);
@@ -672,7 +640,6 @@ mod block_processor_tests {
             engine.controls.set_gate_release_auto(false);
             engine.controls.set_gate_hold_ms(5);
             engine.controls.set_gate_release_ms(5);
-            engine.controls.set_oversample(oversample);
             engine.controls.set_bypass(index >= 70);
             engine.controls.set_activation_fast(index.is_multiple_of(2));
         }
@@ -684,24 +651,24 @@ mod block_processor_tests {
 
     fn frozen_matrix(model: &str, oversample: u8) -> Vec<f32> {
         run_chain(
-            fixture_model(model),
+            oversampled_model(model, oversample),
             None,
             100,
             128,
             true,
-            matrix_controls(oversample),
+            matrix_controls(),
             matrix_input,
         )
     }
 
     fn frozen_fade() -> Vec<f32> {
         run_chain(
-            fixture_model("wavenet_small.nam"),
-            Some((fixture_model("lstm_small.nam"), 50)),
+            oversampled_model("wavenet_small.nam", 1),
+            Some((oversampled_model("lstm_small.nam", 1), 50)),
             100,
             128,
             true,
-            matrix_controls(1),
+            matrix_controls(),
             matrix_input,
         )
     }
@@ -713,7 +680,7 @@ mod block_processor_tests {
             100,
             128,
             true,
-            matrix_controls(1),
+            matrix_controls(),
             matrix_input,
         )
     }
@@ -806,6 +773,33 @@ mod block_processor_tests {
         }
     }
 
+    /// The expander is told how late the amp is, whatever makes it late.
+    #[test]
+    fn the_expander_knows_the_latency_of_the_amp() {
+        for (model, latency) in [
+            (fixture_model("wavenet_small.nam"), 0..1),
+            (oversampled_model("wavenet_small.nam", 1), 12..13),
+            (oversampled_model("wavenet_small.nam", 2), 18..19),
+            (resampled_model(), 1..200),
+        ] {
+            let mut told = 0;
+            run_chain_inner(
+                Some(model),
+                None,
+                4,
+                128,
+                false,
+                |_, engine| {
+                    engine.controls.set_gate_enabled(true);
+                    engine.controls.set_gate_kind(GateKind::Expander);
+                },
+                fill_noise,
+                |_, buffers| told = buffers.gate.expander_latency(),
+            );
+            assert!(latency.contains(&told), "{told}, not {latency:?}");
+        }
+    }
+
     fn constant_gains(_index: usize, engine: &EngineShared) {
         engine.controls.set_input_db(-6.0);
         engine.controls.set_output_db(3.0);
@@ -816,26 +810,22 @@ mod block_processor_tests {
     fn constant_gain_full_chain_is_bit_exact_with_model_and_os() {
         for model in ["wavenet_small.nam", "lstm_small.nam"] {
             for oversample in [0u8, 1] {
-                let controls = move |index: usize, engine: &EngineShared| {
-                    constant_gains(index, engine);
-                    engine.controls.set_oversample(oversample);
-                };
                 let first = run_chain(
-                    fixture_model(model),
+                    oversampled_model(model, oversample),
                     None,
                     16,
                     128,
                     true,
-                    controls,
+                    constant_gains,
                     fill_noise,
                 );
                 let second = run_chain(
-                    fixture_model(model),
+                    oversampled_model(model, oversample),
                     None,
                     16,
                     128,
                     true,
-                    controls,
+                    constant_gains,
                     fill_noise,
                 );
                 assert_eq!(first.len(), second.len());
@@ -846,6 +836,87 @@ mod block_processor_tests {
                         "{model} os={oversample} sample {index}: {left:?} != {right:?}"
                     );
                 }
+            }
+        }
+    }
+
+    fn min_window_rms(samples: &[f32], window: usize) -> f32 {
+        samples
+            .chunks_exact(window)
+            .map(|chunk| {
+                (chunk.iter().map(|sample| sample * sample).sum::<f32>() / window as f32).sqrt()
+            })
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    /// Both steps of the output go on, change and go off while the chain plays;
+    /// `run_chain` fails if that allocates.
+    #[test]
+    fn the_output_steps_change_while_playing_and_leave_nothing_behind() {
+        let play = |steps: bool| {
+            run_chain(
+                oversampled_model("wavenet_small.nam", 0),
+                None,
+                200,
+                128,
+                true,
+                move |index, engine| {
+                    engine.controls.set_dc_filter(steps && index < 90);
+                    engine.controls.set_limiter(match index {
+                        _ if !steps => LimiterKind::Off,
+                        0..30 => LimiterKind::Soft,
+                        30..60 => LimiterKind::TruePeak,
+                        60..90 => LimiterKind::Soft,
+                        _ => LimiterKind::Off,
+                    });
+                },
+                fill_noise,
+            )
+        };
+        let (plain, steps) = (play(false), play(true));
+        let at = 100 * 128 * 2;
+        assert_ne!(plain[..at], steps[..at]);
+        assert_eq!(plain[at..], steps[at..]);
+    }
+
+    /// Changing the oversampling loads the model again: the usual fade between
+    /// two models, with no click and no hole in the sound.
+    #[test]
+    fn oversampling_changes_without_a_click_or_a_silence() {
+        for (from, to) in [(0u8, 1u8), (0, 2), (1, 2), (2, 1), (2, 0)] {
+            for cab in [false, true] {
+                let out = run_chain(
+                    oversampled_model("wavenet_small.nam", from),
+                    Some((oversampled_model("wavenet_small.nam", to), 60)),
+                    100,
+                    128,
+                    cab,
+                    constant_gains,
+                    |index, buffer| {
+                        for (offset, sample) in buffer.iter_mut().enumerate() {
+                            let n = (index * 128 + offset) % 240;
+                            *sample = 0.3 * (n as f32 * std::f32::consts::TAU / 240.0).sin();
+                        }
+                    },
+                );
+                let left: Vec<f32> = out.iter().step_by(2).copied().collect();
+                let step = |blocks: std::ops::Range<usize>| {
+                    left[blocks.start * 128..blocks.end * 128]
+                        .windows(2)
+                        .map(|pair| (pair[1] - pair[0]).abs())
+                        .fold(0.0f32, f32::max)
+                };
+                let level = |blocks: std::ops::Range<usize>| {
+                    min_window_rms(&left[blocks.start * 128..blocks.end * 128], 240)
+                };
+                assert!(
+                    step(58..70) <= 1.5 * step(40..58),
+                    "{from}->{to} {cab}: a click"
+                );
+                assert!(
+                    level(58..70) >= 0.9 * level(40..58),
+                    "{from}->{to} {cab}: a hole"
+                );
             }
         }
     }
@@ -882,7 +953,6 @@ mod block_processor_tests {
             engine.controls.set_input_db(3.7);
             engine.controls.set_output_db(-2.1);
             engine.controls.set_gate_enabled(false);
-            engine.controls.set_oversample(0);
             if index == 0 {
                 engine.controls.set_input_db(3.7);
             }
@@ -940,7 +1010,6 @@ mod block_processor_tests {
                 .controls
                 .set_output_db(if index == 0 { 0.0 } else { -6.0 });
             engine.controls.set_gate_enabled(false);
-            engine.controls.set_oversample(0);
         };
         let output = run_chain(model, None, 64, 128, false, controls, |_, buffer| {
             buffer.fill(0.5);
@@ -977,7 +1046,6 @@ mod block_processor_tests {
                 .controls
                 .set_output_db(if index == 0 { 0.0 } else { -6.0 });
             engine.controls.set_gate_enabled(false);
-            engine.controls.set_oversample(0);
         };
         let output = run_dry(64, 128, controls, |_, buffer| buffer.fill(0.5));
         let first = 128 * 2;
@@ -1064,7 +1132,6 @@ mod block_processor_tests {
                 .set_input_db(if index == 0 { -12.0 } else { 0.0 });
             engine.controls.set_output_db(0.0);
             engine.controls.set_gate_enabled(false);
-            engine.controls.set_oversample(0);
         };
         let input = |_: usize, buffer: &mut [f32]| buffer.fill(1.0);
         let with_model = run_chain(
@@ -1105,7 +1172,6 @@ mod block_processor_tests {
                 .set_input_db(if index < 2 { 0.0 } else { 6.0 });
             engine.controls.set_output_db(0.0);
             engine.controls.set_gate_enabled(false);
-            engine.controls.set_oversample(0);
         };
         let mut new_inputs = Vec::new();
         let mut old_inputs = Vec::new();
@@ -1160,22 +1226,16 @@ mod block_processor_tests {
 
     #[test]
     fn first_model_fade_continues_the_ramp_with_a_resampler() {
-        assert_first_model_fade_continues_the_ramp(resampled_fixture_model(), 0);
-    }
-
-    #[test]
-    fn first_model_fade_continues_the_ramp_with_oversampling() {
-        let model = linear_model("/tmp/first-fade-os.nam", 1.0, 2.0);
-        assert_first_model_fade_continues_the_ramp(model, 1);
+        assert_first_model_fade_continues_the_ramp(resampled_fixture_model());
     }
 
     #[test]
     fn first_model_fade_continues_the_ramp_without_latency() {
         let model = linear_model("/tmp/first-fade-zero.nam", 1.0, 2.0);
-        assert_first_model_fade_continues_the_ramp(model, 0);
+        assert_first_model_fade_continues_the_ramp(model);
     }
 
-    fn assert_first_model_fade_continues_the_ramp(model: Box<LoadedNam>, oversample: u8) {
+    fn assert_first_model_fade_continues_the_ramp(model: Box<LoadedNam>) {
         // The model scales the ramp by input_mult_adj * output_mult_adj, so
         // its output advances by at most that slope per frame.  A mix of the
         // dry ramp and the model cannot fall back by more than that slope; a
@@ -1185,7 +1245,6 @@ mod block_processor_tests {
             engine.controls.set_input_db(0.0);
             engine.controls.set_output_db(0.0);
             engine.controls.set_gate_enabled(false);
-            engine.controls.set_oversample(oversample);
         };
         let output = run_chain_inner(
             None,
@@ -1229,7 +1288,6 @@ mod block_processor_tests {
             engine.controls.set_input_db(0.0);
             engine.controls.set_output_db(0.0);
             engine.controls.set_gate_enabled(false);
-            engine.controls.set_oversample(0);
         };
         let mut fade = Vec::new();
         let mut model_input = Vec::new();
@@ -1279,7 +1337,6 @@ mod block_processor_tests {
             engine.controls.set_input_db(0.0);
             engine.controls.set_output_db(0.0);
             engine.controls.set_gate_enabled(false);
-            engine.controls.set_oversample(0);
         };
         let output = run_chain_inner(
             None,
@@ -1313,13 +1370,12 @@ mod block_processor_tests {
         model.set_max_buffer_size(max_block).expect("max buffer");
         model.reset(pair.sample_rate, max_block).expect("reset");
         let dispatch_profile = crate::nam::model::dispatch_profile(&model);
-        let mut resampler = NamResampler::new_simple(RATE, pair.sample_rate).expect("resampler");
+        let mut resampler = NamResampler::new(RATE, pair.sample_rate).expect("resampler");
         let latency = crate::audio::align::measure_resampler_delay(&mut resampler, RATE)
-            .unwrap_or_else(|_| resampler.latency_samples(RATE));
+            .unwrap_or_else(|_| resampler.latency_samples());
         resampler.reset();
         Box::new(
             LoadedNam::for_test(model, pair.sample_rate, Some(max_block), &path)
-                .with_os_window(max_block)
                 .with_resampler(resampler, latency)
                 .with_resample_carry(max_block + 512)
                 .with_architecture(pair.architecture)
@@ -1336,7 +1392,6 @@ mod block_processor_tests {
             engine.controls.set_input_db(0.0);
             engine.controls.set_output_db(0.0);
             engine.controls.set_gate_enabled(false);
-            engine.controls.set_oversample(0);
         };
         let output = run_chain_inner(
             None,
@@ -1378,7 +1433,6 @@ mod block_processor_tests {
                 .set_input_db(if index < 2 { 0.0 } else { 6.0 });
             engine.controls.set_output_db(0.0);
             engine.controls.set_gate_enabled(false);
-            engine.controls.set_oversample(0);
         };
         let output = run_chain_inner(
             None,
@@ -1417,7 +1471,6 @@ mod block_processor_tests {
             engine.controls.set_input_db(6.0);
             engine.controls.set_output_db(0.0);
             engine.controls.set_gate_enabled(false);
-            engine.controls.set_oversample(0);
         };
         let output = run_chain_inner(
             None,
@@ -1459,7 +1512,6 @@ mod block_processor_tests {
             engine.controls.set_input_db(0.0);
             engine.controls.set_output_db(0.0);
             engine.controls.set_gate_enabled(false);
-            engine.controls.set_oversample(0);
         };
         let output = run_chain_inner(
             Some(model),
@@ -1484,7 +1536,7 @@ mod block_processor_tests {
     fn full_chain_does_not_allocate_on_the_audio_path() {
         // `run_chain` audits every block after the first warm-up block.
         let output = run_chain(
-            fixture_model("wavenet_small.nam"),
+            oversampled_model("wavenet_small.nam", 2),
             None,
             8,
             128,
@@ -1493,7 +1545,6 @@ mod block_processor_tests {
                 engine.controls.set_input_db(-3.0);
                 engine.controls.set_output_db(2.0);
                 engine.controls.set_gate_enabled(true);
-                engine.controls.set_oversample(2);
             },
             fill_noise,
         );
@@ -1537,6 +1588,11 @@ mod block_processor_tests {
             ("lstm_small.nam", 1, false),
             ("lstm_small.nam", 1, true),
         ];
+        // A linear model is not oversampled.
+        let fixture = |model: &str, oversample: u8| {
+            let linear = model == "linear.nam";
+            oversampled_model(model, if linear { 0 } else { oversample })
+        };
         for (model, oversample, cab) in cases {
             let controls = move |_: usize, engine: &EngineShared| {
                 engine.controls.set_input_db(-6.0);
@@ -1548,13 +1604,12 @@ mod block_processor_tests {
                 engine.controls.set_gate_release_auto(false);
                 engine.controls.set_gate_hold_ms(5);
                 engine.controls.set_gate_release_ms(5);
-                engine.controls.set_oversample(oversample);
                 engine.controls.set_bypass(false);
                 engine.controls.set_activation_fast(false);
             };
             let expected = if cab {
                 run_chain_with_active_cab(
-                    fixture_model(model),
+                    fixture(model, oversample),
                     None,
                     blocks,
                     block,
@@ -1563,7 +1618,7 @@ mod block_processor_tests {
                 )
             } else {
                 run_chain(
-                    fixture_model(model),
+                    fixture(model, oversample),
                     None,
                     blocks,
                     block,
@@ -1582,8 +1637,9 @@ mod block_processor_tests {
                 period: block,
                 input_channel: 0,
                 ir: cab.then(|| ir_path.clone()),
-                ir_normalize: crate::irs::IrNormalize::Off,
+                ir_shape: crate::irs::IrNormalize::Off.into(),
                 oversample,
+                layers: 0,
                 input_db: -6.0,
                 output_db: 3.0,
                 quality: 1.0,
@@ -1599,8 +1655,10 @@ mod block_processor_tests {
                     ..GateSettings::default()
                 },
                 activation_fast: false,
+                dc_filter: false,
+                limiter: LimiterKind::Off,
                 calibrate_input: true,
-                output_mode: OutputMode::Normalized,
+                output_mode: crate::nam::OutputMode::Normalized,
                 interface_dbu: 12.0,
                 raw_model_gains: false,
             };
@@ -1647,13 +1705,27 @@ mod transitions_tests {
     const BLOCK: u32 = 128;
 
     fn identity() -> Box<LoadedNam> {
+        linear(&[1.0])
+    }
+
+    /// An amp that is this impulse response.
+    fn linear(weights: &[f32]) -> Box<LoadedNam> {
         let system = SystemSnapshot::capture();
-        let json = br#"{"version":"0.7.0","architecture":"Linear",
-            "config":{"receptive_field":1,"bias":false},"weights":[1.0],
-            "sample_rate":48000}"#;
-        let mut pair =
-            load_and_build_model_from_bytes(json, &system, false, LoadOptions::default())
-                .expect("synthetic model");
+        let json = serde_json::json!({
+            "version": "0.7.0",
+            "architecture": "Linear",
+            "config": { "receptive_field": weights.len(), "bias": false },
+            "weights": weights,
+            "sample_rate": 48_000,
+        })
+        .to_string();
+        let mut pair = load_and_build_model_from_bytes(
+            json.as_bytes(),
+            &system,
+            false,
+            LoadOptions::default(),
+        )
+        .expect("synthetic model");
         let mut model = pair.model_l.take().expect("mono");
         model.set_max_buffer_size(4096).expect("max");
         model.reset(RATE, 4096).expect("reset");
@@ -2043,12 +2115,14 @@ mod transitions_tests {
         Box::new(LoadedNam::for_test(model, RATE, Some(4096), path).with_topology("offset"))
     }
 
-    fn gate_places() -> [(GateSettings, bool); 3] {
+    fn gate_places() -> [(GateSettings, bool); 5] {
         let ours = GateSettings {
             enabled: true,
             kind: GateKind::NamTui,
             threshold_db: -40.0,
             nam_threshold_db: -40.0,
+            expander_threshold_db: -40.0,
+            eco_threshold_db: -40.0,
             ..GateSettings::default()
         };
         let after = GateSettings {
@@ -2059,14 +2133,29 @@ mod transitions_tests {
             kind: GateKind::NamRs,
             ..ours
         };
-        [(ours, true), (after, false), (engine, false)]
+        let expander = GateSettings {
+            kind: GateKind::Expander,
+            ..ours
+        };
+        let eco = GateSettings {
+            kind: GateKind::Eco,
+            ..ours
+        };
+        [
+            (ours, true),
+            (after, false),
+            (engine, false),
+            (expander, false),
+            (eco, false),
+        ]
     }
 
     /// In front of the amp, a closed gate silences the guitar; behind it, the
     /// amp too.  The bypass is what comes before the amp.
     #[test]
     fn the_gate_applies_before_or_after_the_amp() {
-        for (gate, before) in gate_places() {
+        // The expander never closes, and ECO starts open.
+        for (gate, before) in gate_places().into_iter().take(3) {
             for bypass in [false, true] {
                 let mut states = Vec::new();
                 let out = run_with_model_observed(
@@ -2117,7 +2206,11 @@ mod transitions_tests {
                 |_, engine, _| states.push(engine.telemetry.gate_state()),
             );
             assert_eq!(states[19], GateState::Open);
-            assert_eq!(states[99], GateState::Closed);
+            let closed = match gate.kind {
+                GateKind::Eco => GateState::AmpStopped,
+                _ => GateState::Closed,
+            };
+            assert_eq!(states[99], closed);
             assert_eq!(states[100..], [GateState::Off; 20]);
         }
     }
@@ -2198,12 +2291,88 @@ mod transitions_tests {
                     depth_db: (index >= 80).then_some(-20.0),
                     threshold_db: -40.0 - (index % 5) as f32,
                     nam_threshold_db: -40.0 - (index % 5) as f32,
-                    ..places[index / 10 % 3].0
+                    ..places[index / 10 % 5].0
                 });
             },
             sine,
         );
         assert!(out.iter().all(|sample| sample.is_finite()));
+    }
+
+    /// While ECO is shut, the amp model gets nothing: it goes on, at the next
+    /// note, from where it stopped.
+    #[test]
+    fn eco_stops_the_amp_model() {
+        const BLOCKS: usize = 123;
+        // It remembers eight blocks.
+        let amp = || linear(&[0.001; 8 * BLOCK as usize]);
+        let gate = GateSettings {
+            enabled: true,
+            kind: GateKind::Eco,
+            eco_threshold_db: -40.0,
+            ..GateSettings::default()
+        };
+        let input = |index: usize, buffer: &mut [f32]| {
+            sine(index, buffer);
+            if (20..120).contains(&index) {
+                buffer.iter_mut().for_each(|sample| *sample *= 0.002);
+            }
+        };
+        let mut states = Vec::new();
+        let out = run_with_model_observed(
+            amp(),
+            BLOCKS,
+            |_, engine, _| engine.controls.set_gate(&gate),
+            input,
+            |_, engine, _| states.push(engine.telemetry.gate_state()),
+        );
+        let stopped = |index: usize| states[index] == GateState::AmpStopped;
+        assert!((60..120).all(stopped));
+        assert!(!(0..20).chain(120..BLOCKS).any(stopped));
+
+        // The same model, alone, on the blocks where it should have run.
+        let play = |runs: &dyn Fn(usize) -> bool| {
+            let mut model = amp();
+            let mut block = vec![0.0f32; BLOCK as usize];
+            let mut played = vec![0.0f32; BLOCK as usize];
+            for index in 0..BLOCKS {
+                input(index, &mut block);
+                if runs(index) {
+                    model.model.process(&block, &mut played);
+                }
+            }
+            played
+        };
+        let end = &out[out.len() - BLOCK as usize..];
+        let paused = play(&|index| !stopped(index));
+        let running = play(&|_| true);
+        assert_eq!(end, paused);
+        assert_ne!(paused, running);
+        assert!(out[70 * BLOCK as usize..120 * BLOCK as usize]
+            .iter()
+            .all(|sample| *sample == 0.0));
+    }
+
+    /// The Input gain gets to the gates that hear it.
+    #[test]
+    fn the_gate_hears_the_input_gain_on_request() {
+        for (after_input, expected) in [(false, GateState::Closed), (true, GateState::Open)] {
+            let mut states = Vec::new();
+            run_with_model_observed(
+                identity(),
+                60,
+                |_, engine, _| {
+                    engine.controls.set_input_db(20.0);
+                    engine.controls.set_gate(&GateSettings {
+                        after_input,
+                        ..gate_places()[2].0
+                    });
+                },
+                |_, buffer| buffer.fill(0.003),
+                |_, engine, _| states.push(engine.telemetry.gate_state()),
+            );
+            assert_eq!(states.last(), Some(&expected));
+        }
     }
 
     /// The guitar peak is the one of the interface: neither the gate nor the
@@ -2327,12 +2496,12 @@ mod transitions_tests {
     /// current chain latency (2x oversampling, 12 frames, no cabinet).
     #[test]
     fn bypass_plays_the_input_at_the_current_dry_delay() {
-        let out = run(
+        let out = run_with_model(
+            oversampled_model(1),
             40,
             |index, engine, cab_tx| {
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
-                    engine.controls.set_oversample(1);
                     let _ = cab_tx.push(CabCommand::Set {
                         ir_align_samples: 2048,
                         convolver: cabinet_starting_at(2048),
@@ -2368,12 +2537,12 @@ mod transitions_tests {
     /// steady slopes it mixes, not by the size of the delay change.
     #[test]
     fn release_after_a_held_dry_delay_keeps_the_step_bounded() {
-        let out = run(
+        let out = run_with_model(
+            oversampled_model(1),
             48,
             |index, engine, cab_tx| {
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
-                    engine.controls.set_oversample(1);
                     let _ = cab_tx.push(CabCommand::Set {
                         ir_align_samples: 2048,
                         convolver: cabinet_starting_at(2048),
@@ -2392,7 +2561,8 @@ mod transitions_tests {
             sine,
         );
         let block = BLOCK as usize;
-        let dry_steady = max_step(&out[12 * block..16 * block]);
+        // The input is still in the dry delay at block 12: its own step stands.
+        let dry_steady = SINE_STEP;
         let processed_steady = max_step(&out[30 * block..48 * block]);
         let release = max_step(&out[19 * block..24 * block]);
         let bound = 1.5 * dry_steady.max(processed_steady);
@@ -2407,12 +2577,12 @@ mod transitions_tests {
     /// the first dry sample enters the mix at 1/480, so the change is faded in.
     #[test]
     fn chain_change_on_bypass_engagement_uses_the_new_dry_delay() {
-        let out = run(
+        let out = run_with_model(
+            oversampled_model(1),
             40,
             |index, engine, cab_tx| {
                 if index == 0 {
                     engine.controls.set_cab_enabled(true);
-                    engine.controls.set_oversample(1);
                     let _ = cab_tx.push(CabCommand::Set {
                         ir_align_samples: 2048,
                         convolver: cabinet_starting_at(2048),
@@ -2527,11 +2697,7 @@ mod transitions_tests {
                 Some(max_block),
                 std::path::Path::new("/tmp/resampled-44100.nam"),
             )
-            .with_os_window(max_block)
-            .with_resampler(
-                NamResampler::new_simple(RATE, 44_100).expect("resampler"),
-                12,
-            )
+            .with_resampler(NamResampler::new(RATE, 44_100).expect("resampler"), 12)
             .with_resample_carry(max_block + 512)
             .with_architecture(pair.architecture)
             .with_topology("resampled")
@@ -2540,28 +2706,18 @@ mod transitions_tests {
         )
     }
 
-    /// A resampled model ignores oversampling, so changing the factor
-    /// with bypass active (the dry path is the output) must not alter a bit.
-    #[test]
-    fn oversampling_change_is_silent_for_a_resampled_model() {
-        fn controls(changed: bool) -> impl Fn(usize, &EngineShared, &mut Producer<CabCommand, 2>) {
-            move |index, engine, _| {
-                engine.controls.set_bypass(true);
-                engine
-                    .controls
-                    .set_oversample(u8::from(changed && index >= 5));
-            }
-        }
-        let reference = run_with_model(resampled_model(), 20, controls(false), sine);
-        let changed = run_with_model(resampled_model(), 20, controls(true), sine);
-        assert_eq!(reference.len(), changed.len());
-        for (index, (left, right)) in reference.iter().zip(&changed).enumerate() {
-            assert_eq!(
-                left.to_bits(),
-                right.to_bits(),
-                "resampled oversampling change altered sample {index}: {left:?} != {right:?}"
-            );
-        }
+    /// A real model, since a linear one is never oversampled.
+    fn oversampled_model(oversample: u8) -> Box<LoadedNam> {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/models/wavenet_small.nam");
+        let system = SystemSnapshot::capture();
+        let mut pair =
+            load_and_build_model(&path, &system, false, LoadOptions::default()).expect("model");
+        let max_block = crate::audio::MAX_MODEL_BLOCK as usize;
+        let model = pair.model_l.take().expect("mono model");
+        Box::new(
+            LoadedNam::for_test(model, RATE, Some(max_block), &path).with_oversampling(oversample),
+        )
     }
 
     fn max_step(samples: &[f32]) -> f32 {
@@ -2569,86 +2725,6 @@ mod transitions_tests {
             .windows(2)
             .map(|pair| (pair[1] - pair[0]).abs())
             .fold(0.0, f32::max)
-    }
-
-    fn min_window_rms(samples: &[f32], window: usize) -> f32 {
-        samples
-            .chunks_exact(window)
-            .map(|chunk| {
-                (chunk.iter().map(|sample| sample * sample).sum::<f32>() / window as f32).sqrt()
-            })
-            .fold(f32::INFINITY, f32::min)
-    }
-
-    /// Switching oversampling while playing a 200 Hz sine must not
-    /// produce a step larger than the sine's own largest step.
-    #[test]
-    fn audit_oversampling_switch_is_click_free() {
-        let out = run(
-            40,
-            |index, engine, _| engine.controls.set_oversample(u8::from(index >= 20)),
-            sine,
-        );
-        let block = BLOCK as usize;
-        // Steady 2x region, after the filter has settled.
-        let steady = max_step(&out[24 * block..40 * block]);
-        let seam = max_step(&out[19 * block..23 * block]);
-        assert!(
-            seam <= steady * 1.5,
-            "oversampling switch: step {seam:.4} vs steady {steady:.4}"
-        );
-    }
-
-    /// The three factor changes must stay below 1.5x the steady step.
-    #[test]
-    fn oversampling_switch_is_click_free() {
-        for (from, to) in [(0u8, 1u8), (1, 2), (2, 0)] {
-            let out = run(
-                48,
-                move |index, engine, _| {
-                    engine
-                        .controls
-                        .set_oversample(if index >= 20 { to } else { from });
-                },
-                sine,
-            );
-            let block = BLOCK as usize;
-            let steady = max_step(&out[36 * block..48 * block]);
-            let seam = max_step(&out[19 * block..36 * block]);
-            assert!(
-                steady <= 0.0135,
-                "{from}->{to}: steady step {steady:.6} exceeds 0.0135"
-            );
-            assert!(
-                seam <= 1.5 * steady,
-                "{from}->{to}: seam step {seam:.6} vs steady {steady:.6}"
-            );
-        }
-    }
-
-    fn run_oversampling_switch_with_cabinet(
-        factor: u8,
-        cabinet: fn() -> Box<CabConvolver>,
-        ir_align_samples: u32,
-        switch_at: usize,
-        blocks: usize,
-    ) -> Vec<f32> {
-        run(
-            blocks,
-            move |index, engine, cab_tx| {
-                if index == 0 {
-                    engine.controls.set_cab_enabled(true);
-                    let _ = cab_tx.push(CabCommand::Set {
-                        ir_align_samples,
-                        convolver: cabinet(),
-                    });
-                }
-                if index == switch_at {
-                    engine.controls.set_oversample(factor);
-                }
-            },
-            sine,
-        )
     }
 
     /// A deterministic, exponentially decaying noise IR of 4096 samples.
@@ -2667,52 +2743,6 @@ mod transitions_tests {
             *sample /= energy;
         }
         Box::new(CabConvolver::new(&ir).expect("convolver"))
-    }
-
-    /// A 2x switch with an IR that starts after 2048 frames must not step the
-    /// output.  The new oversampling filters start from silence; if that
-    /// start-up reaches the cabinet, its impulse response carries it past the
-    /// end of the fade.
-    #[test]
-    fn oversampling_switch_2x_with_a_late_cabinet_is_smooth() {
-        let out =
-            run_oversampling_switch_with_cabinet(1, || cabinet_starting_at(2048), 2048, 30, 60);
-        let block = BLOCK as usize;
-        let steady = max_step(&out[8 * block..16 * block]);
-        let seam = max_step(&out[8 * block..]);
-        assert!(
-            seam <= 1.5 * steady,
-            "2x switch with a cabinet 2048 frames late: step {seam:.6} vs steady {steady:.6}"
-        );
-    }
-
-    /// The same scenario at 4x.
-    #[test]
-    fn oversampling_switch_4x_with_a_late_cabinet_is_smooth() {
-        let out =
-            run_oversampling_switch_with_cabinet(2, || cabinet_starting_at(2048), 2048, 30, 60);
-        let block = BLOCK as usize;
-        let steady = max_step(&out[8 * block..16 * block]);
-        let seam = max_step(&out[8 * block..]);
-        assert!(
-            seam <= 1.5 * steady,
-            "4x switch with a cabinet 2048 frames late: step {seam:.6} vs steady {steady:.6}"
-        );
-    }
-
-    /// The same switch with a realistic 4096-sample IR.  It needs 4096 samples of warm-up, so the switch
-    /// happens at block 50, once the cabinet is settled; steady is measured just
-    /// before it and the fade-in ends at block 62.
-    #[test]
-    fn realistic_ir_oversampling_switch_is_smooth_after_the_transition() {
-        let out = run_oversampling_switch_with_cabinet(1, realistic_cabinet, 0, 50, 80);
-        let block = BLOCK as usize;
-        let steady = max_step(&out[40 * block..50 * block]);
-        let after = max_step(&out[62 * block..]);
-        assert!(
-            after <= 1.5 * steady,
-            "realistic IR: step {after:.6} after the transition vs steady {steady:.6}"
-        );
     }
 
     /// Replacing a settled IR with a realistic 4096-sample IR must not
@@ -3321,183 +3351,6 @@ mod transitions_tests {
         );
     }
 
-    /// The applied factor changes at the switch (block b + 4), and the
-    /// transition is over after 12 blocks.
-    #[test]
-    fn oversampling_transition_lasts_twelve_blocks() {
-        let mut factors = Vec::new();
-        let out = run_with_model_observed(
-            identity(),
-            20,
-            |index, engine, _| engine.controls.set_oversample(u8::from(index >= 5)),
-            |_, buffer| buffer.fill(1.0),
-            |_, engine, _| factors.push(engine.telemetry.oversample_factor()),
-        );
-        assert!(
-            factors[..9].iter().all(|factor| *factor == 0),
-            "applied factor changed before block 9: {factors:?}"
-        );
-        assert_eq!(factors[9], 1, "applied factor at block 9: {factors:?}");
-        let block = BLOCK as usize;
-        let tail = &out[17 * block..20 * block];
-        let first = tail[0];
-        assert!(
-            tail.iter().all(|sample| (sample - first).abs() < 1.0e-6),
-            "transition still running after 12 blocks"
-        );
-    }
-
-    /// The hold phase is exactly 512 frames at 48 kHz / 128.
-    #[test]
-    fn oversampling_transition_holds_exactly_512_zero_frames() {
-        let out = run(
-            20,
-            |index, engine, _| engine.controls.set_oversample(u8::from(index >= 5)),
-            |_, buffer| buffer.fill(1.0),
-        );
-        let block = BLOCK as usize;
-        let start = 9 * block;
-        let count = out[start..]
-            .iter()
-            .take_while(|sample| **sample == 0.0)
-            .count();
-        assert_eq!(count, 512, "hold lasted {count} frames");
-        assert!(
-            out[start + 512] != 0.0,
-            "fade-in did not resume after the hold"
-        );
-    }
-
-    /// Silence in must stay silence out through the whole transition.
-    #[test]
-    fn oversampling_transition_silence_stays_silent() {
-        let out = run(
-            20,
-            |index, engine, _| engine.controls.set_oversample(u8::from(index >= 5)),
-            |_, buffer| buffer.fill(0.0),
-        );
-        assert!(
-            out.iter().all(|sample| *sample == 0.0),
-            "transition injected a non-zero sample"
-        );
-    }
-
-    /// The transition adds no allocation on the audio path.
-    #[test]
-    fn oversampling_transition_does_not_allocate() {
-        let before_allocations = alloc_audit::allocations();
-        let before_deallocations = alloc_audit::deallocations();
-        let out = run_without_allocating(
-            20,
-            |index, engine, _| engine.controls.set_oversample(u8::from(index >= 5)),
-            sine,
-        );
-        assert_eq!(
-            alloc_audit::allocations(),
-            before_allocations,
-            "transition allocated {} time(s)",
-            alloc_audit::allocations() - before_allocations
-        );
-        assert_eq!(
-            alloc_audit::deallocations(),
-            before_deallocations,
-            "transition deallocated {} time(s)",
-            alloc_audit::deallocations() - before_deallocations
-        );
-        assert!(out.iter().all(|sample| sample.is_finite()));
-    }
-
-    /// No deferral during a cabinet ramp; the final gain covers both.
-    #[test]
-    fn oversampling_switch_during_a_cab_ramp_has_no_click() {
-        let out = run(
-            20,
-            |index, engine, cab_tx| {
-                if index == 2 {
-                    engine.controls.set_cab_enabled(true);
-                    let _ = cab_tx.push(CabCommand::Set {
-                        ir_align_samples: 64,
-                        convolver: cabinet(),
-                    });
-                }
-                engine.controls.set_oversample(u8::from(index >= 3));
-            },
-            sine,
-        );
-        let step = max_step(&out);
-        assert!(
-            step <= 1.5 * 0.013089595,
-            "cab ramp + oversampling switch: step {step:.6}"
-        );
-    }
-
-    /// An oversampling transition in bypass must not mute the dry signal.
-    /// The transition gain belongs to the processed chain; the dry signal stays
-    /// audible throughout.  The 0.20 floor is below the smallest 64-frame RMS
-    /// of a 200 Hz sine at 0.5 (0.2254) and far above the zero of a muted hold.
-    #[test]
-    fn oversampling_change_in_bypass_keeps_the_dry_signal_audible() {
-        let out = run(
-            30,
-            |index, engine, _| {
-                engine.controls.set_bypass(true);
-                engine.controls.set_oversample(u8::from(index >= 5));
-            },
-            sine,
-        );
-        let min_rms = min_window_rms(&out, 64);
-        assert!(
-            min_rms >= 0.20,
-            "a 64-frame window fell to RMS {min_rms:.4} during the oversampling transition"
-        );
-        let step = max_step(&out);
-        assert!(
-            step <= 0.02,
-            "oversampling change in bypass: step {step:.4} exceeds 0.02"
-        );
-    }
-
-    /// The dry delay keeps its history when the oversampling factor
-    /// changes while bypass holds it.  The chain starts unbypassed at 2x with
-    /// an IR that starts after 2048 (dry delay 2048 + 12 = 2060); bypass is
-    /// engaged at block 20 together with a switch to 4x, so the dry delay is
-    /// held at 2060.  An impulse 100 frames before the switch must emerge at
-    /// full level 2060 frames later; a dry-delay reset at the switch would
-    /// erase it.
-    #[test]
-    fn oversampling_switch_keeps_the_dry_history() {
-        let out = run(
-            40,
-            |index, engine, cab_tx| {
-                if index == 0 {
-                    engine.controls.set_cab_enabled(true);
-                    engine.controls.set_oversample(1);
-                    let _ = cab_tx.push(CabCommand::Set {
-                        ir_align_samples: 2048,
-                        convolver: cabinet_starting_at(2048),
-                    });
-                }
-                if index == 20 {
-                    engine.controls.set_bypass(true);
-                    engine.controls.set_oversample(2);
-                }
-            },
-            |index, buffer| {
-                buffer.fill(0.0);
-                if index == 19 {
-                    buffer[28] = 1.0;
-                }
-            },
-        );
-        let impulse = 19 * BLOCK as usize + 28;
-        let expected = impulse + 2048 + 12;
-        assert!(
-            out[expected].abs() > 0.5,
-            "dry history lost at the switch: impulse {impulse}, output {} at {expected}",
-            out[expected]
-        );
-    }
-
     /// `render_model` accepts a stage exactly at capacity instead of zeroing
     /// the block.  Build that state directly: the model writes `model_len`
     /// samples, so the carry is `capacity - model_len`.
@@ -3508,7 +3361,7 @@ mod transitions_tests {
         let max_block = crate::audio::MAX_MODEL_BLOCK as usize;
         let capacity = max_block + 512;
         let input = vec![0.25f32; block];
-        let mut probe = NamResampler::new_simple(RATE, 44_100).expect("probe resampler");
+        let mut probe = NamResampler::new(RATE, 44_100).expect("probe resampler");
         let mut probe_l = vec![0.0f32; max_block];
         let mut probe_r = vec![0.0f32; max_block];
         let model_len = probe
@@ -3528,9 +3381,6 @@ mod transitions_tests {
             &mut model,
             &input,
             &mut output,
-            0,
-            &mut [],
-            &mut [],
             &mut resample_l,
             &mut resample_r,
             &mut resample_stage,
@@ -3561,35 +3411,6 @@ mod transitions_tests {
             notice.contains("DSP contract violation detected and contained."),
             "notice was {notice:?}"
         );
-    }
-
-    #[test]
-    fn render_model_records_the_active_factor() {
-        let mut model = identity();
-        let input = vec![0.1f32; BLOCK as usize];
-        let mut output = vec![0.0f32; BLOCK as usize];
-        let mut os_input = vec![0.0f32; BLOCK as usize * 4];
-        let mut os_output = vec![0.0f32; BLOCK as usize * 4];
-        let rt_status = RtStatusFlags::new();
-        for factor in [1u8, 2, 0, 1] {
-            render_model(
-                &mut model,
-                &input,
-                &mut output,
-                factor,
-                &mut os_input,
-                &mut os_output,
-                &mut [],
-                &mut [],
-                &mut [],
-                &mut [],
-                &rt_status,
-            );
-            assert_eq!(
-                model.os_factor, factor,
-                "render_model did not record factor {factor}"
-            );
-        }
     }
 }
 

@@ -7,6 +7,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::ipc::{AudioCommand, ModelPath};
 use crate::models;
+use crate::nam::convert;
+use crate::shared::lock;
 use crate::text::clean_text;
 use crate::ui::file_browser::BrowserKind;
 use crate::ui::App;
@@ -27,6 +29,28 @@ impl App {
                 };
                 format!("{} {noun} found.", self.models.len())
             };
+        }
+    }
+
+    /// Writes the playing model as a `.namb` file, next to its own.
+    pub(super) fn convert_model(&mut self) {
+        let Some(path) = lock(&self.engine.desired_model).clone() else {
+            self.status = "No model to convert.".to_string();
+            return;
+        };
+        match convert::to_namb(&path) {
+            Ok(converted) => {
+                self.reload_models(false);
+                let name = converted.path.file_name().unwrap_or_default();
+                self.status = format!(
+                    "Saved: {}, {}% of the size.",
+                    clean_text(&name.to_string_lossy(), usize::MAX),
+                    converted.bytes_after * 100 / converted.bytes_before.max(1)
+                );
+            }
+            Err(error) => {
+                self.status = format!("Not converted: {}", clean_text(&error, usize::MAX));
+            }
         }
     }
 

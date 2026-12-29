@@ -4,12 +4,12 @@ use std::ops::{Deref, DerefMut};
 
 use crate::audio::gate::Gate;
 use crate::audio::noise::NoiseMeter;
+use crate::audio::output::{DcFilter, Limiter};
 use crate::audio::{MAX_BLOCK, MAX_MODEL_BLOCK};
 
 /// 32 channels at 1024 frames and 4 bytes per sample.
 pub const MAX_RAW_BYTES: usize = MAX_BLOCK as usize * 32 * 4;
 pub const MAX_BLOCK_FRAMES: usize = MAX_BLOCK as usize;
-pub const MAX_OVERSAMPLE_FRAMES: usize = MAX_BLOCK_FRAMES * 4;
 
 #[repr(align(64))]
 pub struct AlignedF32<const N: usize>([f32; N]);
@@ -79,7 +79,6 @@ impl<const N: usize> DerefMut for AlignedBytes<N> {
 }
 
 pub type MonoBuffer = AlignedF32<MAX_BLOCK_FRAMES>;
-pub type OversampleBuffer = AlignedF32<MAX_OVERSAMPLE_FRAMES>;
 pub type ResampleBuffer = AlignedF32<{ MAX_MODEL_BLOCK as usize }>;
 pub type ResampleStage = AlignedF32<{ MAX_MODEL_BLOCK as usize + 512 }>;
 pub type RawBuffer = AlignedBytes<MAX_RAW_BYTES>;
@@ -102,10 +101,6 @@ pub struct Buffers {
     pub fade_input: Box<MonoBuffer>,
     /// Dry input delayed by the oversampling latency, for bypass alignment.
     pub bypass_dry: Box<MonoBuffer>,
-    /// Native -> oversampled staging buffer.
-    pub oversample_input: Box<OversampleBuffer>,
-    /// Oversampled -> native staging buffer.
-    pub oversample_output: Box<OversampleBuffer>,
     /// Host -> model-rate staging for the left/right mono duplicates.
     pub resample_l: Box<ResampleBuffer>,
     pub resample_r: Box<ResampleBuffer>,
@@ -117,6 +112,9 @@ pub struct Buffers {
     pub gate: Box<Gate>,
     /// Sets its thresholds, on request.
     pub noise: NoiseMeter,
+    /// The end of the chain, with buffers of its own.
+    pub dc_filter: Box<DcFilter>,
+    pub limiter: Box<Limiter>,
 }
 
 impl Buffers {
@@ -132,14 +130,14 @@ impl Buffers {
             output: Box::new(MonoBuffer::new()),
             fade_input: Box::new(MonoBuffer::new()),
             bypass_dry: Box::new(MonoBuffer::new()),
-            oversample_input: Box::new(OversampleBuffer::new()),
-            oversample_output: Box::new(OversampleBuffer::new()),
             resample_l: Box::new(ResampleBuffer::new()),
             resample_r: Box::new(ResampleBuffer::new()),
             resample_stage: Box::new(ResampleStage::new()),
             resample_host_r: Box::new(MonoBuffer::new()),
             gate: Box::new(Gate::new()),
             noise: NoiseMeter::default(),
+            dc_filter: Box::new(DcFilter::new()),
+            limiter: Box::new(Limiter::new()),
         }
     }
 }
@@ -163,10 +161,7 @@ mod tests {
         assert_eq!(buffers.fade_output.as_ptr() as usize % 64, 0);
         assert_eq!(buffers.fade_input.as_ptr() as usize % 64, 0);
         assert_eq!(buffers.output.as_ptr() as usize % 64, 0);
-        assert_eq!(buffers.oversample_input.as_ptr() as usize % 64, 0);
-        assert_eq!(buffers.oversample_output.as_ptr() as usize % 64, 0);
         assert_eq!(buffers.input.len(), MAX_BLOCK_FRAMES);
-        assert_eq!(buffers.oversample_output.len(), MAX_OVERSAMPLE_FRAMES);
         assert_eq!(buffers.capture_raw.len(), MAX_RAW_BYTES);
     }
 

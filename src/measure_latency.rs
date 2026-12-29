@@ -176,7 +176,7 @@ pub fn report_lines(
     ];
     if whole_ms >= estimate_ms {
         lines.push(format!(
-            "The estimate counts the buffers, the oversampling and the IR. The other {:.2} ms of the whole chain are the converters, the USB transfer and the model's own delay.",
+            "The estimate counts the buffers, the oversampling, the IR and the limiter. The other {:.2} ms of the whole chain are the converters, the USB transfer and the model's own delay.",
             whole_ms - estimate_ms
         ));
     } else {
@@ -1117,7 +1117,7 @@ mod tests {
                 "Chain bypassed: 2.08 ms (100 frames), spread 0.42 ms, 20 of 20 pulses".to_string(),
                 "Whole chain:    4.17 ms (200 frames), spread 0.21 ms, 18 of 20 pulses".to_string(),
                 "Estimate shown in the header: 2.00 ms".to_string(),
-                "The estimate counts the buffers, the oversampling and the IR. The other 2.17 ms of the whole chain are the converters, the USB transfer and the model's own delay.".to_string(),
+                "The estimate counts the buffers, the oversampling, the IR and the limiter. The other 2.17 ms of the whole chain are the converters, the USB transfer and the model's own delay.".to_string(),
             ]
         );
     }
@@ -1167,7 +1167,7 @@ mod tests {
                 "Chain bypassed: 1.67 ms (80 frames), spread 0.00 ms, 20 of 20 pulses".to_string(),
                 "Whole chain:    2.00 ms (96 frames), spread 0.00 ms, 20 of 20 pulses".to_string(),
                 "Estimate shown in the header: 2.00 ms".to_string(),
-                "The estimate counts the buffers, the oversampling and the IR. The other 0.00 ms of the whole chain are the converters, the USB transfer and the model's own delay.".to_string(),
+                "The estimate counts the buffers, the oversampling, the IR and the limiter. The other 0.00 ms of the whole chain are the converters, the USB transfer and the model's own delay.".to_string(),
             ]
         );
     }
@@ -1216,7 +1216,7 @@ mod tests {
         assert_eq!(
             String::from_utf8(output).expect("utf8"),
             format!(
-                "{PASS1_LINE}\n{PASS2_LINE}\nChain bypassed: 5.00 ms (5 frames), spread 0.00 ms, 20 of 20 pulses\nWhole chain:    25.00 ms (25 frames), spread 0.00 ms, 20 of 20 pulses\nEstimate shown in the header: 10.00 ms\nThe estimate counts the buffers, the oversampling and the IR. The other 15.00 ms of the whole chain are the converters, the USB transfer and the model's own delay.\n"
+                "{PASS1_LINE}\n{PASS2_LINE}\nChain bypassed: 5.00 ms (5 frames), spread 0.00 ms, 20 of 20 pulses\nWhole chain:    25.00 ms (25 frames), spread 0.00 ms, 20 of 20 pulses\nEstimate shown in the header: 10.00 ms\nThe estimate counts the buffers, the oversampling, the IR and the limiter. The other 15.00 ms of the whole chain are the converters, the USB transfer and the model's own delay.\n"
             )
         );
     }

@@ -54,12 +54,25 @@ in the [glossary](glossary.md).
    [TONE3000](https://www.tone3000.com), among others; check each one's license.
    They often come as `.zip` files: unzip them first.
 
+   Nor does it ship IRs. If you have none, start with [those of Puke
+   Amp](https://github.com/ElectricGuitarInnovationLab/Puke-Amp/tree/main/Models/IR):
+   395 of them, by the RATLab, under
+   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Four cabinets
+   (Mesa/Boogie, Orange, PRS and Sovtek), with several microphones and positions;
+   nam-tui opens them all. The one our tests use is [an Orange 1x12 with a V30
+   and an SM57](https://github.com/ElectricGuitarInnovationLab/Puke-Amp/blob/main/Models/IR/Orange%201x12/Orange_Celestion_V30_Shure_SM57_0_from_center_0_from_grill_LL.wav):
+   that page has a button to download it.
+
    To have a collection listed as soon as you press `m`, keep it in
    `~/.local/share/nam/models`, and your IRs in `$XDG_DATA_HOME/nam/irs` (by
    default `~/.local/share/nam/irs`). To use other folders, give `--models-dir`
    and `--ir-dir`: they replace these ones, and can be repeated. Subfolders are
    searched too, but symbolic links inside these folders are ignored: give the
    real folder instead.
+
+5. Set Interface level, on the Amp page, to the maximum input level of your
+   interface: the amp then gets the guitar it expects. [Where to find that
+   level, and what the pad does to it](#model-gains-and-interface-level).
 
 ## Settings
 
@@ -73,16 +86,21 @@ except the device. To start again from the defaults, quit nam-tui, then delete
 If the saved model or IR is missing at start-up (on a drive that is not mounted,
 for example), nam-tui says so and starts with the first model of its folders, in
 name order, and no IR. Your settings keep the missing file until you choose
-another one.
+another one. An IR that only moved is found again, as long as it is in your IR
+folders: nam-tui recognizes the file by its content, even under a new name, and
+says so. With settings saved before 0.4.0-dev.4, it goes by the name, if only one
+file has it.
 
 A preset holds all these settings: the model, the IR, the sound settings, but
-also the card, the period, the buffer and the real-time settings. Loading one
-changes the sound at once; the card, the input channel, the latency and the
-real-time settings wait until you press `a`. If the model file of a preset is
-gone, nam-tui looks for one with the same name in the model folders; if there is
-none, it says so and the current model keeps playing. If that model or the IR is
-missing, the cabinet you hear stays when the preset would leave you with an amp
-and no cabinet.
+also the card, the period, the buffer and the real-time settings. Only Interface
+level, DC filter and Limiter stay as you set them: they go with what you plug
+nam-tui into, not with a sound. Loading a preset changes the sound at once; the
+card, the input channel, the latency and the real-time settings wait until you
+press `a`. If the model file of a preset is gone, nam-tui looks for one with the
+same name in the model folders; if there is none, it says so and the current
+model keeps playing. An IR that moved is found again as at start-up. If that
+model or the IR is missing, the cabinet you hear stays when the preset would
+leave you with an amp and no cabinet.
 
 ## Interface
 
@@ -141,12 +159,20 @@ only as a level of +0.0 dB or more.
 The Model page shows what the file declares (name, author, gear, input and
 output levels, loudness, validation ESR, training delay), what nam-tui read from
 it, what was measured at load, and the calibration applied, in a Details panel
-that scrolls. The model's cost is shown as a share of the audio block. When the
-file declares nothing, the page says so instead of guessing.
+that scrolls. The model's cost is shown as a share of the audio block, next to
+the memory it takes, with its copies when it is oversampled. When the file
+declares nothing, the page says so instead of guessing.
 
 A `.nam` file that does not declare its sample rate is played at 48 kHz, and the
 page says `48000 Hz, assumed`. If the model was captured at another rate, its
 tone is off, and only the person who made it can tell.
+
+Save as .namb writes the playing model next to its file, in the binary format of
+the engine, with the same sound to the bit. A standard model from before A2 gets
+seven times smaller. Most A2 files hardly change: they hold several sizes of the
+model, and the format keeps the weights of those as text. The `.nam` file stays,
+and nothing is ever replaced. `nam-tui --convert-namb amp.nam` does it without
+the interface. Other programs may not read `.namb` files, so keep the originals.
 
 The model selector shows the declared metadata of the highlighted file before
 you load it, when the terminal has room for it (from 39 rows). Text that comes
@@ -157,47 +183,148 @@ field cannot scramble your terminal.
 
 - **DSP page**: the [noise gate](#the-noise-gate); Standard or Fast activations
   (Standard uses the exact activation functions, Fast cheaper approximations);
-  2× or 4× oversampling; and, for slimmable models, the quality: you set the
-  ceiling, and adaptive compute can go lower when the CPU cannot keep up, unless
-  you lock it.
-- **Cabinet page**: a `.wav` impulse response, and what sets its level, with
-  Normalize. `PEAK`, the default, brings the highest sample of the IR to 1, so
-  two IRs can differ by several dB. `LOUDNESS` brings them much closer to
-  each other, and to the amp without a cabinet: use it to compare IRs. It is
-  often much quieter than `PEAK`: turn Output up. `OFF` keeps the level of the
-  file, whatever its sample rate.
+  2× or 4× [oversampling](glossary.md), which makes high notes cleaner under
+  heavy distortion, for two or four times the CPU; and, for slimmable models,
+  the quality: you set the ceiling, and adaptive compute can go lower when the
+  CPU cannot keep up, unless you lock it. Below them come
+  [Layers](#layers), and the [DC filter and the limiter](#dc-filter-and-limiter).
+- **Cabinet page**: a `.wav` impulse response, and
+  [what sets its level](#the-level-of-an-ir), with Normalize, and
+  [its cuts](#the-cuts-of-an-ir).
   A cabinet captured as a 48 kHz `.nam` or `.namb` file works too, always at the
   level of its file. It adds the CPU load of a second model, except a `Linear`
   one, which is an IR and costs no more. The IR list shows every `.nam` file of
   your IR folders, so keep your amps out of them.
 - **Bypass** crossfades in 10 ms with a dry signal aligned on the processed one.
 
-A change of model, IR, cabinet, oversampling or bypass is crossfaded or held, so
-you can make it while you play.
+A change of model, IR, cabinet, oversampling or bypass is crossfaded, so you can
+make it while you play.
+
+### The level of an IR
+
+Not all IRs are recorded at the same level. Normalize, on the Cabinet page,
+chooses what to do about it, for `.wav` files:
+
+- `LOUDNESS (NAM-TUI)`, the default of a new installation: the amp is about as
+  loud with a cabinet as without, whatever the IR. It only listens where a guitar
+  plays, from 80 Hz to 5 kHz.
+- `LOUDNESS (NAM-RS)`: that of the engine, over the whole range, as the ear
+  weighs it.
+- `RMS`: the energy of the IR, without any weighting.
+- `PEAK`: the highest sample of the IR at 1. The sound is often so loud that it
+  clips.
+- `LEGACY (-18 dB)`: the level of the file, 18 dB lower.
+- `OFF`: the level of the file.
+
+None of them depends on the sample rate of the file. Settings and presets saved
+before 0.4.0-dev.4 keep `PEAK`, unless you chose something else.
+
+### The cuts of an IR
+
+Low cut and High cut, on the Cabinet page, take away the boom under the guitar
+and the fizz above it. They work on a `.wav` IR: nam-tui filters it once, when it
+loads, so they cost next to nothing while you play, and add no latency. Low cut
+goes from 20 to 500 Hz, High cut from 1 to 20 kHz, and the sound falls by 12 dB
+per octave past them. With `Shift`, the arrows move by 1 and by 100 Hz; `Enter`
+turns a cut off. A cut only takes away: Normalize sets the level before it. They
+are part of a preset, and stay when you change the IR.
+
+### Layers
+
+A WaveNet model is a stack of layers: 23 in an A2. A standard model from before
+has two stacks of 10. Layers, on the DSP page, plays the first ones of each stack
+only: `5 of 10` is 10 layers out of 20. `ALL` is the default, and `Enter` goes
+back to it.
+
+It is no longer the sound of the capture, but another one. It is there to try
+things, and to hear what a model is made of. It takes less CPU too: 10 layers of
+our A2 test model take less than half of what its 23 do. `NORMALIZED (NAM-TUI)`
+measures the loudness again, so the level stays about the same. The other models,
+such as LSTM, play whole.
+
+`--layers N` does the same on the command line, for a session, `--render-wav` or
+`--bench`:
+
+```sh
+for n in 1 5 10 15 20 23; do
+  nam-tui --render-wav guitar.wav layers-$n.wav --model amp.nam --layers $n
+done
+```
+
+### DC filter and limiter
+
+The last two lines of the DSP page are off by default, and most setups do not
+need them. Loading a preset does not change them.
+
+**DC filter** takes away a constant offset that some amp models leave on the
+signal. You do not hear it, but it takes some room below 0 dBFS, and can make a
+thump when it comes or goes. An IR removes it already, so the filter is for
+playing without one. It costs next to nothing, and takes 0.02 dB off the low E
+of a guitar.
+
+**Limiter** decides what happens to a sound above 0 dBFS, which the interface
+cannot play:
+
+- `OFF`: the peaks are cut flat. It is harsh, and `Clip` counts them.
+- `SOFT`: the peaks are still cut, from −1.5 dBFS, with as much distortion but
+  less aliasing. It adds no latency.
+- `TRUE PEAK`: the level goes down just before the peak, and comes back after
+  it, so that nothing passes −0.5 dBFS. The sound stays clean, but it is less
+  loud, and comes 1.5 ms later. `Lat` counts them.
+
+The output meter and `Clip` read the level in front of the limiter, on purpose.
+If `Clip` counts all the time, turn Output down: a limiter is there for the odd
+peak.
 
 ## The noise gate
 
 Gate, on the DSP page, takes the noise away when you do not play. It listens to
 the guitar as it leaves the interface, so the Input gain and the model do not
-move its threshold. Next to `ON`, the page says whether it is `OPEN` or
-`CLOSED`.
+move its threshold, unless you ask for it with Gate hears, below. Next to `ON`,
+the page says whether it is `OPEN` or `CLOSED`.
 
 The threshold matters more than anything else: too low, the noise stays; too
 high, soft notes do not open the gate. `Enter` on Threshold sets it for you.
 Plug the guitar in, set its volume as you play, put your hands on the strings,
-press `Enter` and stay quiet for two seconds: both gates get a threshold just
+press `Enter` and stay quiet for two seconds: every gate gets a threshold just
 above your noise. If a knock or a note that dies away gets in, nothing changes,
 and nam-tui says so; a note held at the same level passes for noise. Do it again
 when you change guitar, pickup or the gain of the interface.
 
-Gate type chooses between two gates, each with its own threshold:
+Gate type chooses between four gates, each with its own threshold. Three come
+from NeuralAmpModeler-rs, and are applied after the amp:
 
-- `NAM-RS`, the gate of NeuralAmpModeler-rs, applied after the amp. (The name is
-  only short for the engine: the `nam-rs` crate is another project.) It turns
-  the sound down more and more as the guitar falls below the threshold. Soft on
-  notes that die away, and nothing else to set.
-- `NAM-TUI`, our own. It opens, waits and closes, quicker than the other when
-  you stop, and everything can be set:
+- `NAM-RS`, the default. (The name is only short for the engine: the `nam-rs`
+  crate is another project.) It turns the sound down more and more as the guitar
+  falls below the threshold. Soft on notes that die away.
+- `EXPANDER (NAM-RS)` turns the noise down and never off, so the holes between
+  phrases stay natural. Ratio, from 1.5 to 20, says by how much: at 2, what is
+  20 dB below the threshold comes out 10 dB lower; at 4, 15 dB lower. It never
+  takes more than the distance to the threshold.
+- `ECO (NAM-RS)` cuts, and stops the amp model once the sound is off; the page
+  then says `AMP STOPPED`. The CPU rests between songs: less heat, and less
+  battery. The slowest block is the same while you play, so it does not let you
+  choose a shorter period. It fades out in 12 ms, 45 ms after the guitar falls
+  6 dB below the threshold.
+
+For these three, Gate hears says what the threshold is compared with. `GUITAR`
+is the sound of the interface; with `GUITAR + INPUT`, it comes after the Input
+gain: 6 dB more there, and the gate opens for notes 6 dB softer.
+
+The noise left in one second of silence, on our guitar recording with some hiss
+and hum added, through an A2 amp and a cabinet, each threshold set for that
+noise:
+
+| Gate | Noise |
+|---|---|
+| `NAM-RS` | 56 dB lower |
+| `EXPANDER`, at 2 | 9 dB lower |
+| `EXPANDER`, at 10 | 17 dB lower |
+| `ECO` | none |
+| `NAM-TUI`, before the amp | 78 dB lower: that of the amp itself |
+
+`NAM-TUI` is our own. It opens, waits and closes, quicker than `NAM-RS` when you
+stop, and everything can be set:
 
 | Setting | What it does | From | To |
 |---|---|---|---|
@@ -215,32 +342,59 @@ it. `BEFORE AMP` still gates it.
 
 ## Model gains and interface level
 
-nam-tui applies two gains read from each model's metadata: an input gain
-computed for the level your interface reaches at 0 dBFS (12 dBu unless you set
+nam-tui applies two gains to each model: an input gain, from the level the file
+declares and the one your interface reaches at 0 dBFS (12 dBu unless you set
 Interface level on the Amp page, or `--interface-dbu`), and an output gain.
 Calibrate input, on the same page, turns the first one off, and Output mode
 chooses the second one:
 
-- `NORMALIZED`, the default: every model at a loudness of −18 dB.
+- `NORMALIZED (NAM-TUI)`, the default of a new installation: every model at the
+  same loudness, −18 dB, which nam-tui measures when the model loads.
+- `NORMALIZED (NAM-RS)`: the same, with the loudness written in the file. It is
+  `NORMALIZED` in earlier versions, and settings and presets saved with it keep
+  it.
 - `CALIBRATED`: the level the captured gear put out, on the same scale as
   Interface level. Set that level first: if it is wrong, so is this one. It can
   be loud: turn your speakers down before you try it.
 - `RAW`: the model's own level.
 
+A figure in a file is only as good as the way it was computed, and the NAM
+trainer changed its calculation in October 2026. Ours is the current one, done
+on every model, old or new. We played our guitar recording through the 29 amps
+of [Puke Amp](https://github.com/ElectricGuitarInnovationLab/Puke-Amp): they came
+out up to 20 dB apart with the figures of the files, and 4 dB with ours. The
+measurement plays a noise that goes from soft to hard, behind the same input
+gain as your guitar. It takes a fraction of a second, and nam-tui remembers it
+until you quit. A capture with a gate, very quiet on soft notes, gets less gain
+than it seems to need, so that it does not become far too loud.
+
 A mode that needs a level the file does not declare adds nothing, and its line
 says so. The Model page shows what is applied; the Input and Output settings of
 the Amp page come on top. On one collection of 136 recent `.nam` files, measured
 in December 2026 (the files are not ours to share), the input gain at 12 dBu was
-not zero for 83 of them and ranged from −7.0 to +4.5 dB; the output gain,
-normalized, ranged from −9.8 to +18.3 dB. The input gain sits before the model,
-so it changes how hard the model is driven: the sound, not only the volume.
-Other NAM hosts may apply different gains, or none, so the same model can sound
-different there.
+not zero for 83 of them and ranged from −7.0 to +4.5 dB; the output gain, with
+the loudness of the file, ranged from −9.8 to +18.3 dB. The input gain sits
+before the model, so it changes how hard the model is driven: the sound, not
+only the volume. Other NAM hosts may apply different gains, or none, so the same
+model can sound different there.
 
 Interface level, on the Amp page (or `--interface-dbu`), is the level in dBu
-that your interface reaches at 0 dBFS, from −60 to 60. An interface's manual may
-give it as the maximum input level, for one position of the gain knob: it
-changes when you turn that knob. 12 dBu is the level nam-tui assumes by default.
+that your interface reaches at 0 dBFS, from −60 to 60. nam-tui assumes 12 dBu
+until you set yours. Look for the maximum input level in the manual of your
+interface: it is usually given with the gain knob at its minimum. Three things
+on the front panel change it, and nam-tui sees none of them:
+
+- **The input**, `INST` (or Hi-Z) or `LINE`: each has its own figure. A guitar
+  goes into `INST`.
+- **The gain knob**: every dB you turn it up takes one off the level. The knob
+  rarely shows dB, so the minimum is the only place where you know the level.
+- **The pad**: add what it takes away. With a 20 dB pad, −3 dBu becomes 17 dBu.
+
+For example, Behringer gives −3 dBu for the instrument input of the UMC202HD,
+and +20 dBu for the line input. Left at 12 dBu, a model that declares its input
+level would get 15 dB too much from that instrument input. −3 dBu is also low
+for strong pickups: if Guitar peak, below, says `CLIPS` with the gain at its
+minimum, press the pad.
 
 Guitar peak, on the same page, is the loudest your guitar has been: in dBu for
 the Interface level you set, in dBFS at the interface, before the gate and every
@@ -249,7 +403,7 @@ a guitar, press `Enter` on the line, play as loud as you ever do for a few
 seconds, and read it:
 
 - `CLIPS`: the interface itself saturates, which no setting of nam-tui can undo.
-  Turn its gain down, and change Interface level to match.
+  Turn its gain down or press its pad, and change Interface level to match.
 - `OVER`: the model gets more than full scale, which it never heard when it was
   trained. Check Interface level, then lower Input.
 
@@ -326,7 +480,7 @@ exits with 0 on success and 1 on an error or a failed check.
 - With `NO_COLOR`, the selected row is shown in reverse video.
 - Without a model loaded, the sound passes through, but the input meter and
   the input clip counter stay at zero.
-- There is no silence detection: the model runs even when the gate is closed.
+- The amp model runs even in silence, except with the `ECO` gate.
 - The log (`l`) keeps the last 64 messages of the session, those of the
   start-up and of the audio engine included.
 - On the Linux console, the kernel's built-in font lacks `—` and `…` and shows

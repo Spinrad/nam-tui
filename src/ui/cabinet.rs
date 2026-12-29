@@ -8,10 +8,17 @@ use std::sync::atomic::Ordering;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::audio::cab::{build_cab_convolver, CabCommand};
-use crate::irs::{self, IrNormalize};
+use crate::irs::{self, IrCuts, IrShape};
 use crate::models::is_nam_file;
 use crate::ui::file_browser::BrowserKind;
 use crate::ui::App;
+
+pub(super) fn cut_text(hz: u32) -> String {
+    match hz {
+        0 => "OFF".to_string(),
+        hz => format!("{hz} Hz"),
+    }
+}
 
 impl App {
     pub(super) fn open_ir_selector(&mut self) {
@@ -49,7 +56,7 @@ impl App {
             KeyCode::Enter => {
                 if let Some(path) = self.ir_files.get(self.selected_ir).cloned() {
                     self.ir_open = false;
-                    self.load_ir_path(path, self.cab_normalize);
+                    self.load_ir_path(path, self.cab_shape);
                 }
             }
             _ => {}
@@ -58,11 +65,12 @@ impl App {
 
     /// Loads an IR and reports whether it succeeded.  On failure the reason is
     /// left in `self.status`.
-    pub(super) fn load_ir_path(&mut self, path: PathBuf, normalize: IrNormalize) -> bool {
+    pub(super) fn load_ir_path(&mut self, path: PathBuf, shape: impl Into<IrShape>) -> bool {
+        let shape = shape.into();
         let rate = self.engine.telemetry.sample_rate.load(Ordering::Relaxed);
         let rate = if rate == 0 { 48_000 } else { rate };
         let (convolver, ir_align_samples) =
-            match build_cab_convolver(&path, normalize, rate, &self.engine) {
+            match build_cab_convolver(&path, shape, rate, &self.engine) {
                 Ok(pair) => pair,
                 Err(message) => {
                     self.last_requested[BrowserKind::Ir.index()] = Some(path);
@@ -90,9 +98,11 @@ impl App {
             .is_ok()
         {
             self.last_requested[BrowserKind::Ir.index()] = Some(requested);
+            self.cab_hash = crate::settings::file_hash(&path);
             self.cab_path = Some(path);
             self.missing_at_start.ir = false;
-            self.cab_normalize = normalize;
+            self.cab_shape = shape;
+            self.cab_reshape_waits = false;
             self.cab_latency = ir_align_samples;
             self.cab_clearing = false;
             self.engine.controls.set_cab_enabled(true);
@@ -105,21 +115,67 @@ impl App {
     }
 
     /// Goes to the next normalization.  A loaded IR is loaded again with it, and
-    /// the choice only changes if that works.  A `.nam` cabinet has no use for it.
+    /// the choice only changes if that works.  A `.nam` cabinet has no use for
+    /// it, nor for the cuts.
     pub(super) fn step_cab_normalize(&mut self, forward: bool) {
+        let normalize = self.cab_shape.normalize.step(forward);
+        self.reshape_ir(
+            IrShape {
+                normalize,
+                ..self.cab_shape
+            },
+            "Normalize",
+            format!("IR normalization: {}", normalize.label()),
+        );
+    }
+
+    pub(super) fn set_ir_cuts(&mut self, cuts: IrCuts) {
+        self.reshape_ir(
+            IrShape {
+                cuts,
+                ..self.cab_shape
+            },
+            "A cut",
+            format!(
+                "IR low cut: {}, high cut: {}",
+                cut_text(cuts.low_hz),
+                cut_text(cuts.high_hz)
+            ),
+        );
+    }
+
+    fn reshape_ir(&mut self, shape: IrShape, what: &str, done: String) {
         if self.cab_path.as_deref().is_some_and(is_nam_file) {
-            self.status = "Normalize only applies to a .wav IR.".to_string();
+            self.status = format!("{what} only applies to a .wav IR.");
             return;
         }
-        let normalize = self.cab_normalize.step(forward);
+        if shape == self.cab_shape {
+            return;
+        }
+        if self.cab_path.is_some() && !self.cab_requests.is_full() {
+            self.reload_ir(shape);
+        } else {
+            self.cab_reshape_waits = self.cab_path.is_some();
+            self.cab_shape = shape;
+            self.status = done;
+        }
+    }
+
+    fn reload_ir(&mut self, shape: IrShape) {
         if let Some(path) = self.cab_path.clone() {
             let enabled = self.engine.controls.cab_enabled();
-            if self.load_ir_path(path, normalize) {
+            if self.load_ir_path(path, shape) {
                 self.engine.controls.set_cab_enabled(enabled);
             }
-        } else {
-            self.cab_normalize = normalize;
-            self.status = format!("IR normalization: {}", normalize.label());
+        }
+    }
+
+    /// A key held down asks for more than the crossfades can follow: the last
+    /// value is loaded once there is room for it.
+    pub(super) fn settle_reshape(&mut self) {
+        if self.cab_reshape_waits && !self.cab_requests.is_full() {
+            self.cab_reshape_waits = false;
+            self.reload_ir(self.cab_shape);
         }
     }
 
@@ -127,6 +183,8 @@ impl App {
         self.last_requested[BrowserKind::Ir.index()] = None;
         if self.cab_requests.push(CabCommand::Clear).is_ok() {
             self.cab_path = None;
+            self.cab_hash = None;
+            self.cab_reshape_waits = false;
             self.missing_at_start.ir = false;
             self.cab_latency = 0;
             self.cab_clearing = true;

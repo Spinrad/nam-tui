@@ -24,6 +24,7 @@ use crate::audio::card::{device_card_name, device_card_number, AsoundRoot};
 use crate::audio::convert;
 use crate::audio::dsp::{block_peak, db_to_linear, BypassCrossfade, SmoothedValue};
 use crate::audio::duplex::{handle_stream_error, Duplex};
+use crate::audio::gate::Around;
 use crate::audio::probe::{NoProbe, Probe};
 use crate::audio::rate_check;
 use crate::audio::trace::{Stage, Tracer};
@@ -1327,7 +1328,7 @@ fn run_loop<T: Tracer, P: Probe>(
 
         if blocks.is_multiple_of(16) {
             let (capture_delay, playback_delay) = duplex.delays();
-            update_delays(engine, capture_delay, playback_delay, block, rate);
+            update_delays(engine, capture_delay, playback_delay, rate);
             engine
                 .telemetry
                 .audio_allocations
@@ -1352,17 +1353,6 @@ fn run_loop<T: Tracer, P: Probe>(
     Ok(end)
 }
 
-/// Duration of each phase of the oversampling switch, in seconds.
-const OVERSAMPLE_FADE_SECONDS: f32 = 0.010;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OversamplePhase {
-    Idle,
-    FadeOut,
-    Hold,
-    FadeIn,
-}
-
 /// Persistent DSP state and the per-block processing path extracted from
 /// `run_loop`.
 ///
@@ -1370,10 +1360,6 @@ enum OversamplePhase {
 /// block, and writes the converted playback bytes.  Keeping it independent of
 /// ALSA lets the full chain be tested offline.
 pub(crate) struct BlockProcessor {
-    oversample_factor: u8,
-    oversample_phase: OversamplePhase,
-    oversample_frames: usize,
-    oversample_position: usize,
     input_smoother: SmoothedValue,
     output_smoother: SmoothedValue,
     bypass: BypassCrossfade,
@@ -1407,10 +1393,6 @@ impl BlockProcessor {
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub(crate) fn new(engine: &EngineShared, rate: u32) -> Self {
         Self {
-            oversample_factor: engine.controls.oversample(),
-            oversample_phase: OversamplePhase::Idle,
-            oversample_frames: 0,
-            oversample_position: 0,
             input_smoother: SmoothedValue::new(engine.controls.input_db(), 0.010, rate),
             output_smoother: SmoothedValue::new(engine.controls.output_db(), 0.010, rate),
             bypass: BypassCrossfade::new(engine.controls.bypass(), rate, 0.010),
@@ -1419,84 +1401,11 @@ impl BlockProcessor {
         }
     }
 
-    /// Advances the oversampling switch at a block boundary.
-    ///
-    /// A request that arrives while a transition is running waits for the end
-    /// of the fade-in; the factor applied at the switch is the value requested
-    /// at that instant.
-    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    fn advance_oversample(
-        &mut self,
-        requested: u8,
-        block: u32,
-        has_model: bool,
-        all_resampled: bool,
-    ) {
-        let block_frames = block as usize;
-        match self.oversample_phase {
-            OversamplePhase::FadeOut if self.oversample_position >= self.oversample_frames => {
-                self.oversample_factor = requested;
-                self.oversample_phase = OversamplePhase::Hold;
-                self.oversample_position = 0;
-            }
-            OversamplePhase::Hold if self.oversample_position >= self.oversample_frames => {
-                self.oversample_phase = OversamplePhase::FadeIn;
-                self.oversample_position = 0;
-            }
-            OversamplePhase::FadeIn if self.oversample_position >= self.oversample_frames => {
-                self.oversample_phase = OversamplePhase::Idle;
-                self.oversample_position = 0;
-            }
-            _ => {}
-        }
-
-        if self.oversample_phase == OversamplePhase::Idle && requested != self.oversample_factor {
-            if has_model && !all_resampled {
-                let fade_frames = (self.rate as f32 * OVERSAMPLE_FADE_SECONDS).ceil() as usize;
-                let blocks = fade_frames.div_ceil(block_frames).max(1);
-                self.oversample_frames = blocks * block_frames;
-                self.oversample_phase = OversamplePhase::FadeOut;
-                self.oversample_position = 0;
-            } else {
-                self.oversample_factor = requested;
-            }
-        }
-    }
-
-    /// Applies the switch envelope to the processed signal before the cabinet.
-    ///
-    /// The cabinet must receive an already faded signal: the new oversampling
-    /// filters start from silence, and the cabinet's impulse response would
-    /// otherwise carry that start-up past the end of the fade.  The envelope
-    /// belongs to the processed chain only, so a bypassed dry signal stays
-    /// audible.
-    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    fn apply_oversample_gain(&self, samples: &mut [f32]) {
-        match self.oversample_phase {
-            OversamplePhase::Idle => {}
-            OversamplePhase::Hold => samples.fill(0.0),
-            OversamplePhase::FadeOut => {
-                let total = self.oversample_frames as f32;
-                for (index, sample) in samples.iter_mut().enumerate() {
-                    let position = (self.oversample_position + index) as f32;
-                    *sample *= (total - position) / total;
-                }
-            }
-            OversamplePhase::FadeIn => {
-                let total = self.oversample_frames as f32;
-                for (index, sample) in samples.iter_mut().enumerate() {
-                    let position = (self.oversample_position + index + 1) as f32;
-                    *sample *= position / total;
-                }
-            }
-        }
-    }
-
     /// Processes one block whose mono input is already in `buffers.input`.
     ///
     /// Applies the gate (here or after the amp), input gain and model inference
-    /// (including the crossfade), the oversampling switch envelope, the cabinet
-    /// IR, bypass mixing, metering and playback conversion.  The tracer marks the end of
+    /// (including the crossfade), the cabinet IR, the DC filter, bypass mixing, metering, the
+    /// limiter and playback conversion.  The tracer marks the end of
     /// each stage.
     #[expect(
         clippy::too_many_lines,
@@ -1538,10 +1447,8 @@ impl BlockProcessor {
             neural_amp_modeler_rs::ActivationPrecision::Standard
         };
         neural_amp_modeler_rs::math::activations::set_activation_tls(precision);
-        let requested = engine.controls.oversample();
         let fade_state = models.fade_state();
         let has_model = models.current().is_some() || fade_state.is_some();
-        self.advance_oversample(requested, block, has_model, models.all_resampled());
         let input_target = engine.controls.input_db();
         let output_target = engine.controls.output_db();
         let input_adjust = models.current().map_or(1.0, |model| model.input_mult_adj);
@@ -1557,26 +1464,26 @@ impl BlockProcessor {
         if let Some(reading) = buffers.noise.process(guitar, self.rate, request, &gate) {
             engine.telemetry.set_noise(request, &reading);
         }
-        let gate_state = buffers.gate.process(guitar, self.rate, &gate);
+        let around = Around {
+            input_gain: input_user_gain,
+            amp_latency: (models.oversampling().1 + models.resampler_latency()) as usize,
+        };
+        let gate_state = buffers.gate.process(guitar, self.rate, &gate, around);
         engine.telemetry.set_gate_state(gate_state);
         buffers
             .gate
             .apply_before(&mut buffers.input[..block as usize]);
 
-        let oversample_latency = models.oversample_latency(self.oversample_factor);
-        let uses_resampler = models.uses_resampler();
-        let (published_factor, published_latency) =
-            oversample_telemetry(uses_resampler, self.oversample_factor, oversample_latency);
+        let (oversample, oversample_latency) = models.oversampling();
         engine
             .telemetry
-            .set_oversample(published_factor, published_latency);
+            .set_oversample(oversample, oversample_latency);
         let resampler_latency = models.resampler_latency();
         engine
             .telemetry
             .resampler_latency_frames
             .store(resampler_latency, Ordering::Relaxed);
-        let dry_delay_frames =
-            models.dry_delay_latency(self.oversample_factor) as usize + cab_latency as usize;
+        let dry_delay_frames = models.dry_delay_latency() as usize + cab_latency as usize;
         // Retarget the dry delay only when the dry signal had no weight in the
         // previous mix: moving the read point in one sample would otherwise
         // skip or replay as much audio as the delay moves by.  A new session
@@ -1643,15 +1550,15 @@ impl BlockProcessor {
         let (current, fading) = models.current_and_fade_mut();
         let has_fading = fading.is_some();
         let has_model_chain = current.is_some() || has_fading;
-        if has_model_chain {
+        // A model that is fading in or out runs: it has a gain of its own.
+        if has_model_chain && !has_fading && buffers.gate.amp_stops() {
+            buffers.model_output[..len].fill(0.0);
+        } else if has_model_chain {
             if let Some(model) = current {
                 render_model(
                     model,
                     &buffers.model_input[..len],
                     &mut buffers.model_output[..len],
-                    self.oversample_factor,
-                    &mut buffers.oversample_input[..],
-                    &mut buffers.oversample_output[..],
                     &mut buffers.resample_l[..],
                     &mut buffers.resample_r[..],
                     &mut buffers.resample_stage[..],
@@ -1670,9 +1577,6 @@ impl BlockProcessor {
                     old,
                     &buffers.fade_input[..len],
                     &mut buffers.fade_output[..len],
-                    self.oversample_factor,
-                    &mut buffers.oversample_input[..],
-                    &mut buffers.oversample_output[..],
                     &mut buffers.resample_l[..],
                     &mut buffers.resample_r[..],
                     &mut buffers.resample_stage[..],
@@ -1731,28 +1635,31 @@ impl BlockProcessor {
             models.note_rendered_without_model();
         }
 
-        // The envelope must reach the cabinet input: the new oversampling
-        // filters start from silence, and the cabinet's impulse response would
-        // otherwise carry that start-up past the end of the fade.  It applies
-        // to the processed chain only, so a bypassed dry signal stays audible.
-        self.apply_oversample_gain(processed);
         // In front of the cabinet, whose tail then rings out by itself.
         buffers.gate.apply_after(processed);
         trace.mark(Stage::Fade);
 
         cab.process(processed, cab_enabled);
+        buffers
+            .dc_filter
+            .process(engine.controls.dc_filter(), processed);
         trace.mark(Stage::Cab);
         check_rt_status(engine, rt_status);
         self.bypass
             .mix(engine.controls.bypass(), dry, processed, block);
-        if self.oversample_phase != OversamplePhase::Idle {
-            self.oversample_position += block as usize;
-        }
 
+        // In front of the limiter, which must not hide a level that is wrong.
         let (output_peak, output_clips) = block_peak(processed);
         engine
             .telemetry
             .set_levels(input_peak, input_clips, output_peak, output_clips);
+        buffers
+            .limiter
+            .process(engine.controls.limiter(), processed);
+        engine
+            .telemetry
+            .limiter_latency_frames
+            .store(buffers.limiter.latency_frames(), Ordering::Relaxed);
         trace.mark(Stage::Mix);
 
         convert::mono_to_playback(
@@ -1791,16 +1698,13 @@ pub(crate) fn poll_model_and_cab(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "resampler and oversampling scratch buffers are borrowed separately to avoid aliasing; grouping them needs an engine refactor"
+    reason = "resampler scratch buffers are borrowed separately to avoid aliasing; grouping them needs an engine refactor"
 )]
 #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 fn render_model(
     model: &mut LoadedNam,
     input: &[f32],
     output: &mut [f32],
-    factor: u8,
-    os_input: &mut [f32],
-    os_output: &mut [f32],
     resample_l: &mut [f32],
     resample_r: &mut [f32],
     resample_stage: &mut [f32],
@@ -1834,41 +1738,10 @@ fn render_model(
         output[output_progress.samples_written..len].fill(0.0);
         return;
     }
-    match factor {
-        1 => {
-            if model.os_factor != 1 {
-                model.os_x2.reset();
-                model.os_factor = 1;
-            }
-            let os_len = model
-                .os_x2
-                .upsample(input, &mut os_input[..len * 2], Some(rt_status));
-            model
-                .model
-                .process(&os_input[..os_len], &mut os_output[..os_len]);
-            model
-                .os_x2
-                .downsample(&os_output[..os_len], &mut output[..len], Some(rt_status));
-        }
-        2 => {
-            if model.os_factor != 2 {
-                model.os_x4.reset();
-                model.os_factor = 2;
-            }
-            let os_len = model
-                .os_x4
-                .upsample(input, &mut os_input[..len * 4], Some(rt_status));
-            model
-                .model
-                .process(&os_input[..os_len], &mut os_output[..os_len]);
-            model
-                .os_x4
-                .downsample(&os_output[..os_len], &mut output[..len], Some(rt_status));
-        }
-        _ => {
-            model.os_factor = 0;
-            model.model.process(input, &mut output[..len]);
-        }
+    if let Some(bank) = model.oversampled.as_mut() {
+        bank.process(input, &mut output[..len], Some(rt_status));
+    } else {
+        model.model.process(input, &mut output[..len]);
     }
 }
 
@@ -1894,20 +1767,10 @@ fn check_rt_status(engine: &EngineShared, rt_status: &RtStatusFlags) {
 }
 
 #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-fn oversample_telemetry(uses_resampler: bool, factor: u8, latency: u32) -> (u8, u32) {
-    if uses_resampler {
-        (0, 0)
-    } else {
-        (factor, latency)
-    }
-}
-
-#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 fn update_delays(
     engine: &EngineShared,
     capture_delay: Option<i32>,
     playback_delay: Option<i32>,
-    block: u32,
     rate: u32,
 ) {
     if let Some(delay) = capture_delay {
@@ -1932,12 +1795,18 @@ fn update_delays(
             .resampler_latency_frames
             .load(Ordering::Relaxed);
         let cab = engine.telemetry.cab_latency_frames.load(Ordering::Relaxed);
+        let limiter = engine
+            .telemetry
+            .limiter_latency_frames
+            .load(Ordering::Relaxed);
+        // The block itself is already in the playback delay, which is read just
+        // after the write.
         let queued = capture.max(0) as f64
             + playback.max(0) as f64
-            + f64::from(block)
             + f64::from(oversample)
             + f64::from(resampler)
-            + f64::from(cab);
+            + f64::from(cab)
+            + f64::from(limiter);
         let latency_us = queued / f64::from(rate) * 1.0e6;
         engine.telemetry.estimated_latency_us.store(
             latency_us.min(f64::from(u32::MAX)) as u32,
@@ -2010,12 +1879,6 @@ mod tests {
                 || message.starts_with("Duplex devices here: "),
             "{message}"
         );
-    }
-
-    #[test]
-    fn oversample_telemetry_restores_the_normal_path() {
-        assert_eq!(oversample_telemetry(true, 2, 96), (0, 0));
-        assert_eq!(oversample_telemetry(false, 2, 96), (2, 96));
     }
 
     #[test]
@@ -2106,7 +1969,7 @@ mod tests {
 
     #[test]
     fn resampler_consumes_a_host_block_at_the_supported_maximum_rate() {
-        let mut resampler = NamResampler::new_simple(48_000, 176_400).expect("resampler");
+        let mut resampler = NamResampler::new(48_000, 176_400).expect("resampler");
         let host = vec![0.1f32; 1024];
         let mut left = vec![0.0f32; 4096];
         let mut right = vec![0.0f32; 4096];
@@ -2129,7 +1992,7 @@ mod tests {
         let mut model = pair.model_l.take().expect("model");
         model.set_max_buffer_size(4096).expect("max block");
         model.reset(44_100, 4096).expect("reset");
-        let resampler = NamResampler::new_simple(48_000, 44_100).expect("resampler");
+        let resampler = NamResampler::new(48_000, 44_100).expect("resampler");
         LoadedNam::for_test(model, 44_100, Some(4096), Path::new("/tmp/resample.nam"))
             .with_resampler(resampler, 12)
             .with_resample_carry(4096 + 512)
@@ -2157,9 +2020,6 @@ mod tests {
             &mut a,
             &input,
             &mut output_a,
-            0,
-            &mut [],
-            &mut [],
             &mut resample_l,
             &mut resample_r,
             &mut resample_stage,
@@ -2170,9 +2030,6 @@ mod tests {
             &mut b,
             &input,
             &mut output_b,
-            0,
-            &mut [],
-            &mut [],
             &mut resample_l,
             &mut resample_r,
             &mut resample_stage,
@@ -2196,9 +2053,6 @@ mod tests {
             &mut a,
             &input,
             &mut output_a,
-            0,
-            &mut [],
-            &mut [],
             &mut resample_l,
             &mut resample_r,
             &mut resample_stage,
@@ -2209,9 +2063,6 @@ mod tests {
             &mut b,
             &input,
             &mut output_b,
-            0,
-            &mut [],
-            &mut [],
             &mut resample_l,
             &mut resample_r,
             &mut resample_stage,
@@ -2227,90 +2078,6 @@ mod tests {
         assert_eq!(crate::alloc_audit::allocations(), allocs);
         assert_eq!(crate::alloc_audit::deallocations(), deallocs);
         crate::alloc_audit::leave_audio();
-    }
-
-    fn identity_model(path: &str) -> LoadedNam {
-        let system = SystemSnapshot::capture();
-        let json = br#"{"version":"0.7.0","architecture":"Linear",
-            "config":{"receptive_field":1,"bias":false},"weights":[1.0],
-            "sample_rate":48000}"#;
-        let mut pair =
-            load_and_build_model_from_bytes(json, &system, false, LoadOptions::default())
-                .expect("synthetic model");
-        let mut model = pair.model_l.take().expect("mono model");
-        model.set_max_buffer_size(1024).expect("max block");
-        model.reset(48_000, 1024).expect("reset");
-        LoadedNam::for_test(model, 48_000, Some(1024), std::path::Path::new(path))
-            .with_topology("identity")
-    }
-
-    fn render(
-        model: &mut LoadedNam,
-        input: &[f32],
-        output: &mut [f32],
-        os_in: &mut [f32],
-        os_out: &mut [f32],
-        rt: &RtStatusFlags,
-    ) {
-        let mut rl = [];
-        let mut rr = [];
-        let mut stage = [];
-        let mut host_r = [];
-        render_model(
-            model,
-            input,
-            output,
-            1,
-            os_in,
-            os_out,
-            &mut rl,
-            &mut rr,
-            &mut stage,
-            &mut host_r,
-            rt,
-        );
-    }
-
-    #[test]
-    fn model_switch_does_not_reuse_the_wrong_oversampling_history() {
-        let mut old = identity_model("/tmp/old.nam");
-        let mut new = identity_model("/tmp/new.nam");
-        let block = 128;
-        let mut os_in = vec![0.0f32; block * 2];
-        let mut os_out = vec![0.0f32; block * 2];
-        let rt = RtStatusFlags::new();
-        let mut input = vec![0.0f32; block];
-        let mut old_out = vec![0.0f32; block];
-        let mut new_out = vec![0.0f32; block];
-        let mut fade_out = vec![0.0f32; block];
-        let mut phase = 0.0f32;
-
-        let fill_sine = |input: &mut [f32], phase: &mut f32| {
-            for sample in input.iter_mut() {
-                *sample = 0.8 * phase.sin();
-                *phase += 0.01;
-            }
-        };
-        for _ in 0..8 {
-            fill_sine(&mut input, &mut phase);
-            render(&mut old, &input, &mut old_out, &mut os_in, &mut os_out, &rt);
-        }
-        let last_old = old_out[block - 1];
-        fill_sine(&mut input, &mut phase);
-        render(&mut new, &input, &mut new_out, &mut os_in, &mut os_out, &rt);
-        render(
-            &mut old,
-            &input,
-            &mut fade_out,
-            &mut os_in,
-            &mut os_out,
-            &rt,
-        );
-        let seam = (fade_out[0] - last_old).abs();
-        assert!(
-            seam < 0.02,
-            "oversampling seam at model switch is {seam:.3} (expected ~0.02)"
-        );
     }
 
     const CARD: &str = "hw:CARD=U192k,DEV=0";
@@ -3581,7 +3348,6 @@ mod tests {
     fn run(
         capture: Option<i32>,
         playback: Option<i32>,
-        block: u32,
         rate: u32,
         oversample: u32,
         resampler: u32,
@@ -3600,7 +3366,7 @@ mod tests {
             .telemetry
             .cab_latency_frames
             .store(cab, Ordering::Relaxed);
-        update_delays(&engine, capture, playback, block, rate);
+        update_delays(&engine, capture, playback, rate);
         engine
     }
 
@@ -3627,50 +3393,59 @@ mod tests {
 
     #[test]
     fn reference_latency() {
-        let engine = run(Some(200), Some(422), 128, 48_000, 0, 0, 0);
+        let engine = run(Some(200), Some(422), 48_000, 0, 0, 0);
         assert_eq!(capture_delay(&engine), 200);
         assert_eq!(playback_delay(&engine), 422);
-        assert_eq!(estimate(&engine), 15_625);
+        assert_eq!(estimate(&engine), 12_958);
     }
 
     #[test]
     fn negative_capture_is_published_raw_but_clamped_for_the_estimate() {
-        let engine = run(Some(-6), Some(622), 128, 48_000, 0, 0, 0);
+        let engine = run(Some(-6), Some(622), 48_000, 0, 0, 0);
         assert_eq!(capture_delay(&engine), -6);
         assert_eq!(playback_delay(&engine), 622);
-        assert_eq!(estimate(&engine), 15_625);
+        assert_eq!(estimate(&engine), 12_958);
     }
 
     #[test]
     fn negative_playback_is_published_raw_but_clamped_for_the_estimate() {
-        let engine = run(Some(622), Some(-6), 128, 48_000, 0, 0, 0);
+        let engine = run(Some(622), Some(-6), 48_000, 0, 0, 0);
         assert_eq!(capture_delay(&engine), 622);
         assert_eq!(playback_delay(&engine), -6);
-        assert_eq!(estimate(&engine), 15_625);
+        assert_eq!(estimate(&engine), 12_958);
     }
 
     #[test]
     fn two_times_oversampling_latency() {
-        let engine = run(Some(200), Some(410), 128, 48_000, 12, 0, 0);
-        assert_eq!(estimate(&engine), 15_625);
+        let engine = run(Some(200), Some(410), 48_000, 12, 0, 0);
+        assert_eq!(estimate(&engine), 12_958);
     }
 
     #[test]
     fn four_times_oversampling_latency() {
-        let engine = run(Some(200), Some(404), 128, 48_000, 18, 0, 0);
-        assert_eq!(estimate(&engine), 15_625);
+        let engine = run(Some(200), Some(404), 48_000, 18, 0, 0);
+        assert_eq!(estimate(&engine), 12_958);
     }
 
     #[test]
     fn resampler_and_cab_latency() {
-        let engine = run(Some(200), Some(338), 128, 48_000, 0, 20, 64);
-        assert_eq!(estimate(&engine), 15_625);
+        let engine = run(Some(200), Some(338), 48_000, 0, 20, 64);
+        assert_eq!(estimate(&engine), 12_958);
     }
 
     #[test]
     fn measured_ir_and_resampler_latency_reach_the_estimate() {
-        let engine = run(Some(200), Some(410), 128, 48_000, 0, 7, 68);
-        assert_eq!(estimate(&engine), 16_937);
+        let engine = run(Some(200), Some(410), 48_000, 0, 7, 68);
+        assert_eq!(estimate(&engine), 14_270);
+    }
+
+    #[test]
+    fn the_latency_of_the_limiter_reaches_the_estimate() {
+        let engine = EngineShared::new();
+        let latency = &engine.telemetry.limiter_latency_frames;
+        latency.store(72, Ordering::Relaxed);
+        update_delays(&engine, Some(200), Some(350), 48_000);
+        assert_eq!(estimate(&engine), 12_958);
     }
 
     #[test]
@@ -3684,7 +3459,7 @@ mod tests {
             .telemetry
             .playback_delay_frames
             .store(-1, Ordering::Relaxed);
-        update_delays(&engine, Some(200), None, 128, 48_000);
+        update_delays(&engine, Some(200), None, 48_000);
         assert_eq!(capture_delay(&engine), 200);
         assert_eq!(playback_delay(&engine), -1);
         assert_eq!(estimate(&engine), 12_345);

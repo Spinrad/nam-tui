@@ -115,12 +115,15 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 Then open a new terminal, so that `cargo` is found, and go on:
 
 ```sh
-git clone https://github.com/Spinrad/nam-tui.git
+git clone --single-branch https://github.com/Spinrad/nam-tui.git
 cd nam-tui
 scripts/env-check.sh     # checks the build environment
 cargo build --release
 ./target/release/nam-tui --check --device <CARD>
 ```
+
+Without `--single-branch`, git also downloads the sounds of the web page, which
+the build does not need.
 
 The x86-64-v3 target is set in `.cargo/config.toml`, as NeuralAmpModeler-rs
 requires.

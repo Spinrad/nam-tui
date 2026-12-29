@@ -1,6 +1,6 @@
 use super::*;
 use crate::audio::dsp::db_to_linear;
-use crate::audio::gate::{Gate, GateKind, GateState};
+use crate::audio::gate::{Around, Gate, GateKind, GateState};
 
 const RATE: u32 = 48_000;
 
@@ -197,38 +197,49 @@ fn the_thresholds_leave_a_margin_above_the_noise() {
     let reading = NoiseReading {
         mean: 1.0e-7,
         loudest: 1.0e-6,
+        loudest_raw: 1.0e-5,
         steady: true,
     };
-    assert_eq!(reading.thresholds_db(6.0), (-55.0, -52.0));
-    assert_eq!(reading.thresholds_db(10.0), (-55.0, -48.0));
+    let thresholds = |soft, nam_tui, eco| Thresholds {
+        nam_rs: soft,
+        nam_tui,
+        expander: soft,
+        eco,
+    };
+    assert_eq!(reading.thresholds_db(6.0), thresholds(-55.0, -52.0, -40.0));
+    assert_eq!(reading.thresholds_db(10.0), thresholds(-55.0, -48.0, -40.0));
     // Half dB steps, always up.
     let reading = NoiseReading {
         mean: 1.1e-7,
         loudest: 1.02e-6,
+        loudest_raw: 1.02e-5,
         ..reading
     };
-    assert_eq!(reading.thresholds_db(6.0), (-54.5, -51.5));
+    assert_eq!(reading.thresholds_db(6.0), thresholds(-54.5, -51.5, -39.5));
 }
 
 #[test]
 fn a_silent_or_broken_input_still_gives_numbers() {
     let reading = measure(&vec![0.0; frames(1_500)]).expect("reading");
     assert!(reading.steady);
-    assert_eq!(reading.thresholds_db(6.0), (-105.0, -112.0));
+    let thresholds = reading.thresholds_db(6.0);
+    assert_eq!((thresholds.nam_rs, thresholds.nam_tui), (-105.0, -112.0));
+    assert_eq!((thresholds.expander, thresholds.eco), (-105.0, -110.0));
     for sample in [f32::NAN, f32::INFINITY] {
         let mut input = tone(1_000.0, -60.0, 1_500);
         input[frames(700)] = sample;
         let reading = measure(&input).expect("reading");
         assert!(reading.mean.is_finite() && reading.loudest.is_finite());
+        assert!(reading.loudest_raw.is_finite());
     }
 }
 
-/// What it is for: set by one second of noise, both gates stay shut on the
-/// noise that follows, and open for a soft note.
+/// What it is for: set by one second of noise, every gate stays shut on the
+/// noise that follows, and opens for a soft note.
 #[test]
 fn measured_thresholds_shut_the_noise_and_let_soft_notes_in() {
     for (hum, low_cut_hz) in [(false, 0), (true, 0), (true, 100)] {
-        for kind in [GateKind::NamRs, GateKind::NamTui] {
+        for kind in GateKind::ALL {
             let mut gate_settings = GateSettings {
                 kind,
                 low_cut_hz,
@@ -236,23 +247,34 @@ fn measured_thresholds_shut_the_noise_and_let_soft_notes_in() {
             };
             let noise = pickup(-75.0, hum, 1_500, 11);
             let reading = measure_by(&noise, &gate_settings, 64).expect("reading");
-            let (nam, ours) = reading.thresholds_db(gate_settings.hysteresis_db);
-            gate_settings.nam_threshold_db = nam;
-            gate_settings.threshold_db = ours;
+            let thresholds = reading.thresholds_db(gate_settings.hysteresis_db);
+            gate_settings.nam_threshold_db = thresholds.nam_rs;
+            gate_settings.threshold_db = thresholds.nam_tui;
+            gate_settings.expander_threshold_db = thresholds.expander;
+            // So that its reduction shows on the state.
+            gate_settings.expander_ratio = 20.0;
+            gate_settings.eco_threshold_db = thresholds.eco;
 
+            let alone = Around {
+                input_gain: 1.0,
+                amp_latency: 0,
+            };
             let mut gate = Gate::new();
             let mut state = |input: &[f32]| {
                 input
                     .chunks(64)
-                    .map(|chunk| gate.process(chunk, RATE, &gate_settings))
+                    .map(|chunk| gate.process(chunk, RATE, &gate_settings, alone))
                     .collect::<Vec<_>>()
             };
             let context = format!("{kind:?}, hum {hum}, low cut {low_cut_hz}");
             let after = pickup(-75.0, hum, 20_000, 77);
+            // ECO opens when it is switched on, and goes back in 60 ms.
+            let start = if kind == GateKind::Eco { frames(60) } else { 0 };
+            state(&after[..start]);
             assert!(
-                state(&after)
+                state(&after[start..])
                     .iter()
-                    .all(|state| *state == GateState::Closed),
+                    .all(|state| *state != GateState::Open),
                 "{context}"
             );
             // 20 dB above the noise, far from the -20 dBFS of normal playing.
@@ -260,7 +282,7 @@ fn measured_thresholds_shut_the_noise_and_let_soft_notes_in() {
             let note = tone(220.0, peak, 100);
             assert_eq!(state(&note).last(), Some(&GateState::Open), "{context}");
             // Back to the noise, it closes again.
-            assert_eq!(state(&after).last(), Some(&GateState::Closed), "{context}");
+            assert_ne!(state(&after).last(), Some(&GateState::Open), "{context}");
         }
     }
 }

@@ -10,16 +10,24 @@
   release where it is out of date. `Cargo.lock` is the reference for exact
   versions. The release archive includes `THIRD_PARTY_LICENSES.md` from
   0.3.0-dev.4, and a CycloneDX SBOM (`sbom.cdx.json`).
-- The **NeuralAmpModeler-rs** 4.0.0 engine is an external Cargo dependency
+- The **NeuralAmpModeler-rs** 5.0.0 engine is an external Cargo dependency
   published under **Apache-2.0** (see `THIRD_PARTY_NOTICES.md`). It is linked
   into the binary, but its code is not copied into this repository.
 - libasound (LGPL-2.1-or-later) is linked dynamically.
 - NAM models (`.nam`, `.namb`) and cabinet IRs are provided by the user and
-  carry their own licenses; none are included. Three of the fourteen test
-  models in `tests/fixtures/models/` come from Mike Oliphant's fork of
-  NeuralAmpModelerCore (MIT, see `tests/fixtures/README.md`), and a fourth
-  adds metadata to one of them; they are not shipped in the binary. The others
-  were generated or written for the tests.
+  carry their own licenses; none are included. Of the fifteen test models in
+  `tests/fixtures/models/`, one comes from Steven Atkinson's
+  NeuralAmpModelerCore, three from Mike Oliphant's fork of it (MIT, see
+  `tests/fixtures/README.md`), and a fifth adds metadata to one of those. The
+  others were generated or written for the tests. One test IR comes from the
+  Puke Amp Asset Library (CC BY 4.0, same page). None of them is shipped in the
+  binary or in the release archives.
+- The noise that measures the loudness of a model,
+  `src/nam/loudness_input.wav`, comes from Steven Atkinson's
+  [neural-amp-modeler](https://github.com/sdatkinson/neural-amp-modeler) (MIT),
+  and the calculation in `src/nam/loudness.rs` follows its
+  `nam/models/base.py`. The file is part of the binary: `THIRD_PARTY_NOTICES.md`
+  has its license, and must go with it.
 - No code from the NAM LV2 plugin, NeuralAudio, PiPedal or Ardour has been
   copied or adapted. These projects were read to understand interfaces and
   engineering principles.

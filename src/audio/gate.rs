@@ -1,10 +1,11 @@
-//! The noise gate: ours, or the musical gate of NeuralAmpModeler-rs.
+//! The noise gate: ours, or one of the three of NeuralAmpModeler-rs.
 //!
-//! Both listen to the guitar as it leaves the interface, before every gain, and
-//! work out one gain per sample.  The gain is then applied before the amp or
-//! after it.  Nothing depends on the size of the blocks.
+//! All of them listen to the guitar before the amp and work out one gain per
+//! sample.  The gain is then applied before the amp or after it.  Only `ECO`
+//! depends on the size of the blocks: it compares their level, whole.
 
 use neural_amp_modeler_rs::dsp::musical_gate::MusicalNoiseGate;
+use neural_amp_modeler_rs::dsp::noise_gate::{NoiseGateMode, UnifiedNoiseGate};
 
 use crate::audio::buffers::{MonoBuffer, MAX_BLOCK_FRAMES};
 use crate::audio::dsp::db_to_linear;
@@ -22,6 +23,8 @@ pub const MIN_DEPTH_DB: f32 = -80.0;
 pub const MAX_DEPTH_DB: f32 = -6.0;
 pub const MIN_LOW_CUT_HZ: u32 = 40;
 pub const MAX_LOW_CUT_HZ: u32 = 200;
+pub const MIN_RATIO: f32 = 1.5;
+pub const MAX_RATIO: f32 = 20.0;
 
 /// Fade between two gates, or between a gate and none.
 const SWITCH_SECONDS: f32 = 0.010;
@@ -41,17 +44,36 @@ const MIN_AUTO_MS: f32 = 15.0;
 const OPEN_GAIN: f32 = 0.944;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum GateKind {
     /// The gate of NeuralAmpModeler-rs, applied after the amp.
     NamRs,
     NamTui,
+    /// Its expander: the further below the threshold, the lower.
+    Expander,
+    /// Its gate that lets the amp model stop during silence.
+    Eco,
 }
 
 impl GateKind {
+    pub const ALL: [Self; 4] = [Self::NamRs, Self::NamTui, Self::Expander, Self::Eco];
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::NamTui,
+            2 => Self::Expander,
+            3 => Self::Eco,
+            _ => Self::NamRs,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::NamRs => "NAM-RS",
             Self::NamTui => "NAM-TUI",
+            Self::Expander => "EXPANDER (NAM-RS)",
+            Self::Eco => "ECO (NAM-RS)",
         }
     }
 }
@@ -77,6 +99,8 @@ pub enum GateState {
     Off,
     Open,
     Closed,
+    /// Closed, and the amp model does not run.
+    AmpStopped,
 }
 
 /// Gate settings, copied from the atomics once per block.  The defaults are
@@ -101,6 +125,13 @@ pub struct GateSettings {
     pub depth_db: Option<f32>,
     /// High-pass filter in front of the detector only; 0 is off.
     pub low_cut_hz: u32,
+    pub expander_threshold_db: f32,
+    /// At 2, what is 10 dB below the threshold comes out 5 dB lower still.
+    pub expander_ratio: f32,
+    pub eco_threshold_db: f32,
+    /// The gates of the engine hear the guitar after the Input gain, instead
+    /// of as it leaves the interface.
+    pub after_input: bool,
 }
 
 impl Default for GateSettings {
@@ -119,22 +150,28 @@ impl Default for GateSettings {
             auto_max_ms: 400,
             depth_db: None,
             low_cut_hz: 0,
+            expander_threshold_db: -60.0,
+            expander_ratio: 2.0,
+            eco_threshold_db: -60.0,
+            after_input: false,
         }
     }
 }
 
-/// The three places a gate can be: ours before the amp, ours after it, and the
-/// engine's.
+/// The places a gate can be: ours before the amp, ours after it, and the three
+/// of the engine, always after.
 const BEFORE: usize = 0;
 const AFTER: usize = 1;
 const NAM_AFTER: usize = 2;
+const EXPANDER_AFTER: usize = 3;
+const ECO_AFTER: usize = 4;
 
 /// How much of the gate at each place is applied.  Every weight moves over
 /// 10 ms, so a switch does not click, and a gate only leaves once the next one
 /// is in: a closed gate lets nothing through while it moves.
 #[derive(Default)]
 struct Blend {
-    weights: [f32; 3],
+    weights: [f32; 5],
 }
 
 impl Blend {
@@ -356,20 +393,35 @@ fn fade_step(length: f32) -> f32 {
     db_to_linear(-RELEASE_DB / length.max(1.0))
 }
 
-/// Both gates, and the gains of the current block.  Built with the audio
-/// buffers, before the streams start: the gate of NeuralAmpModeler-rs allocates
-/// its memory when it is created.
+/// What the gates of one block need to know besides their settings.
+#[derive(Clone, Copy)]
+pub struct Around {
+    pub input_gain: f32,
+    /// How late the amp model is, in samples.
+    pub amp_latency: usize,
+}
+
+/// Every gate, and the gains of the current block.  Built with the audio
+/// buffers, before the streams start: the gates of NeuralAmpModeler-rs allocate
+/// their memory when they are created.
 pub struct Gate {
     ours: NamTuiGate,
     nam: MusicalNoiseGate,
+    expander: UnifiedNoiseGate,
+    expander_ran: bool,
+    eco: UnifiedNoiseGate,
+    eco_ran: bool,
+    eco_last: f32,
     blend: Blend,
     started: bool,
     gains_before: MonoBuffer,
     gains_after: MonoBuffer,
     ours_gains: MonoBuffer,
-    nam_gains: MonoBuffer,
+    /// Those of the three gates of the engine.
+    nam_gains: [MonoBuffer; 3],
     before_applies: bool,
     after_applies: bool,
+    amp_stops: bool,
 }
 
 impl Default for Gate {
@@ -383,20 +435,32 @@ impl Gate {
         Self {
             ours: NamTuiGate::new(),
             nam: MusicalNoiseGate::new(48_000),
+            expander: UnifiedNoiseGate::new(NoiseGateMode::ModernMusical, 48_000),
+            expander_ran: false,
+            eco: UnifiedNoiseGate::new(NoiseGateMode::EcoSilence, 48_000),
+            eco_ran: false,
+            eco_last: 1.0,
             blend: Blend::default(),
             started: false,
             gains_before: MonoBuffer::new(),
             gains_after: MonoBuffer::new(),
             ours_gains: MonoBuffer::new(),
-            nam_gains: MonoBuffer::new(),
+            nam_gains: std::array::from_fn(|_| MonoBuffer::new()),
             before_applies: false,
             after_applies: false,
+            amp_stops: false,
         }
     }
 
     /// Works out the gains of one block from the raw guitar.
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    pub fn process(&mut self, input: &[f32], rate: u32, settings: &GateSettings) -> GateState {
+    pub fn process(
+        &mut self,
+        input: &[f32],
+        rate: u32,
+        settings: &GateSettings,
+        around: Around,
+    ) -> GateState {
         let len = input.len().min(MAX_BLOCK_FRAMES);
         let input = &input[..len];
         let wanted = match (settings.enabled, settings.kind, settings.position) {
@@ -404,6 +468,8 @@ impl Gate {
             (true, GateKind::NamRs, _) => Some(NAM_AFTER),
             (true, GateKind::NamTui, GatePosition::BeforeAmp) => Some(BEFORE),
             (true, GateKind::NamTui, GatePosition::AfterAmp) => Some(AFTER),
+            (true, GateKind::Expander, _) => Some(EXPANDER_AFTER),
+            (true, GateKind::Eco, _) => Some(ECO_AFTER),
         };
         if !self.started {
             // Nothing has played yet: no fade, and the gate starts closed.
@@ -414,11 +480,22 @@ impl Gate {
         }
         self.before_applies = self.blend.runs(BEFORE, wanted);
         let nam_runs = self.blend.runs(NAM_AFTER, wanted);
-        self.after_applies = nam_runs || self.blend.runs(AFTER, wanted);
+        let expander_runs = self.blend.runs(EXPANDER_AFTER, wanted);
+        let eco_runs = self.blend.runs(ECO_AFTER, wanted);
+        self.after_applies =
+            nam_runs || expander_runs || eco_runs || self.blend.runs(AFTER, wanted);
         let gains_before = &mut self.gains_before[..len];
         let gains_after = &mut self.gains_after[..len];
         let ours_gains = &mut self.ours_gains[..len];
-        let nam_gains = &mut self.nam_gains[..len];
+        let [nam_gains, expander_gains, eco_gains] = &mut self.nam_gains;
+        let nam_gains = &mut nam_gains[..len];
+        let expander_gains = &mut expander_gains[..len];
+        let eco_gains = &mut eco_gains[..len];
+        let scale = if settings.after_input {
+            around.input_gain
+        } else {
+            1.0
+        };
 
         // Ours always listens: between its two thresholds, only what came before
         // says whether it is open.
@@ -429,26 +506,67 @@ impl Gate {
             .set_threshold(f64::from(settings.nam_threshold_db), nam_runs);
         nam_gains.fill(1.0);
         if nam_runs {
-            self.nam.process_trigger(input, &[], len, true);
+            self.nam
+                .process_trigger_scaled(input, &[], len, true, f64::from(scale));
             self.nam.apply_gain(nam_gains, &mut [], len, true);
         }
+        if self.expander.latency_align_samples() != around.amp_latency {
+            self.expander.set_latency_align_samples(around.amp_latency);
+        }
+        if expander_runs {
+            self.expander.set_ratio(settings.expander_ratio);
+        }
+        run_unified(
+            (&mut self.expander, &mut self.expander_ran),
+            (settings.expander_threshold_db, expander_runs),
+            (input, scale),
+            expander_gains,
+        );
+        run_unified(
+            (&mut self.eco, &mut self.eco_ran),
+            (settings.eco_threshold_db, eco_runs),
+            (input, scale),
+            eco_gains,
+        );
+        limit_steps(&mut self.eco_last, eco_gains);
 
         let step = 1.0 / (SWITCH_SECONDS * rate as f32);
         for index in 0..len {
             self.blend.advance(wanted, step);
-            let (ours, nam) = (ours_gains[index], nam_gains[index]);
+            let ours = ours_gains[index];
             gains_before[index] = self.blend.gain(BEFORE, ours);
-            gains_after[index] = self.blend.gain(AFTER, ours) * self.blend.gain(NAM_AFTER, nam);
+            gains_after[index] = self.blend.gain(AFTER, ours)
+                * self.blend.gain(NAM_AFTER, nam_gains[index])
+                * self.blend.gain(EXPANDER_AFTER, expander_gains[index])
+                * self.blend.gain(ECO_AFTER, eco_gains[index]);
         }
+        // The gate can close in the middle of a block, whose start still sounds.
+        self.amp_stops = eco_runs
+            && self.eco.should_skip_inference()
+            && gains_after.iter().all(|gain| *gain == 0.0);
 
         let last = |gains: &[f32]| gains.last().copied().unwrap_or(1.0);
         if !settings.enabled {
             GateState::Off
+        } else if self.amp_stops {
+            GateState::AmpStopped
         } else if last(gains_before) * last(gains_after) < OPEN_GAIN {
             GateState::Closed
         } else {
             GateState::Open
         }
+    }
+
+    #[cfg(test)]
+    pub fn expander_latency(&self) -> usize {
+        self.expander.latency_align_samples()
+    }
+
+    /// True when nothing of the amp is heard in this block, so that its model
+    /// need not run.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn amp_stops(&self) -> bool {
+        self.amp_stops
     }
 
     /// Applies the block's gains to the guitar, in front of the amp.
@@ -465,6 +583,37 @@ impl Gate {
         if self.after_applies {
             multiply(samples, &self.gains_after[..]);
         }
+    }
+}
+
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+fn run_unified(
+    (gate, ran): (&mut UnifiedNoiseGate, &mut bool),
+    (threshold_db, runs): (f32, bool),
+    (input, scale): (&[f32], f32),
+    gains: &mut [f32],
+) {
+    gains.fill(1.0);
+    if runs || *ran {
+        // Turning it on or off also makes it forget the past.
+        gate.set_threshold(threshold_db, runs);
+        *ran = runs;
+    }
+    if runs {
+        gate.process_trigger(input, &[], input.len(), true, scale);
+        gate.apply_gain(gains, &mut [], input.len(), true);
+    }
+}
+
+/// The gate of the engine jumps when a note comes during its fade-out.  Its own
+/// fades, 1 ms at the shortest, are slower than this.
+const ECO_STEP: f32 = 0.04;
+
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+fn limit_steps(last: &mut f32, gains: &mut [f32]) {
+    for gain in gains {
+        *gain = gain.clamp(*last - ECO_STEP, *last + ECO_STEP);
+        *last = *gain;
     }
 }
 

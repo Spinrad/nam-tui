@@ -169,7 +169,8 @@ exposed 12 settings out of 41 configuration entities. The goal was *every*
 option. Oops. Catching up, except the gain chain and the impulse responses,
 which have their own part below:
 
-- Skipping inference when the gate is closed, for a gate placed before the amp.
+- Skipping inference when the gate is closed
+  ([done](usage.md#the-noise-gate), with the engine's own gate for that).
 - Memory-mapped ALSA transfers as an option
   ([done](measure.md#rw-or-mmap)), with the measurement against the current mode
   ([done](results.md#rw-or-mmap)).
@@ -179,9 +180,9 @@ which have their own part below:
 - One list of every option, checked against the interface, the command line,
   the settings file, the help and NeuralAmpModeler-rs, with the reason for each
   engine option left out (done: [every option](options.md)).
-- **NeuralAmpModeler-rs 5.0**, published on 28 December 2026. The switch comes
-  alone: the tests compare its sound and its cost with 4.0, and nothing else
-  changes that day. What it brings comes after, one piece at a time.
+- **NeuralAmpModeler-rs 5.0**, published on 28 December 2026 (done). The switch
+  comes alone, with its sound compared with that of 4.0. What it brings comes
+  after, one piece at a time.
 - A warning when a model does not declare its sample rate, and 48 kHz is
   assumed (done).
 
@@ -196,10 +197,10 @@ which have their own part below:
   a table and a verdict, *no difference* included.
 - **The machine at a glance**, on top of the System page: ready for real time or
   not, which CPU plays, which ones do the rest, and what is missing.
-- **A Measure page**: finding the period, the real latency, the benchmark and
-  the trace, started from the interface instead of the command line, with their
-  progress. The last results stay on the page, with their date and settings, so
-  that two runs can be compared.
+- **A Measure page**: finding the period, the real latency, the benchmark,
+  `--compare` and the trace, started from the interface instead of the command
+  line, with their progress. The last results stay on the page, with their date
+  and settings, so that two runs can be compared.
 - **The speed of the audio CPU**, on the System page and in `--check`, with a
   warning when it stays far below normal while nam-tui plays. Our own laptop
   [did that to us](results.md#when-the-cpu-gives-up), and nothing on screen said
@@ -220,28 +221,33 @@ A talk with the developer of another project showed us a few blind spots. We
 checked them in our code, and most were real. Until they are fixed, [here is
 what to know](troubleshooting.md#known-issues).
 
-- **A test of the sound you get by default**: a guitar, a real amp model, a real
-  IR and the settings of a new installation, checked for clipping, level and
-  tone. It comes first, to show the defects, then to show that they are gone.
-- **IRs at a sane level**: Normalize starts on `LOUDNESS` on a new installation.
-  `PEAK`, the current default, can add 10 dB and clip the output. Saved settings
-  and presets keep theirs.
-- **The Interface level belongs to the interface**, not to a preset: loading a
-  preset will no longer change it.
-- **`Lat` without the block it counts twice.** What is left between it and [the
-  cable](hardware-testing.md#measured-latency) is then the same at every period:
-  the fixed part of the card.
-- **The pad and the input switches of your interface**, explained where you set
-  its level. Later, maybe, an interface recognized by its USB identifier, with
-  the levels of a published table, if its author agrees.
-- **Loudness measured, not believed**: `NORMALIZED` trusts the figure written in
-  the model, and the way it is computed has changed. nam-tui will measure each
-  model once, and remember it.
-- **Oversampling that keeps the tone.** Today, a model runs at a higher rate
-  than the one it learned, which moves its response up by an octave at 2× and
-  two at 4×. The engine now has a better way, which replaces ours.
-- **An output limiter and a filter against DC**, as options, once the levels are
-  right. A limiter that hides a wrong level fixes nothing.
+- **A test of the sound you get by default** (done): a guitar, a real amp model,
+  a real IR and the settings of a new installation, checked for clipping, level
+  and tone. It came first, and failed: half of the samples clipped in the two
+  loudest seconds.
+- **IRs at a sane level** (done): Normalize starts on `LOUDNESS` on a new
+  installation. `PEAK`, the former default, can add more than 10 dB and clip the
+  output. Saved settings and presets keep theirs.
+- **The Interface level belongs to the interface** (done), not to a preset:
+  loading a preset no longer changes it.
+- **`Lat` without the block it counted twice** (done). What is left between it
+  and [the cable](hardware-testing.md#measured-latency) is now the same at every
+  period: the fixed part of the card.
+- **The pad and the input switches of your interface** (done), explained [where
+  you set its level](usage.md#model-gains-and-interface-level). Later, maybe, an
+  interface recognized by its USB identifier, with the levels of a published
+  table, if its author agrees.
+- **Loudness measured, not believed** (done): `NORMALIZED` trusted the figure
+  written in the model, and the way it is computed has changed. nam-tui now
+  measures each model when it loads, on a new installation; the figure of the
+  file stays as a choice.
+- **Oversampling that keeps the tone** (done). A model used to run at a higher
+  rate than the one it learned, which moved its response up by an octave at 2×
+  and two at 4×. The engine now has a better way, which replaced ours: two or
+  four copies of the model share the work, each at its own rate.
+- **An output limiter and a filter against DC** (done), as options, off by
+  default. They came once the levels were right, and the meter reads the level in
+  front of the limiter: a limiter that hides a wrong level fixes nothing.
 
 ### The sound path
 
@@ -260,13 +266,16 @@ what to know](troubleshooting.md#known-issues).
   level it was trained at), guitar (an optional trim per guitar), preset.
   Interface calibration with a loopback cable, guided guitar level measurement.
   Saved settings stay exactly what you hear today.
-- **The noise gate, redone** (done): the engine's, or ours, before or after the
-  amp, and a threshold that sets itself above your noise.
+- **The noise gate, redone** (done): the three of the engine, or ours, before or
+  after the amp, and a threshold that sets itself above your noise.
 - **A library of models and IRs**: give it folders, nam-tui reads what each
   file declares and measures what it can (cost, response peak, calibration),
   then lets you search and filter. The files stay the truth. An IR that has moved
-  is found again by its name, as models are.
-- **More from an IR**: a low cut and a high cut, and several IRs blended into one
+  is found again (done).
+- **Packs of free IRs, from the library**: choose a pack published under an open
+  license, such as [the one our tests use](usage.md#first-start), and nam-tui
+  downloads it, with its license.
+- **More from an IR**: a low cut and a high cut (done), and several IRs blended into one
   when they load, which costs no more to play than one.
 - **A new interface**: a layout designed from text mock-ups at 120 × 40 and
   80 × 24, meters with a dB scale, peak hold and a clip light, shown next to the
@@ -298,7 +307,7 @@ what to know](troubleshooting.md#known-issues).
   processed sound is taken before the limiter.
 - **Latency classes per preset**: **Live** (the lowest stable setting measured
   for that model on that machine) and **Studio** (margin first, big models, and
-  4× oversampling once it keeps the tone). Switching between them says up front
+  4× oversampling). Switching between them says up front
   whether the audio has to restart.
 - **MIDI and a pedal**: preset changes over MIDI (program change) or a
   footswitch, then bypass and the main settings.

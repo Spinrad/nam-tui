@@ -6,18 +6,19 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use neural_amp_modeler_rs::common::spsc::RtStatusFlags;
-use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
+use neural_amp_modeler_rs::dsp::oversample::{OversampleFactor, SriModelBank};
 use neural_amp_modeler_rs::models::{NamModel, StaticModel};
 use neural_amp_modeler_rs::prelude::*;
 use neural_amp_modeler_rs::rt_hardening::PmQosGuard;
 use serde::Serialize;
 
 use crate::audio::cab::CabConvolver;
-use crate::audio::gate::{Gate, GateKind, GateSettings};
+use crate::audio::gate::{Around, Gate, GateKind, GateSettings};
 use crate::audio::trace::STAGE_STATS_CLOCK_READS;
 use crate::cli::Config;
 use crate::error::{AppError, Result};
 use crate::models;
+use crate::nam::layers;
 use crate::rt::{self, CpuSleep, Hardening};
 use crate::system::collect::{CpuSpeed, SysRoot};
 
@@ -39,6 +40,8 @@ struct Report {
     pointer_bits: u32,
     model: String,
     variant: &'static str,
+    /// How many layers were asked for, 0 being all of them.
+    layers: u8,
     sample_rate: u32,
     #[serde(flatten)]
     cpu: CpuReport,
@@ -165,6 +168,7 @@ pub fn run(config: &Config) -> Result<()> {
         pointer_bits: usize::BITS,
         model: model_label,
         variant,
+        layers: config.layers,
         sample_rate: rate,
         cpu,
         clock_source,
@@ -182,24 +186,28 @@ fn load_model(
     config: &Config,
     system: &SystemSnapshot,
 ) -> Result<(Box<StaticModel>, String, &'static str, u32)> {
-    if let Some(path) = config.model.as_deref() {
-        let pair = load_and_build_model(path, system, false, LoadOptions::default())
-            .map_err(|error| AppError::Audio(format!("bench: loading: {error:#}")))?;
-        let model = pair
+    let roots = config.resolved_models_dirs();
+    let path = config.model.clone();
+    if let Some(path) = path.or_else(|| models::first_available_model(&roots)) {
+        let layers::Layered { pair, total } =
+            layers::load(&path, system, config.layers, PrewarmPolicy::Default)
+                .map_err(|error| AppError::Audio(format!("bench: loading: {error}")))?;
+        if config.layers != 0 && total == 0 {
+            return Err(AppError::cli(
+                "--layers: this model plays whole or not at all",
+            ));
+        }
+        let mut model = pair
             .model_l
             .ok_or_else(|| AppError::Audio("bench: no mono model".to_string()))?;
+        layers::limit(&mut model, config.layers);
         let variant = crate::nam::model::dispatch_profile(&model);
         return Ok((model, path.display().to_string(), variant, pair.sample_rate));
     }
-    let roots = config.resolved_models_dirs();
-    if let Some(path) = models::first_available_model(&roots) {
-        let pair = load_and_build_model(&path, system, false, LoadOptions::default())
-            .map_err(|error| AppError::Audio(format!("bench: loading: {error:#}")))?;
-        let model = pair
-            .model_l
-            .ok_or_else(|| AppError::Audio("bench: no mono model".to_string()))?;
-        let variant = crate::nam::model::dispatch_profile(&model);
-        return Ok((model, path.display().to_string(), variant, pair.sample_rate));
+    if config.layers != 0 {
+        return Err(AppError::cli(
+            "--layers: no model found, give one with --model",
+        ));
     }
     let json = br#"{"version":"0.7.0","architecture":"Linear",
         "config":{"receptive_field":1,"bias":false},"weights":[1.0],
@@ -384,28 +392,14 @@ fn run_chain(
     block: usize,
     rate: u32,
 ) {
-    gate.process(&input[..block], rate, &settings);
+    let around = Around {
+        input_gain: 1.0,
+        amp_latency: 0,
+    };
+    gate.process(&input[..block], rate, &settings, around);
     gate.apply_before(input);
     model.process(input, output);
     cab.process_block(output);
-}
-
-struct OsScratch {
-    in2: Vec<f32>,
-    out2: Vec<f32>,
-    in4: Vec<f32>,
-    out4: Vec<f32>,
-}
-
-impl OsScratch {
-    fn new(block: usize) -> Self {
-        Self {
-            in2: vec![0.0; block * 2],
-            out2: vec![0.0; block * 2],
-            in4: vec![0.0; block * 4],
-            out4: vec![0.0; block * 4],
-        }
-    }
 }
 
 fn measure_container(
@@ -413,14 +407,6 @@ fn measure_container(
     system: &SystemSnapshot,
     rate: u32,
 ) -> Result<ContainerReport> {
-    let (mut subject, _, _, _) = load_model(config, system)?;
-    let (mut reference, _, _, _) = load_model(config, system)?;
-    subject
-        .set_max_buffer_size(crate::audio::MAX_MODEL_BLOCK as usize)
-        .map_err(|error| AppError::Audio(format!("bench: container subject: {error}")))?;
-    reference
-        .set_max_buffer_size(crate::audio::MAX_MODEL_BLOCK as usize)
-        .map_err(|error| AppError::Audio(format!("bench: container reference: {error}")))?;
     let rt_status = RtStatusFlags::new();
     let block = 128usize;
     let signal = make_signal(rate);
@@ -430,47 +416,16 @@ fn measure_container(
 
     for prewarm in [true, false] {
         for oversample in [0u8, 1, 2] {
-            let mut subject_x2 = OversampleEngine::new(OversampleFactor::X2, block)
-                .map_err(|error| AppError::Audio(format!("bench: OS subject: {error}")))?;
-            let mut subject_x4 = OversampleEngine::new(OversampleFactor::X4, block)
-                .map_err(|error| AppError::Audio(format!("bench: OS subject: {error}")))?;
-            let mut reference_x2 = OversampleEngine::new(OversampleFactor::X2, block)
-                .map_err(|error| AppError::Audio(format!("bench: OS reference: {error}")))?;
-            let mut reference_x4 = OversampleEngine::new(OversampleFactor::X4, block)
-                .map_err(|error| AppError::Audio(format!("bench: OS reference: {error}")))?;
-            let mut scratch = OsScratch::new(block);
-            subject.set_prewarm_on_reset(prewarm);
-            subject
-                .reset(rate, crate::audio::MAX_MODEL_BLOCK as usize)
-                .map_err(|error| AppError::Audio(format!("bench: reset subject: {error}")))?;
-            reference.set_prewarm_on_reset(true);
-            reference
-                .reset(rate, crate::audio::MAX_MODEL_BLOCK as usize)
-                .map_err(|error| AppError::Audio(format!("bench: reset reference: {error}")))?;
+            let mut subject = container_bank(config, system, rate, oversample, prewarm)?;
+            let mut reference = container_bank(config, system, rate, oversample, true)?;
             subject.set_slimmable_size(1.0, Some(&rt_status));
             reference.set_slimmable_size(CONTAINER_TARGET, Some(&rt_status));
             let mut subject_out = vec![0.0f32; block];
             let mut reference_out = vec![0.0f32; block];
             for index in 0..(rate as usize / block) {
                 let offset = (index * block) % (signal.len() - block);
-                render_container(
-                    &mut subject,
-                    &signal[offset..offset + block],
-                    &mut subject_out,
-                    oversample,
-                    &mut subject_x2,
-                    &mut subject_x4,
-                    &mut scratch,
-                );
-                render_container(
-                    &mut reference,
-                    &signal[offset..offset + block],
-                    &mut reference_out,
-                    oversample,
-                    &mut reference_x2,
-                    &mut reference_x4,
-                    &mut scratch,
-                );
+                subject.process(&signal[offset..offset + block], &mut subject_out, None);
+                reference.process(&signal[offset..offset + block], &mut reference_out, None);
             }
             let start = Instant::now();
             subject.set_slimmable_size(CONTAINER_TARGET, Some(&rt_status));
@@ -485,24 +440,8 @@ fn measure_container(
             let mut settle_ms = CONTAINER_DURATION_SECONDS * 1000.0;
             for index in 0..blocks {
                 let offset = (index * block) % (signal.len() - block);
-                render_container(
-                    &mut subject,
-                    &signal[offset..offset + block],
-                    &mut subject_out,
-                    oversample,
-                    &mut subject_x2,
-                    &mut subject_x4,
-                    &mut scratch,
-                );
-                render_container(
-                    &mut reference,
-                    &signal[offset..offset + block],
-                    &mut reference_out,
-                    oversample,
-                    &mut reference_x2,
-                    &mut reference_x4,
-                    &mut scratch,
-                );
+                subject.process(&signal[offset..offset + block], &mut subject_out, None);
+                reference.process(&signal[offset..offset + block], &mut reference_out, None);
                 for (subject_sample, reference_sample) in
                     subject_out.iter().zip(reference_out.iter())
                 {
@@ -546,29 +485,34 @@ fn measure_container(
     Ok(ContainerReport { cases })
 }
 
-fn render_container(
-    model: &mut StaticModel,
-    input: &[f32],
-    output: &mut [f32],
+/// The container, or its copies when oversampled, as a session plays it.
+fn container_bank(
+    config: &Config,
+    system: &SystemSnapshot,
+    rate: u32,
     oversample: u8,
-    x2: &mut OversampleEngine,
-    x4: &mut OversampleEngine,
-    scratch: &mut OsScratch,
-) {
-    let len = input.len();
-    match oversample {
-        1 => {
-            let n = x2.upsample(input, &mut scratch.in2[..len * 2], None);
-            model.process(&scratch.in2[..n], &mut scratch.out2[..n]);
-            x2.downsample(&scratch.out2[..n], output, None);
-        }
-        2 => {
-            let n = x4.upsample(input, &mut scratch.in4[..len * 4], None);
-            model.process(&scratch.in4[..n], &mut scratch.out4[..n]);
-            x4.downsample(&scratch.out4[..n], output, None);
-        }
-        _ => model.process(input, output),
+    prewarm: bool,
+) -> Result<SriModelBank> {
+    let factor = match oversample {
+        1 => OversampleFactor::X2,
+        2 => OversampleFactor::X4,
+        _ => OversampleFactor::Off,
+    };
+    let max_block = crate::audio::MAX_MODEL_BLOCK as usize;
+    let mut copies = Vec::new();
+    for _ in 0..factor.multiplier() {
+        let (mut model, _, _, _) = load_model(config, system)?;
+        model
+            .set_max_buffer_size(max_block)
+            .map_err(|error| AppError::Audio(format!("bench: container: {error}")))?;
+        model.set_prewarm_on_reset(prewarm);
+        model
+            .reset(rate, max_block)
+            .map_err(|error| AppError::Audio(format!("bench: reset container: {error}")))?;
+        copies.push(*model);
     }
+    SriModelBank::from_models(factor, max_block, copies)
+        .map_err(|error| AppError::Audio(format!("bench: oversampling: {error}")))
 }
 
 fn rms(samples: &[f32]) -> f32 {
@@ -987,6 +931,7 @@ mod tests {
             pointer_bits: 64,
             model: "model.nam".to_string(),
             variant: "Linear",
+            layers: 0,
             sample_rate: 48_000,
             cpu: place(Some(2), true).report(),
             clock_source: "hpet".to_string(),

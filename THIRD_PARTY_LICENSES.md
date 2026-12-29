@@ -28,7 +28,7 @@ distribution under LGPL-2.1-or-later, and is covered in
 
 Used by:
 
-- NeuralAmpModeler-rs 4.0.0
+- NeuralAmpModeler-rs 5.0.0
 
 ~~~text
                              Apache License
@@ -1062,7 +1062,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- libc 0.2.191
+- libc 0.2.192
 
 ~~~text
 Copyright (c) The Rust Project Developers
@@ -1376,7 +1376,6 @@ SOFTWARE.
 
 Used by:
 
-- anyhow 1.0.104
 - indoc 2.0.8
 - itoa 1.0.19
 - linux-raw-sys 0.4.15
@@ -1698,7 +1697,7 @@ Under the Apache License 2.0, the attribution notices in a crate's NOTICE
 file must be passed on with works that include it. These are the NOTICE
 files at the root of the crates above, as shipped.
 
-### NeuralAmpModeler-rs 4.0.0
+### NeuralAmpModeler-rs 5.0.0
 
 ~~~text
 NeuralAmpModeler-rs https://github.com/fabiohl/NeuralAmpModeler-rs

@@ -9,7 +9,7 @@
 │ Input    -7.5 dB  █████████████████████░░░ ││ > Choose           Enter                                               │|
 │ Output   -8.6 dB  █████████████████████░░░ ││   Rescan           Enter                                               │|
 │ Clip 0/0  •  OS 4x  •  CAB on              ││   Details          Enter                                               │|
-│ Lat 12.0 ms  •  P128 B256 (2 p.)           ││                                                                        │|
+│ Lat 12.0 ms  •  P128 B256 (2 p.)           ││   Save as .namb    Enter                                               │|
 │ ┌ DSP load — 10.0% avg ──────────────────┐ ││                                                                        │|
 │ │                                        │ ││                                                                        │|
 │ │                                        │ ││                                                                        │|

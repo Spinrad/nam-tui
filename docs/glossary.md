@@ -90,14 +90,21 @@ digital signal can carry, and every other level is negative.
 **dBu.** A unit of analog voltage level. The dBu of an interface at
 0 dBFS says which voltage its full digital scale stands for.
 
-**Input calibration, output normalization.** Two gains computed from a
-model's metadata: the first depends on your interface's level in dBu (12 dBu
-unless you set Interface level on the Amp page), the second brings the model
-to a loudness of −18 dB. Both can be turned off on the Amp page.
+**Input calibration, output normalization.** Two gains that each model gets.
+The first goes from your interface's level in dBu (12 dBu unless you set
+Interface level on the Amp page) to the one the file declares. The second brings
+the model to a loudness of −18 dB, measured by nam-tui or read in the file. Both
+can be turned off on the Amp page.
 
-**Oversampling.** Running the model at two or four times its sample rate. It
-reduces aliasing, but it can also change the sound and the level of the model;
-it costs more CPU and adds a little latency.
+**DC.** A constant offset of the signal, which has no sound of its own.
+
+**Aliasing.** What distortion creates above the highest frequency the sample
+rate can hold, and which folds back down as notes that are not in tune with
+yours. High notes and high gain make the most of it.
+
+**Oversampling.** Running the model on a signal at two or four times the sample
+rate, to reduce aliasing. The tone stays the same. It takes two or four times the
+CPU, and adds 0.25 or 0.375 ms.
 
 **Slimmable model, quality.** Some models can run a smaller version of
 themselves. The quality setting chooses how small, and adaptive compute can

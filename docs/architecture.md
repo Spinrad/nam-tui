@@ -35,22 +35,30 @@ compiler.
 
 ## Model loading
 
-- `LoadRequest` (path, quality, kind of load, the two gain switches and the
-  interface level) is a `Copy` message sent from the audio thread to the loader
-  through a single `Producer`/`Consumer` pair.
-- The loader calls `load_and_build_model()` with a `SystemSnapshot` captured
-  once, `dual_mono = false` and the initial prewarm deferred
-  (`LoadOptions::with_prewarm(Some(false))`).
+- `LoadRequest` (path, quality, kind of load, the two gain switches, the
+  interface level, the oversampling factor and the number of layers) is a `Copy`
+  message sent from the audio thread to the loader through a single
+  `Producer`/`Consumer` pair.
+- The loader calls the engine's `ModelLoader` with a `SystemSnapshot` captured
+  once, `ChannelMode::Mono` and the initial prewarm deferred
+  (`PrewarmPolicy::SkipInitial`).
+- To play the first layers of a model only (`src/nam/layers.rs`), the WaveNet
+  models from before A2 have `set_effective_layers`, called again after the
+  quality, which builds some of them again. The engine leaves an A2 whole, so
+  nam-tui cuts it in the file as read: the weights and the options of the last
+  layers go, the head stays, and the engine builds what is left. Only an A2 as
+  the trainer exports it, checked by the number of its weights, is cut. A test
+  compares the result with the same arithmetic written down in a few lines.
 - Models with a native rate between 8,000 and 176,400 Hz are accepted and
   resampled with `NamResampler`. Models that are not mono, or whose calibration
   multipliers are not finite, are rejected.
 - The loader calls `set_max_buffer_size(4096)` and resets the model for a
-  4096-frame block, which covers 4× oversampling of the largest native block
-  (1024 frames).
+  4096-frame block, which covers the largest block (1024 frames) resampled for a
+  model at 176,400 Hz.
 - Prewarm runs in steps of 1024 samples, with progress published to the UI. The
   model cost is then measured with `measure_cost_ns_per_sample`.
 - For slimmable models, the requested quality is applied with
-  `set_slimmable_size(quality, None)` **outside real time**; `WavenetDyn`
+  `set_slimmable_size_immediate(quality)` **outside real time**; `WavenetDyn`
   models are then rebuilt with `try_slimmable_rebuild_from_pending` before
   delivery.
 - `LoadOutcome::Loaded` carries the model and its metadata.
@@ -101,8 +109,9 @@ same for IRs.
 ## Audio path
 
 `BlockProcessor` (`src/audio/engine.rs`) owns the per-block state: gain
-smoothers, bypass crossfade, oversampling factor and sample rate. The gate comes
-with the audio buffers, allocated before the streams start. Each cycle:
+smoothers, bypass crossfade and sample rate. The gate, the
+DC filter and the limiter come with the audio buffers, allocated before the
+streams start. Each cycle:
 
 1. Wait for a capture block through the ALSA `poll` descriptors, then check
    `snd_pcm_avail_update()`.
@@ -117,13 +126,13 @@ with the audio buffers, allocated before the streams start. Each cycle:
 6. Work out the gate's gains from the dry input, and apply them to it if the
    gate sits before the amp.
 7. Apply the input gain: `input × 10^(input_dB / 20) × input_mult_adj`.
-8. Run `StaticModel::process()`, with oversampling or resampling when active.
+8. Run `StaticModel::process()`, with oversampling or resampling when active,
+   unless the `ECO` gate leaves nothing of it.
 9. Apply `output_mult_adj` and the output gain `10^(output_dB / 20)`.
-10. Apply the oversampling switch envelope to the processed signal (fade out,
-    hold at zero while the new filters start, fade in), then the gate's gains if
-    it sits after the amp.
-11. Apply the cabinet IR.
-12. Mix dry and processed signals (10 ms bypass crossfade).
+10. Apply the gate's gains if it sits after the amp.
+11. Apply the cabinet IR, then the DC filter.
+12. Mix dry and processed signals (10 ms bypass crossfade), measure the output
+    peak, then apply the limiter.
 13. Convert to the playback format and channels, wait for playback space and
     write one block.
 14. Update the telemetry (atomics and a 2048 × 10 µs histogram).
@@ -172,12 +181,22 @@ period. Nothing is applied until `a` is pressed.
 
 ## Gate and activation precision
 
-`src/audio/gate.rs` holds two gates. Both listen to the dry mono input, before
-the user gain, and give one gain per sample, so the period changes nothing. The
-gate is off by default.
+`src/audio/gate.rs` holds four gates. They listen to the dry mono input, before
+the user gain, and give one gain per sample, so the period changes nothing,
+except for `ECO`. The gate is off by default.
 
 - `NAM-RS` is the engine's `MusicalNoiseGate`, with the times it was built with.
-  Its gains go to the output of the amp, in front of the cabinet.
+  Its gains go to the output of the amp, in front of the cabinet, like those of
+  the next two.
+- `EXPANDER` and `ECO` are two modes of the engine's `UnifiedNoiseGate`. The
+  gains of the expander are delayed by the latency of the amp model. `ECO`
+  compares the mean level of whole blocks. When every gain of a block is zero, no
+  model is fading in or out and `should_skip_inference` agrees, the model does
+  not run and its output is silence. Its memory is kept as it was: the last
+  thing it heard was as quiet as what comes before the next note. Such a block
+  says nothing of the cost of the model, so adaptive quality ignores it. The
+  gain of the engine jumps when a note comes during its fade-out; nam-tui spreads
+  that jump over half a millisecond.
 - `NAM-TUI` compares the mean square of the input, over a time constant of 1 ms,
   with an open threshold and a close threshold (open threshold minus the
   hysteresis). It opens in a straight line, over the attack, and closes at a
@@ -197,15 +216,19 @@ in the controls; the audio thread skips half a second, listens to the raw guitar
 for a second, and answers in the telemetry with the same number. The noise
 counts as steady when its ten windows of 100 ms stay within 3 dB of each other.
 `NAM-RS` gets a threshold 15 dB above the mean level, which takes 45 dB off it
-(its reduction is 0.2 dB per squared dB); `NAM-TUI` gets a close threshold 2 dB
-above the loudest level its own detector reached.
+(its reduction is 0.2 dB per squared dB), and the expander the same one;
+`NAM-TUI` gets a close threshold 2 dB above the loudest level its own detector
+reached, and `ECO` 4 dB, without the low cut: the level of a short block moves
+more.
 
 Switching a gate on, off, to the other type or to the other position fades over
 10 ms, because that of the engine starts closed and stops at once. The next gate
 fades in before the last one fades out, so a closed gate lets nothing through on
-the way. `NAM-TUI` listens even when it is not applied: between its two
-thresholds, only what came before says whether it is open. The gate state in the
-telemetry is `CLOSED` when the gate takes more than 0.5 dB away.
+the way. Gate hears gives the user gain to the gates of the engine
+(`process_trigger_scaled`), which scale what they listen to. `NAM-TUI` listens
+even when it is not applied: between its two thresholds, only what came before
+says whether it is open. The gate state in the telemetry is `CLOSED` when the
+gate takes more than 0.5 dB away, and `AMP STOPPED` when the model does not run.
 
 The activation precision (`Standard` or `Fast`) is set on the audio thread with
 `set_activation_tls` before each block, and on the loader thread before the
@@ -219,16 +242,17 @@ native rate, and host→model and model→host `NamResampler`s are built outside
 real time. The audio path calls `process_input_mono`, runs the model, then
 `process_output_mono`, with a preallocated carry buffer for the samples that
 were not consumed. The resampler latency is added to the bypass delay
-compensation. Oversampling is disabled while a resampled model is active.
+compensation. A resampled model is not oversampled.
 
 ## Cabinet IR
 
 `.wav` IRs are loaded by the UI thread, outside real time, with
-`CabSimIr::load` and resampled to 48 kHz. Normalize then sets their level: the
-peak of the IR at 1, or its gain for pink noise between 80 Hz and 5 kHz at 1,
-computed from its frequency response at 144 points. Pink noise weighs the lows
-and mids as loud guitar tones do; white noise, or the energy of the IR, would
-let the presence of a cabinet decide its level. A
+`CabSimLoadedIr::load_from_path`, which resamples them to 48 kHz; a stereo file
+is refused. Normalize sets their level, with one of the policies of the engine
+(`IrLevelPolicy`) or with ours, `LOUDNESS (NAM-TUI)`: a gain of 1 for pink noise
+between 80 Hz and 5 kHz, computed from the frequency response of the IR at 144
+points. Pink noise weighs the lows and mids as loud guitar tones do; white noise,
+or the energy of the IR, would let the presence of a cabinet decide its level. A
 `CabConvolver` (`src/audio/cab.rs`) is built around NeuralAmpModeler-rs's
 `LinearModel`: the first 128 samples of the IR are convolved directly, the rest
 by FFT, one partition ahead, so the convolution adds no latency. An IR shorter
@@ -239,6 +263,10 @@ audio `CabSlot` receives the convolver through an SPSC queue and applies it in
 place after the model and the output gain, then retires the previous one to the
 loader.
 
+Low cut and High cut are second-order Butterworth filters, applied to the samples
+of a `.wav` IR after its level is set. The IR is lengthened by what the low cut
+lets ring, down to 100 dB below its peak.
+
 A `.nam` file goes through the loader of the amp models, on the UI thread, with
 neither calibration nor normalization. A `Linear` model holds an IR: its weights
 go into the same convolution. Any other model runs as it is, as a second model
@@ -248,8 +276,8 @@ so switching it off does not: its warm-up, below, replaces that memory before
 the fade, up to the 8192 samples of the warm-up. An LSTM declares more (half a
 second); on our test model, nothing of the old sound is left by then.
 
-The delay of the IR's own start, measured when it loads (see below), is added to
-the dry-path delay to keep the bypass aligned. A cabinet that runs as a model
+The delay of the IR's own start, measured when it loads, before the cuts (see
+below), is added to the dry-path delay to keep the bypass aligned. A cabinet that runs as a model
 counts no delay, like the amp model.
 Replacing an IR crossfades over 10 ms; removing it crossfades to the dry signal.
 A new IR, or an IR switched back on, first runs at zero weight for its own
@@ -265,6 +293,31 @@ crossfade and its tail is not replayed; an IR that is switched off is reset, so
 it never replays old audio when switched back on. No IR is loaded on the audio
 thread, and none is freed there while it runs in real time.
 
+## DC filter and limiter
+
+`src/audio/output.rs` wraps two tools of the engine, both off by default. Off,
+they do not touch a sample.
+
+- `DcBlocker`, a first-order high-pass at 5 Hz, sits behind the cabinet and in
+  front of the bypass. Turning it on or off crossfades over 10 ms.
+- `OutputLimiter` comes last, behind the bypass, so it holds whatever goes to
+  the interface. The output peak is measured in front of it: a level that is too
+  high still shows. `SOFT` is the engine's `SoftClip`, `TRUE PEAK` its
+  `TruePeak`, whose 72 frames of latency are added to the software latency
+  estimate; the dry signal goes through them too. There is no choice for the
+  engine's `Clamp`: the conversion to the format of the card does the same.
+
+To go from one limiter to another, both run on the same signal. The next one
+first runs unheard for the time of its latency, then fades in over 10 ms. During
+a fade to or from `TRUE PEAK`, two copies 1.5 ms apart are heard at once, which
+thins the sound out for those few milliseconds. A choice made during a change
+waits for the end of it.
+
+These two settings belong to the machine, like Interface level: presets carry
+them, since they share the format of the settings, but do not apply them.
+
+## Alignment of the dry signal
+
 The dry delay matches the latency of the processed chain, so the bypass
 crossfade mixes aligned signals. The oversampling latency is exact. The
 resampler and the IR have no single delay: the resampler's depends on frequency,
@@ -277,8 +330,7 @@ delay is left out on purpose: it has no single value (see the
 [roadmap](ROADMAP.md#questions-we-are-exploring)). A new delay is applied only
 when the dry weight is zero at the start of a block, or on the first block of a
 session: while the dry signal can be heard, a change of chain latency is held,
-and the bypassed signal never jumps. The oversampling transition gain applies to
-the processed signal only, so changing oversampling while bypassed is silent.
+and the bypassed signal never jumps.
 
 `RtStatusFlags` are shared with oversampling. Contract violations, non-finite
 input and sub-block errors are read once per block and reported in the
@@ -395,8 +447,8 @@ and `RLIMIT_MEMLOCK` is unlimited: with `MCL_FUTURE`, a finite limit can turn a
 later allocation into an abort, so nam-tui logs why it did not lock instead.
 
 Audio buffers, the dry delay line and the ALSA duplex are prepared per session.
-Each model owns its own 2× and 4× oversampling engines, allocated by the loader
-together with the model; the cabinet and the models survive session restarts.
+An oversampled model owns its copies and filters, allocated by the loader
+together with it; the cabinet and the models survive session restarts.
 A session starts under `SCHED_OTHER`: the PCMs are opened and configured, memory,
 THP, PM QoS and affinity are set up, the state is published and the set-up
 messages are logged, then the streams are prepared, linked, primed with two
@@ -424,28 +476,27 @@ only; PM QoS affects the whole machine while it is held.
 
 ## Oversampling
 
-The DSP path can oversample the model by 2× or 4× with `OversampleEngine`.
-Oversampled input and output buffers are preallocated (4 × 1024 frames), the
-2× and 4× engines are created outside the real-time loop, and the model is
-configured for a maximum block of 4096 frames. Changing the factor resets the
-relevant filter without allocating. The filter latency reported by the engine
-(`latency_samples`) is added to the software latency estimate shown in the
-header and in the Signal panel.
+The DSP path can oversample the model by 2× or 4×, with `SriModelBank`. The
+signal is oversampled, then dealt out like cards to two or four copies of the
+model. Each copy gets one sample out of two or four, so it plays at the rate the
+model learned, and its response does not move. Their outputs are put back in
+order and brought down to 48 kHz. What the distortion creates above the guitar's
+range is filtered out there, instead of folding back as aliasing. The filter
+latency (`latency_samples`: 12 frames at 2×, 18 at 4×) is added to the software
+latency estimate shown in the header and in the Signal panel.
 
-Oversampling changes the sound of the model and is not more faithful to the
-original capture, so it is off by default.
-
-Changing the factor fades the processed signal out, holds it at zero while the
-new filters start from silence, then fades it back in. Each phase lasts 10 ms
-rounded up to whole blocks (10.7 ms at 128 frames, 21.3 ms at 1024). The
-envelope is applied before the cabinet, so the cabinet never receives the
-start-up of the new filters; the dry signal is not affected.
+The loader builds the copies from the file, at the quality of the request, and
+warms each one up. So changing the factor loads the model again, and the new one
+arrives through the usual model crossfade. The CPU load is that of two or four
+models. A linear model makes no aliasing, and a resampled one is already
+filtered both ways: neither is oversampled.
 
 ## Levels and clipping
 
 Without allocating, the audio thread computes the absolute peak of the input
 after gain (only while a model is loaded: without one, the input peak and clip
-counter stay at zero) and of the final output (after bypass and output gain).
+counter stay at zero) and of the output (after bypass and output gain, in front of the
+limiter).
 Samples whose magnitude exceeds 1.0 are counted per session. The values are
 published as atomics (`input_peak`, `output_peak`, `input_clips`,
 `output_clips`) and shown in dB with a bar floored at −60 dB. The computation is
@@ -480,12 +531,18 @@ covered by full-screen snapshot tests (text only, 120 × 40 and 80 × 24, in
 
 Presets are JSON files in `$XDG_CONFIG_HOME/nam-tui/presets/` (default
 `~/.config/nam-tui/presets/`). They use the same schema as `Settings`: model and
-portable hash, IR, gains, gate, quality, adaptive modes, period and buffer,
+portable hash, IR and its hash, gains, gate, quality, adaptive modes, period and buffer,
 device, RT priority and hardening. The Presets page loads a preset or saves the
 current state under a validated name (at most 64 characters, no path separator).
-A preset holds what plays, values given on the command line included.
+A preset holds what plays, values given on the command line included. It also
+holds the interface level, for 0.3, but loading it leaves that level alone.
 `settings.json` keeps those values out, except the device, until another value
 has been applied during the session.
+
+An IR whose path no longer exists is looked for in the IR folders: a file of that
+name with the saved hash, then any file with it. A file saved before 0.4.0-dev.4
+has no hash: the name alone then has to be the only one, since many packs have
+their `01.wav`.
 
 ## Persistence and rollback
 
@@ -530,7 +587,7 @@ keeps a draft (`period`, `buffer`, `input_channel`, device, RT priority), and
 4. The session loop (`run_engine`) reads `pending_config`, prepares the new
    session outside real time, then switches to `SCHED_FIFO`.
 5. The persistent `ModelManager` and `CabSlot` keep the model, the IR, the
-   oversampling engines, gains, bypass and quality target. No model or IR file
+   oversampled copies, gains, bypass and quality target. No model or IR file
    is read again for a period or buffer change.
 
 An open error during setup restores the last valid session. Parameters stay
@@ -562,9 +619,8 @@ The quality target is an atomic value between 0 and 1 set by the UI.
   - `Aggressive`: `Full → Reduced` above 55%, `Reduced → Minimal` above 70%,
     recovery below 27.5% and 35%.
 
-  Three consecutive blocks confirm a degradation, five a recovery. nam-tui
-  never skips layers: `set_effective_layers` is not used, and LSTM layers are
-  never skipped.
+  Three consecutive blocks confirm a degradation, five a recovery. Adaptive
+  quality never skips layers: that is for the user to ask.
 - The effective target is `min(user setting, slimmable_size())`: adaptation can
   only go below the user's ceiling.
 - Going down is immediate; going up waits 10 s after the last quality change.
@@ -657,9 +713,12 @@ telemetry shows it.
   level are part of the load request. The loader keeps the multipliers the
   engine computed for its defaults (input calibrated at 12 dBu, output
   normalized), uses 1.0 for a gain that is off, and calls its
-  `compute_calibration_gains` for the rest. When one of them changes, the
-  interface reloads the playing model, so the change arrives through the usual
-  model crossfade; the audio loop itself does not change.
+  `compute_calibration_gains` for the rest, except `NORMALIZED (NAM-TUI)`: there,
+  `src/nam/loudness.rs` measures the model, at full quality and behind its input
+  gain, before it is delivered, with the noise and the calculation of the NAM
+  trainer. It keeps the peak of that noise under +3 dBFS. When one of them
+  changes, the interface reloads the playing model, so the change arrives
+  through the usual model crossfade; the audio loop itself does not change.
 - Bypass: the model keeps running; linear dry/processed crossfade over 480
   samples at 48 kHz (10 ms). The dry signal is the input, after a noise gate
   placed before the amp, at unity gain, delayed to line up with the processed
@@ -674,10 +733,11 @@ telemetry shows it.
   frames and allocations cover the whole run.
 - Average DSP load: processing time divided by the period budget.
 - ALSA capture and playback delays, and a software latency estimate in
-  microseconds: `(capture delay + playback delay + block + oversampling +
-  resampler + cabinet) / rate`. A negative ALSA delay counts as 0, and the
-  estimate is only updated when both delays are known. ADC and DAC latency is
-  not included: that is what a loopback measurement adds.
+  microseconds: `(capture delay + playback delay + oversampling + resampler +
+  cabinet + limiter) / rate`. Both delays are read just after the write, so the playback
+  one contains the block. A negative ALSA delay counts as 0, and the estimate is
+  only updated when both delays are known. ADC and DAC latency is not included:
+  that is what a loopback measurement adds.
 - Xruns, discarded frames, late cycles, Rust allocations on the audio thread,
   loader state, `retired_leaks` and `ftz_restores`.
 
@@ -729,6 +789,9 @@ telemetry shows it.
   `build.rs`.
 - `src/nam/loader.rs`: loading outside real time, on the loader thread or,
   for `--render-wav`, directly.
+- `src/nam/loudness.rs`, `src/nam/loudness_input.wav`: the loudness of a model,
+  measured when it loads, and the noise it takes.
+- `src/nam/output_mode.rs`: the output modes, the engine's and ours.
 - `src/nam/model.rs`: model messages shared by the loader and the audio thread.
 - `src/nam/manager.rs`: model ownership, retirement queues, quality.
 - `src/ipc.rs`: SPSC queues split into single `Producer`/`Consumer` ends;

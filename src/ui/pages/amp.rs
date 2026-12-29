@@ -136,22 +136,27 @@ fn input_gain_db(app: &App) -> f32 {
     app.engine.controls.input_db() + 20.0 * calibration.log10()
 }
 
-/// The output mode, and whether the playing model lacks what it needs: its
-/// output gain is then 0 dB.
+/// The output mode, and why the playing model gets no gain from it, if it does
+/// not.
 fn output_mode_text(app: &App) -> String {
     let telemetry = &app.engine.telemetry;
     let mode = app.engine.controls.output_mode();
-    let level = match mode {
-        OutputMode::Raw => None,
-        OutputMode::Normalized => Some(&telemetry.model_loudness),
-        OutputMode::Calibrated => Some(&telemetry.model_output_dbu),
+    let (level, without) = match mode {
+        OutputMode::Raw => (None, ""),
+        OutputMode::Calibrated => (Some(&telemetry.model_output_dbu), " (not in file)"),
+        OutputMode::Normalized => (Some(&telemetry.model_loudness), " (not in file)"),
+        OutputMode::Measured => (Some(&telemetry.model_measured_loudness), " (not measured)"),
     };
-    let missing = telemetry.model_state() == ModelState::Active
-        && level.is_some_and(|level| !f32::from_bits(level.load(Ordering::Relaxed)).is_finite());
+    // The measurement comes with the reload that the change of mode asks for.
+    let applied = telemetry.model_output_mode.load(Ordering::Relaxed);
+    let known = telemetry.model_state() == ModelState::Active
+        && (mode != OutputMode::Measured || applied == mode.to_u32());
+    let missing =
+        level.is_some_and(|level| !f32::from_bits(level.load(Ordering::Relaxed)).is_finite());
     format!(
         "{}{}",
         mode.as_str().to_uppercase(),
-        if missing { " (not in this file)" } else { "" }
+        if known && missing { without } else { "" }
     )
 }
 
@@ -170,6 +175,6 @@ pub(crate) fn info(app: &App, data: &PageData) -> Vec<Line<'static>> {
                 "not adjustable"
             }
         )),
-        Line::from("Bypass: 10 ms dry/wet crossfade."),
+        Line::from("Gain, pad or INST/LINE moved? Set Interface level again."),
     ]
 }

@@ -1,5 +1,6 @@
 //! What Enter and the left and right arrows do on the DSP page.
 
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
@@ -7,6 +8,7 @@ use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
 use crate::audio::gate::{
     GateKind, GatePosition, MAX_DEPTH_DB, MIN_AUTO_MAX_MS, MIN_DEPTH_DB, MIN_LOW_CUT_HZ,
 };
+use crate::audio::output::LimiterKind;
 use crate::telemetry::EngineState;
 use crate::ui::pages::dsp::{rows, Row};
 use crate::ui::{adaptive_label, os_label, slim_label, App};
@@ -39,14 +41,21 @@ impl App {
                     format!("Release: {} ms", self.engine.controls.gate_release_ms())
                 };
             }
+            Some(Row::Layers) => {
+                self.engine.controls.set_layers(0);
+                self.status = "Layers: all".to_string();
+            }
             Some(
                 Row::Gate
                 | Row::GateType
                 | Row::Position
+                | Row::Hears
                 | Row::Activation
                 | Row::Oversampling
                 | Row::AdaptiveQuality
-                | Row::QualityLock,
+                | Row::QualityLock
+                | Row::DcFilter
+                | Row::Limiter,
             ) => self.adjust_dsp(1.0, false),
             _ => {}
         }
@@ -63,7 +72,7 @@ impl App {
         self.status = "Hands on the strings, stay quiet for two seconds.".to_string();
     }
 
-    /// Sets the threshold of both gates once the noise is measured.
+    /// Sets the threshold of every gate once the noise is measured.
     pub(super) fn settle_noise_measurement(&mut self, now: Instant) {
         let Some((request, since)) = self.noise_measurement else {
             return;
@@ -81,14 +90,25 @@ impl App {
             return;
         }
         let controls = &self.engine.controls;
-        let (nam, ours) = reading.thresholds_db(controls.gate_hysteresis_db());
-        controls.set_gate_nam_threshold_db(nam);
-        controls.set_gate_threshold_db(ours);
-        self.status = format!(
-            "Threshold just above your noise: NAM-RS {:.1} dB, NAM-TUI {:.1} dB.",
-            controls.gate_nam_threshold_db(),
-            controls.gate_threshold_db()
-        );
+        let thresholds = reading.thresholds_db(controls.gate_hysteresis_db());
+        // The reading is that of the guitar alone.
+        let input = if controls.gate_after_input() {
+            controls.input_db()
+        } else {
+            0.0
+        };
+        controls.set_gate_nam_threshold_db(thresholds.nam_rs + input);
+        controls.set_gate_threshold_db(thresholds.nam_tui);
+        controls.set_gate_expander_threshold_db(thresholds.expander + input);
+        controls.set_gate_eco_threshold_db(thresholds.eco + input);
+        let threshold = match controls.gate_kind() {
+            GateKind::NamRs => controls.gate_nam_threshold_db(),
+            GateKind::NamTui => controls.gate_threshold_db(),
+            GateKind::Expander => controls.gate_expander_threshold_db(),
+            GateKind::Eco => controls.gate_eco_threshold_db(),
+        };
+        self.status =
+            format!("Threshold just above your noise: {threshold:.1} dB, and in every gate.");
     }
 
     pub(super) fn adjust_dsp(&mut self, direction: f32, fine: bool) {
@@ -104,10 +124,9 @@ impl App {
                 self.status = format!("Gate: {}", if enabled { "off" } else { "on" });
             }
             Row::GateType => {
-                let kind = match controls.gate_kind() {
-                    GateKind::NamRs => GateKind::NamTui,
-                    GateKind::NamTui => GateKind::NamRs,
-                };
+                let kinds = GateKind::ALL.len();
+                let step = if up { 1 } else { kinds - 1 };
+                let kind = GateKind::ALL[(controls.gate_kind() as usize + step) % kinds];
                 controls.set_gate_kind(kind);
                 self.status = format!("Gate type: {}", kind.label());
             }
@@ -119,6 +138,13 @@ impl App {
                     }
                     GateKind::NamTui => {
                         controls.set_gate_threshold_db(controls.gate_threshold_db() + step);
+                    }
+                    GateKind::Expander => {
+                        let threshold = controls.gate_expander_threshold_db() + step;
+                        controls.set_gate_expander_threshold_db(threshold);
+                    }
+                    GateKind::Eco => {
+                        controls.set_gate_eco_threshold_db(controls.gate_eco_threshold_db() + step);
                     }
                 }
             }
@@ -180,6 +206,20 @@ impl App {
                 };
                 controls.set_gate_low_cut_hz(hz);
             }
+            Row::Ratio => {
+                let step = if fine { 0.1 } else { 0.5 } * direction;
+                let ratio = controls.gate_expander_ratio() + step;
+                controls.set_gate_expander_ratio((ratio * 10.0).round() / 10.0);
+            }
+            Row::Hears => {
+                let after_input = !controls.gate_after_input();
+                controls.set_gate_after_input(after_input);
+                self.status = if after_input {
+                    "The gate hears the guitar after the Input gain.".to_string()
+                } else {
+                    "The gate hears the guitar alone.".to_string()
+                };
+            }
             Row::Activation => {
                 let fast = controls.activation_fast();
                 controls.set_activation_fast(!fast);
@@ -208,7 +248,45 @@ impl App {
                 controls.set_slim_override(next);
                 self.status = format!("Quality lock: {}", slim_label(next));
             }
+            Row::Layers => self.step_layers(up),
+            Row::DcFilter => {
+                let enabled = controls.dc_filter();
+                controls.set_dc_filter(!enabled);
+                self.status = format!("DC filter: {}", if enabled { "off" } else { "on" });
+            }
+            Row::Limiter => {
+                let kinds = LimiterKind::ALL.len();
+                let next = (controls.limiter() as usize + if up { 1 } else { kinds - 1 }) % kinds;
+                let next = LimiterKind::ALL[next];
+                controls.set_limiter(next);
+                self.status = format!("Limiter: {}", next.label());
+            }
         }
+    }
+
+    /// One layer more or less, all of them being one past the last.
+    fn step_layers(&mut self, up: bool) {
+        let count = &self.engine.telemetry.model_layer_count;
+        let count = count.load(Ordering::Relaxed);
+        if count == 0 {
+            self.status = "This model plays whole: only a WaveNet can skip layers.".to_string();
+            return;
+        }
+        let layers = match self.engine.controls.layers() {
+            0 => count,
+            layers => layers.min(count),
+        };
+        let layers = if up {
+            layers.saturating_add(1)
+        } else {
+            layers.saturating_sub(1).max(1)
+        };
+        let layers = if layers >= count { 0 } else { layers };
+        self.engine.controls.set_layers(layers);
+        self.status = match layers {
+            0 => "Layers: all".to_string(),
+            layers => format!("Layers: {layers} of {count}"),
+        };
     }
 }
 

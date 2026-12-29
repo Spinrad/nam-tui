@@ -4,11 +4,10 @@ version = 4
 
 [[package]]
 name = "NeuralAmpModeler-rs"
-version = "4.0.0"
+version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "935819560cd6db599e2bb1e7d588a72c611a4d04c8931cf50743776967736535"
+checksum = "2c6ab3e44738c5da7b0182672b139095817fc75e1e3ece68fcb3d22694fce8bd"
 dependencies = [
- "anyhow",
  "libc",
  "log",
  "loom",
@@ -43,12 +42,6 @@ dependencies = [
  "libc",
  "pkg-config",
 ]
-
-[[package]]
-name = "anyhow"
-version = "1.0.104"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "bitflags"
@@ -336,9 +329,9 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "linux-raw-sys"
@@ -412,7 +405,7 @@ dependencies = [
 
 [[package]]
 name = "nam-tui"
-version = "0.4.0-dev.3"
+version = "0.4.0-dev.4"
 dependencies = [
  "NeuralAmpModeler-rs",
  "alsa-sys",

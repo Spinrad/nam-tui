@@ -438,7 +438,7 @@ impl App {
                     .unwrap_or_else(|| path.display().to_string());
                 self.request_model_load(&path, &name)
             }
-            BrowserKind::Ir => self.load_ir_path(path, self.cab_normalize),
+            BrowserKind::Ir => self.load_ir_path(path, self.cab_shape),
         }
     }
 

@@ -171,9 +171,9 @@ library version were not recorded.
 
 | Interface | Period | Buffer | Chain bypassed | Whole chain | Header estimate | `alsa_delay` |
 |---|---|---|---|---|---|---|
-| Behringer UMC202HD | 128 | 256 | 20.50 ms (1 session) | 20.58 ms | 19.98 ms | not run |
-| Behringer UMC202HD | 64 | 128 | 11.83 to 12.10 ms (7 sessions) | 11.81 to 12.08 ms | 10.00 ms | 11.85 ms |
-| Behringer UMC202HD | 32 | 64 | 7.52 to 7.62 ms (3 sessions) | 7.58 to 7.71 ms | 5.00 ms | 7.54 ms |
+| Behringer UMC202HD | 128 | 256 | 20.50 ms (1 session) | 20.58 ms | 17.31 ms | not run |
+| Behringer UMC202HD | 64 | 128 | 11.83 to 12.10 ms (7 sessions) | 11.81 to 12.08 ms | 8.67 ms | 11.85 ms |
+| Behringer UMC202HD | 32 | 64 | 7.52 to 7.62 ms (3 sessions) | 7.58 to 7.71 ms | 4.33 ms | 7.54 ms |
 
 Measured with `--measure-latency` and two jack cables on 26 and 27 December
 2026, on the same laptop, without an IR or oversampling. Every session found its
@@ -185,9 +185,10 @@ at 128 frames, one at 64 and two at 32.
 - `alsa_delay` (package `zita-alsa-pcmi-utils`) measures the same loop, from
   output 1 to input 2, with its own code and without nam-tui. The two agree, so
   this latency comes from the interface and its driver.
-- The estimate is 7.5 periods at every setting, more than the period and the
-  buffer alone would give. What it leaves out is 1.8 to 2.7 ms at 32 and 64
-  frames, and 0.6 ms at 128.
+- The estimate is 6.5 periods at every setting. What it leaves out is the same
+  at every period, 3.1 to 3.4 ms: the converters and the USB transfer of this
+  card. (The versions measured counted the block twice. The table has the
+  estimate they gave, without the extra block.)
 - From one session to the next, the result at 64 frames moved in steps of 6
   frames, which is the length of one USB microframe (125 µs) at 48 kHz.
 - The whole chain and the bypass differ by less than 0.1 ms. That is within

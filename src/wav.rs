@@ -146,7 +146,8 @@ struct Fmt {
     bits: u16,
 }
 
-fn parse_wav(path: &Path, data: &[u8], channel: u32) -> Result<WavData, WavError> {
+/// The same, from the bytes of the file; `path` only names it in errors.
+pub(crate) fn parse_wav(path: &Path, data: &[u8], channel: u32) -> Result<WavData, WavError> {
     if data.len() >= 4 && &data[0..4] == b"RIFX" {
         return Err(WavError::new(path, WavErrorKind::BigEndian));
     }

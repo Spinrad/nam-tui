@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use crate::audio::gate::GateState;
 use crate::ipc::{Consumer, ModelPath, Producer};
 use crate::nam::{LoadKind, LoadOutcome, LoadRequest, LoadedNam};
 use crate::shared::EngineShared;
@@ -66,6 +67,9 @@ pub(crate) fn publish_facts(
         .model_loudness
         .store(optional_bits(facts.loudness), Ordering::Relaxed);
     telemetry
+        .model_measured_loudness
+        .store(optional_bits(facts.measured_loudness), Ordering::Relaxed);
+    telemetry
         .model_training_esr
         .store(optional_bits(facts.training_esr), Ordering::Relaxed);
     telemetry
@@ -108,6 +112,18 @@ pub(crate) fn publish_facts(
     telemetry
         .model_interface_dbu
         .store(facts.interface_dbu.to_bits(), Ordering::Relaxed);
+    telemetry
+        .model_oversample
+        .store(facts.oversample, Ordering::Relaxed);
+    telemetry
+        .model_layers
+        .store(facts.layers, Ordering::Relaxed);
+    telemetry
+        .model_layer_count
+        .store(facts.layer_count, Ordering::Relaxed);
+    telemetry
+        .model_memory_bytes
+        .store(facts.memory_bytes, Ordering::Relaxed);
 }
 
 const BACKOFF_INITIAL: Duration = Duration::from_secs(30);
@@ -412,13 +428,16 @@ impl<'a> ModelManager<'a> {
         manager
     }
 
+    /// The oversampling factor and its latency, as heard.
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    pub fn oversample_latency(&self, factor: u8) -> u32 {
+    pub fn oversampling(&self) -> (u8, u32) {
         self.slot
             .current
             .as_ref()
             .or(self.slot.fading.as_ref())
-            .map_or(0, |model| model.oversample_latency(factor))
+            .map_or((0, 0), |model| {
+                (model.oversample(), model.oversample_latency())
+            })
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -489,37 +508,14 @@ impl<'a> ModelManager<'a> {
     /// the two chains during a crossfade, and each chain counts its own
     /// conversion: resampler or oversampling.
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    pub fn dry_delay_latency(&self, factor: u8) -> u32 {
+    pub fn dry_delay_latency(&self) -> u32 {
         self.slot
             .current
             .iter()
             .chain(self.slot.fading.iter())
-            .map(|model| model.chain_latency(factor))
+            .map(|model| model.chain_latency())
             .max()
             .unwrap_or(0)
-    }
-
-    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    pub fn uses_resampler(&self) -> bool {
-        self.slot
-            .current
-            .iter()
-            .chain(self.slot.fading.iter())
-            .any(|model| model.resampler.is_some())
-    }
-
-    /// True when at least one model is rendered and every rendered model uses
-    /// the resampler, so oversampling cannot change the output.
-    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    pub fn all_resampled(&self) -> bool {
-        let mut any = false;
-        for model in self.slot.current.iter().chain(self.slot.fading.iter()) {
-            any = true;
-            if model.resampler.is_none() {
-                return false;
-            }
-        }
-        any
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -678,7 +674,9 @@ impl<'a> ModelManager<'a> {
         // The FSM only runs on models that actually expose quality control.
         if supports && mode != AdaptiveComputeMode::Off {
             let budget_us = (block_frames as u64).saturating_mul(1_000_000) / 48_000; // The >= mutation is equivalent: AdaptiveCompute::update returns immediately when budget_us is zero, so passing zero changes nothing.
-            if budget_us > 0 {
+                                                                                      // A block without the amp says nothing of what the amp costs.
+            let amp_ran = engine.telemetry.gate_state() != GateState::AmpStopped;
+            if budget_us > 0 && amp_ran {
                 let latency_us = engine.telemetry.last_process_ns.load(Ordering::Relaxed) / 1_000;
                 self.adaptive
                     .update(latency_us, budget_us, 48_000, self.rt_status);
@@ -825,6 +823,8 @@ impl<'a> ModelManager<'a> {
             calibrate_input,
             output_mode,
             interface_dbu,
+            oversample: engine.controls.oversample(),
+            layers: engine.controls.layers(),
         };
         if self.model_requests.push(request).is_err() {
             engine
@@ -1025,6 +1025,7 @@ impl ModelManager<'_> {
 mod tests {
     use super::*;
     use crate::ipc::{Consumer, Producer, SpscQueue};
+    use crate::nam::OutputMode;
     use crate::shared::{lock, EngineShared};
     use neural_amp_modeler_rs::prelude::*;
 
@@ -1480,7 +1481,7 @@ mod tests {
     }
 
     #[test]
-    fn reload_playing_model_carries_the_current_interface_level() {
+    fn reload_playing_model_carries_the_current_level_and_oversampling() {
         let engine = EngineShared::new();
         engine.loader_alive.store(true, Ordering::Release);
         let (mut requests_tx, mut requests_rx) = SpscQueue::<LoadRequest, 8>::new().split();
@@ -1502,8 +1503,11 @@ mod tests {
         manager.poll(&engine, 128);
 
         engine.controls.set_interface_dbu(18.5);
+        engine.controls.set_oversample(2);
+        engine.controls.set_layers(7);
         manager.reload_playing_model(&engine);
         let request = requests_rx.pop().expect("a reload request");
+        assert_eq!((request.oversample, request.layers), (2, 7));
         assert_eq!(request.kind, LoadKind::GainSwitches);
         assert_eq!(request.interface_dbu.to_bits(), 18.5f32.to_bits());
     }
@@ -1538,11 +1542,21 @@ mod tests {
     }
 
     #[test]
-    fn publish_facts_publishes_the_interface_level() {
+    fn publish_facts_publishes_the_interface_level_and_the_loudness() {
         let engine = EngineShared::new();
         let mut facts = facts_named("Interface");
         facts.interface_dbu = 18.5;
+        facts.oversample = 2;
+        (facts.layers, facts.layer_count) = (7, 23);
+        facts.memory_bytes = 1_234;
         publish_facts(&engine.telemetry, &facts);
+        let measured = &engine.telemetry.model_measured_loudness;
+        assert_eq!(f32::from_bits(measured.load(Ordering::Relaxed)), -17.2);
+        assert_eq!(engine.telemetry.model_oversample.load(Ordering::Relaxed), 2);
+        let telemetry = &engine.telemetry;
+        assert_eq!(telemetry.model_layers.load(Ordering::Relaxed), 7);
+        assert_eq!(telemetry.model_layer_count.load(Ordering::Relaxed), 23);
+        assert_eq!(telemetry.model_memory_bytes.load(Ordering::Relaxed), 1_234);
         assert_eq!(
             f32::from_bits(engine.telemetry.model_interface_dbu.load(Ordering::Relaxed)).to_bits(),
             18.5f32.to_bits()
@@ -2411,7 +2425,8 @@ mod tests {
         facts.input_mult_adj = 1.5;
         facts.output_mult_adj = 0.5;
         facts.calibrate_input = true;
-        facts.output_mode = OutputMode::Normalized;
+        facts.output_mode = OutputMode::Measured;
+        facts.measured_loudness = Some(-17.2);
         facts
     }
 
@@ -2427,6 +2442,8 @@ mod tests {
         assert!(f32::from_bits(telemetry.model_input_dbu.load(Ordering::Relaxed)).is_nan());
         assert!(f32::from_bits(telemetry.model_output_dbu.load(Ordering::Relaxed)).is_nan());
         assert!(f32::from_bits(telemetry.model_loudness.load(Ordering::Relaxed)).is_nan());
+        let measured = telemetry.model_measured_loudness.load(Ordering::Relaxed);
+        assert!(f32::from_bits(measured).is_nan());
         assert!(f32::from_bits(telemetry.model_training_esr.load(Ordering::Relaxed)).is_nan());
         assert_eq!(telemetry.model_training_delay.load(Ordering::Relaxed), 0);
         assert_eq!(
@@ -2531,10 +2548,20 @@ mod tests {
             load_and_build_model_from_bytes(json, &system, false, LoadOptions::default())
                 .expect("synthetic 44.1 kHz model");
         let model = pair.model_l.take().expect("model");
-        let resampler = NamResampler::new_simple(48_000, 44_100).expect("resampler");
+        let resampler = NamResampler::new(48_000, 44_100).expect("resampler");
         Box::new(
             LoadedNam::for_test(model, 44_100, None, Path::new(path)).with_resampler(resampler, 7),
         )
+    }
+
+    fn oversampled_model() -> Box<LoadedNam> {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models/wavenet_small.nam");
+        let system = SystemSnapshot::capture();
+        let mut pair =
+            load_and_build_model(&path, &system, false, LoadOptions::default()).expect("model");
+        let model = pair.model_l.take().expect("mono model");
+        Box::new(LoadedNam::for_test(model, 48_000, None, &path).with_oversampling(1))
     }
 
     #[test]
@@ -2554,11 +2581,11 @@ mod tests {
             1.0,
             &rt_status,
         );
-        assert_eq!(manager.dry_delay_latency(1), 0);
+        assert_eq!(manager.dry_delay_latency(), 0);
 
-        // Host-rate model first: its chain is 2x/4x oversampling.
+        // First a model at 2x: its chain is the oversampling filters.
         assert!(outcomes_tx
-            .push(LoadOutcome::Loaded(synthetic_model("/tmp/oversampled.nam")))
+            .push(LoadOutcome::Loaded(oversampled_model()))
             .is_ok());
         manager.poll(&engine, 128);
         // Then a 44.1 kHz model: its chain is the 7-frame resampler. The
@@ -2570,14 +2597,13 @@ mod tests {
         assert!(manager.fade_state().is_some(), "the models crossfade");
 
         // The slower chain is the oversampled one, not the resampler.
-        assert_eq!(manager.dry_delay_latency(1), 12);
-        assert_eq!(manager.dry_delay_latency(2), 18);
+        assert_eq!(manager.dry_delay_latency(), 12);
 
         manager.advance_fade(MODEL_FADE_FRAMES);
         assert!(manager.fade_state().is_none(), "the crossfade is over");
         // Only the resampled chain remains.
-        assert_eq!(manager.dry_delay_latency(1), 7);
-        assert_eq!(manager.dry_delay_latency(2), 7);
+        assert_eq!(manager.dry_delay_latency(), 7);
+        assert_eq!(manager.oversampling(), (0, 0));
     }
 
     #[test]
@@ -2603,20 +2629,19 @@ mod tests {
             .is_ok());
         manager.poll(&engine, 128);
         assert!(outcomes_tx
-            .push(LoadOutcome::Loaded(synthetic_model("/tmp/oversampled.nam")))
+            .push(LoadOutcome::Loaded(oversampled_model()))
             .is_ok());
         manager.poll(&engine, 128);
         assert!(manager.fade_state().is_some(), "the models crossfade");
 
         // The resampled model fades out while the oversampled one is current.
-        assert_eq!(manager.dry_delay_latency(1), 12);
-        assert_eq!(manager.dry_delay_latency(2), 18);
+        assert_eq!(manager.dry_delay_latency(), 12);
 
         manager.advance_fade(MODEL_FADE_FRAMES);
         assert!(manager.fade_state().is_none(), "the crossfade is over");
         // Only the oversampled chain remains.
-        assert_eq!(manager.dry_delay_latency(1), 12);
-        assert_eq!(manager.dry_delay_latency(2), 18);
+        assert_eq!(manager.dry_delay_latency(), 12);
+        assert_eq!(manager.oversampling(), (1, 12));
     }
 
     #[test]
@@ -2919,6 +2944,42 @@ mod tests {
             engine.telemetry.adaptive_state.load(Ordering::Relaxed),
             ADAPTIVE_STATE_OFF
         );
+    }
+
+    /// Without the amp, a block is cheap whatever the amp costs.
+    #[test]
+    fn poll_quality_ignores_the_blocks_where_the_amp_is_stopped() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let mut model = synthetic_model("/tmp/stopped.nam");
+        model.supports_quality = true;
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            Some(model),
+        );
+        engine
+            .controls
+            .set_adaptive_mode(AdaptiveComputeMode::Aggressive);
+        engine
+            .telemetry
+            .last_process_ns
+            .store(4_000_000, Ordering::Relaxed);
+        engine.telemetry.set_gate_state(GateState::AmpStopped);
+        for _ in 0..8 {
+            manager.poll_quality(&engine, 128);
+        }
+        assert_eq!(manager.adaptive.state(), AdaptiveState::Full);
+        engine.telemetry.set_gate_state(GateState::Closed);
+        for _ in 0..8 {
+            manager.poll_quality(&engine, 128);
+        }
+        assert_ne!(manager.adaptive.state(), AdaptiveState::Full);
     }
 
     #[test]
@@ -3408,6 +3469,8 @@ mod tests {
             calibrate_input: true,
             output_mode: OutputMode::Normalized,
             interface_dbu: 12.0,
+            oversample: 0,
+            layers: 0,
         };
         for _ in 0..7 {
             assert!(queues.requests_tx.push(request).is_ok());
@@ -3430,38 +3493,6 @@ mod tests {
         assert!(!manager.load_in_progress);
         assert_eq!(manager.pending_load_kind, None);
         assert_eq!(engine.telemetry.model_failures.load(Ordering::Relaxed), 0);
-    }
-
-    #[test]
-    fn resampler_queries_follow_the_current_and_fading_models() {
-        let engine = EngineShared::new();
-        engine.loader_alive.store(true, Ordering::Release);
-        let mut queues = TestQueues::new();
-        let rt_status = RtStatusFlags::new();
-        let mut manager = manager_with(
-            &engine,
-            &mut queues.requests_tx,
-            &mut queues.outcomes_rx,
-            &mut queues.retired_tx,
-            &rt_status,
-            None,
-        );
-        assert!(!manager.uses_resampler());
-        assert!(!manager.all_resampled());
-        manager.slot.install(synthetic_model("/tmp/host-rate.nam"));
-        assert!(!manager.uses_resampler());
-        assert!(!manager.all_resampled());
-        manager
-            .slot
-            .install(resampled_model("/tmp/resampled-active.nam"));
-        assert!(manager.uses_resampler());
-        assert!(
-            !manager.all_resampled(),
-            "the fading host-rate model still renders"
-        );
-        manager.advance_fade(MODEL_FADE_FRAMES);
-        assert!(manager.uses_resampler());
-        assert!(manager.all_resampled());
     }
 
     #[test]

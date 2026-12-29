@@ -19,7 +19,7 @@
 │ │   -######   -#│Esc, ?, q or Enter: close  •  ↑↓ PageUp PageDown: scroll                          │                 │|
 │ │  +#######  +##│                                                                                  │                 │|
 │ │ =######## =###│Xruns 0/0        capture / playback xruns                                         │                 │|
-│ └───────────────│Clip 0/0         input / output clips                                             │                 │|
+│ └───────────────│Clip 0/0         input / output clips                                             │n.               │|
 └─────────────────│Loads 4/0        model loads started / failed                                     │─────────────────┘|
 ┌ Status ─────────│Audio alloc 0/0  audio thread allocations / frees (should be 0)                   │─────────────────┐|
 │ > Ready.        └──────────────────────────────────────────────────────────────────────────────────┘                 │|

@@ -3,7 +3,9 @@
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
-use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
+use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimPairError;
+use neural_amp_modeler_rs::dsp::cabsim::level_policy::IrLevelPolicy;
+use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimLoadedIr;
 use neural_amp_modeler_rs::loader::nam_json::LinearImplementation;
 use neural_amp_modeler_rs::models::linear::{LinearMode, LinearModel};
 use neural_amp_modeler_rs::models::linear_fft::LinearFftState;
@@ -13,7 +15,7 @@ use neural_amp_modeler_rs::prelude::SystemSnapshot;
 use crate::audio::align::{ir_align_or_log, measure_ir_delay};
 use crate::audio::{MAX_BLOCK, MAX_MODEL_BLOCK};
 use crate::ipc::{Consumer, ModelPath, Producer};
-use crate::irs::IrNormalize;
+use crate::irs::{IrNormalize, IrShape};
 use crate::models::is_nam_file;
 use crate::nam::loader::load_model_blocking;
 use crate::nam::{LoadKind, LoadOutcome, LoadRequest, OutputMode, DEFAULT_INTERFACE_DBU};
@@ -42,10 +44,11 @@ const CAB_WARMUP_MAX: usize = 8192;
 /// line.
 pub(crate) fn build_cab_convolver(
     path: &Path,
-    normalize: IrNormalize,
+    shape: impl Into<IrShape>,
     rate: u32,
     engine: &EngineShared,
 ) -> Result<(Box<CabConvolver>, u32), String> {
+    let shape = shape.into();
     let failed = |error: String| {
         let name = path
             .file_name()
@@ -56,29 +59,41 @@ pub(crate) fn build_cab_convolver(
     if is_nam_file(path) {
         return build_nam_cab(path, rate, engine).map_err(failed);
     }
-    let peak = normalize == IrNormalize::Peak;
-    let mut ir = CabSimIr::load(path, rate, peak).map_err(|error| failed(error.to_string()))?;
-    let gain = match normalize {
-        IrNormalize::Peak => 1.0,
-        // Resampling like a sound scales the IR level with the rate ratio; undo
-        // it.
-        IrNormalize::Off => f64::from(ir.original_rate) / f64::from(rate),
-        IrNormalize::Loudness => {
-            let level = guitar_band_level(&ir.samples, rate);
-            // A silent IR stays silent.
-            if level > 0.0 {
-                1.0 / level
-            } else {
-                1.0
-            }
-        }
-    };
-    for sample in &mut ir.samples {
-        *sample = (f64::from(*sample) * gain) as f32;
-    }
-    let ir_align_samples = ir_align_or_log(engine, measure_ir_delay(&ir.samples, rate));
-    let cab = CabConvolver::new(&ir.samples)?;
+    let mut samples = load_ir(path, shape.normalize, rate).map_err(failed)?;
+    let ir_align_samples = ir_align_or_log(engine, measure_ir_delay(&samples, rate));
+    // After the level is set: a cut takes away, and brings nothing else up.
+    shape.cuts.apply(&mut samples, rate);
+    let cab = CabConvolver::new(&samples)?;
     Ok((Box::new(cab), ir_align_samples))
+}
+
+/// Reads a mono `.wav` IR, at `rate` and at the level `normalize` asks for.
+pub(crate) fn load_ir(path: &Path, normalize: IrNormalize, rate: u32) -> Result<Vec<f32>, String> {
+    let policy = match normalize {
+        IrNormalize::Off | IrNormalize::Loudness => IrLevelPolicy::Preserved,
+        IrNormalize::Peak => IrLevelPolicy::PeakNormalized,
+        IrNormalize::LoudnessNamRs => IrLevelPolicy::LoudnessNormalized,
+        IrNormalize::Rms => IrLevelPolicy::RmsNormalized,
+        IrNormalize::Legacy => IrLevelPolicy::LegacyNamPlugin,
+    };
+    let ir = CabSimLoadedIr::load_from_path(path, rate, policy).map_err(|error| match error {
+        CabSimPairError::Ir(error) => error.to_string(),
+        error => error.to_string(),
+    })?;
+    // Playing the left channel alone would be a silent loss.
+    if ir.samples_r.is_some() {
+        return Err("stereo IRs are not supported: nam-tui processes a mono signal".to_string());
+    }
+    let mut samples = ir.samples_l;
+    if normalize == IrNormalize::Loudness {
+        let level = guitar_band_level(&samples, rate);
+        // A silent IR stays silent.
+        let gain = if level > 0.0 { 1.0 / level } else { 1.0 };
+        for sample in &mut samples {
+            *sample = (f64::from(*sample) * gain) as f32;
+        }
+    }
+    Ok(samples)
 }
 
 /// Gain of an IR for pink noise between 80 Hz and 5 kHz: the RMS of its
@@ -118,6 +133,8 @@ fn build_nam_cab(
         kind: LoadKind::User,
         calibrate_input: false,
         output_mode: OutputMode::Raw,
+        oversample: 0,
+        layers: 0,
         interface_dbu: DEFAULT_INTERFACE_DBU,
     };
     // The loader reports its progress in the shared state: give it its own, so
@@ -703,6 +720,26 @@ mod tests {
         assert_eq!(
             error,
             "IR loading: missing.wav: No such file or directory (os error 2)"
+        );
+    }
+
+    /// The engine reads stereo IRs since 5.0; playing the left channel alone
+    /// would be a silent loss.
+    #[test]
+    fn a_stereo_ir_is_refused() {
+        let path = std::env::temp_dir().join(format!("nam-tui-stereo-{}.wav", std::process::id()));
+        crate::wav::write_float32_mono(&path, &[0.5; 64], 48_000).expect("write IR");
+        let mut bytes = std::fs::read(&path).expect("read IR");
+        // The same samples, declared as 32 frames of two channels.
+        bytes[22..24].copy_from_slice(&2u16.to_le_bytes());
+        bytes[28..32].copy_from_slice(&(48_000u32 * 8).to_le_bytes());
+        bytes[32..34].copy_from_slice(&8u16.to_le_bytes());
+        std::fs::write(&path, bytes).expect("write stereo IR");
+        let error = load_ir(&path, IrNormalize::Off, 48_000).expect_err("stereo");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            error,
+            "stereo IRs are not supported: nam-tui processes a mono signal"
         );
     }
 
@@ -2279,6 +2316,26 @@ mod tests {
         let mut block = [1.0f32; 128];
         cab.process_block(&mut block);
         assert_eq!(block, [0.0; 128]);
+    }
+
+    /// The other levels are those of the engine.
+    #[test]
+    fn the_levels_of_the_engine_reach_the_cabinet() {
+        let path = std::env::temp_dir().join(format!("nam-tui-level-{}.wav", std::process::id()));
+        let ir: Vec<f32> = (0..2_000).map(|n| 0.2 * 0.97f32.powi(n)).collect();
+        crate::wav::write_float32_mono(&path, &ir, 48_000).expect("write IR");
+        let level = |normalize| load_ir(&path, normalize, 48_000).expect("IR");
+        let file = level(IrNormalize::Off);
+        let gain = |normalize| level(normalize)[0] / file[0];
+        let energy: f32 = file.iter().map(|x| x * x).sum();
+        assert!((gain(IrNormalize::Rms) * energy.sqrt() - 1.0).abs() < 1.0e-3);
+        assert!((gain(IrNormalize::Legacy) - 10.0f32.powf(-0.9)).abs() < 1.0e-4);
+        // The ear weighs the same IR otherwise, and so do we.
+        let weighted = gain(IrNormalize::LoudnessNamRs);
+        for other in [IrNormalize::Rms, IrNormalize::Loudness] {
+            assert!((weighted / gain(other) - 1.0).abs() > 0.02, "{other:?}");
+        }
+        std::fs::remove_file(&path).expect("cleanup");
     }
 
     /// Normalization still brings the peak to 1 after resampling.

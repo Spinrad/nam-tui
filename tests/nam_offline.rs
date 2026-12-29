@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimIr;
-use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
+use neural_amp_modeler_rs::dsp::cabsim::level_policy::IrLevelPolicy;
+use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimLoadedIr;
+use neural_amp_modeler_rs::dsp::oversample::{OversampleFactor, SriModelBank};
 use neural_amp_modeler_rs::loader::{
     nam_json::NamMetadata, peek_metadata, DEFAULT_METADATA_PEEK_BYTES,
 };
@@ -205,15 +206,16 @@ fn linear_truth_fixtures_load_with_expected_metadata() {
 fn dirac_ir_fixtures_load_with_expected_length_and_first_sample() {
     for (name, original_rate, length, first) in [
         ("dirac_48000.wav", 48_000u32, 64usize, 1.0f32),
-        ("dirac_44100.wav", 44_100, 140, 4.285_684_8e-7),
+        // A resampled IR is scaled by the rate ratio, 44.1 / 48.
+        ("dirac_44100.wav", 44_100, 140, 4.285_684_8e-7 * 0.918_75),
     ] {
         let path = fixture_ir(name);
-        let ir =
-            CabSimIr::load(&path, 48_000, false).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let ir = CabSimLoadedIr::load_from_path(&path, 48_000, IrLevelPolicy::Preserved)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(ir.original_rate, original_rate, "{name}: original rate");
         assert_eq!(ir.sample_rate, 48_000, "{name}: loaded rate");
-        assert_eq!(ir.samples.len(), length, "{name}: length after loading");
-        assert_eq!(ir.samples[0], first, "{name}: first sample after loading");
+        assert_eq!(ir.samples_l.len(), length, "{name}: length after loading");
+        assert_eq!(ir.samples_l[0], first, "{name}: first sample after loading");
     }
 }
 
@@ -289,31 +291,30 @@ fn loads_and_processes_a_real_model() {
 fn four_x_oversampling_is_finite_and_allocation_free() {
     let path = test_model();
     let system = SystemSnapshot::capture();
-    let mut pair =
-        load_and_build_model(&path, &system, false, LoadOptions::default()).expect("load model");
-    let mut model = pair.model_l.take().expect("mono model");
-    model.set_max_buffer_size(4096).expect("max block");
-    model.reset(48_000, 4096).expect("reset");
+    let copies = (0..4)
+        .map(|_| {
+            let mut pair = load_and_build_model(&path, &system, false, LoadOptions::default())
+                .expect("load model");
+            let mut model = pair.model_l.take().expect("mono model");
+            model.set_max_buffer_size(4096).expect("max block");
+            model.reset(48_000, 4096).expect("reset");
+            *model
+        })
+        .collect();
 
     let block = 128usize;
     let mut input = [0.0f32; 128];
     for (index, sample) in input.iter_mut().enumerate() {
         *sample = (index as f32 * 0.02).sin() * 0.1;
     }
-    let mut oversampled_in = [0.0f32; 512];
-    let mut oversampled_out = [0.0f32; 512];
     let mut output = [0.0f32; 128];
-    let mut engine = OversampleEngine::new(OversampleFactor::X4, block).expect("oversampler");
+    let mut bank = SriModelBank::from_models(OversampleFactor::X4, block, copies).expect("bank");
 
     enter_audio();
     let allocations_before = allocations();
     let deallocations_before = deallocations();
     for _ in 0..4 {
-        let os_len = engine.upsample(&input, &mut oversampled_in, None);
-        assert_eq!(os_len, block * 4);
-        model.process(&oversampled_in[..os_len], &mut oversampled_out[..os_len]);
-        let native = engine.downsample(&oversampled_out[..os_len], &mut output, None);
-        assert_eq!(native, block);
+        assert_eq!(bank.process(&input, &mut output, None), block);
         assert!(output.iter().all(|sample| sample.is_finite()));
     }
     let allocations_after = allocations();
@@ -345,6 +346,8 @@ fn loader_thread_delivers_a_model_and_failure_is_reported() {
             calibrate_input: true,
             output_mode: nam_tui::OutputMode::Normalized,
             interface_dbu: 12.0,
+            oversample: 0,
+            layers: 0,
         })
         .is_ok());
 
@@ -376,6 +379,8 @@ fn loader_thread_delivers_a_model_and_failure_is_reported() {
             calibrate_input: true,
             output_mode: nam_tui::OutputMode::Normalized,
             interface_dbu: 12.0,
+            oversample: 0,
+            layers: 0,
         })
         .is_ok());
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -414,6 +419,8 @@ fn loader_clears_its_message_after_delivering() {
             calibrate_input: true,
             output_mode: nam_tui::OutputMode::Normalized,
             interface_dbu: 12.0,
+            oversample: 0,
+            layers: 0,
         })
         .is_ok());
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -492,6 +499,8 @@ fn slimmable_quality_is_applied_off_rt() {
             calibrate_input: true,
             output_mode: nam_tui::OutputMode::Normalized,
             interface_dbu: 12.0,
+            oversample: 0,
+            layers: 0,
         })
         .is_ok());
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -552,6 +561,8 @@ fn slimmable_wavenet_plays_the_widths_of_the_requested_quality() {
                 calibrate_input: true,
                 output_mode: nam_tui::OutputMode::Normalized,
                 interface_dbu: 12.0,
+                oversample: 0,
+                layers: 0,
             })
             .is_ok());
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -601,6 +612,8 @@ fn loads_a_44100_model_through_the_resampler() {
             calibrate_input: true,
             output_mode: nam_tui::OutputMode::Normalized,
             interface_dbu: 12.0,
+            oversample: 0,
+            layers: 0,
         })
         .is_ok());
 
@@ -623,7 +636,7 @@ fn loads_a_44100_model_through_the_resampler() {
     assert!(loaded.resampler.is_some());
     assert_eq!(loaded.resampler_latency_frames, 7);
     let resampler = loaded.resampler.as_mut().expect("resampler");
-    assert!(resampler.latency_samples(48_000) > 0);
+    assert!(resampler.latency_samples() > 0);
     let host = vec![0.1f32; 1024];
     let mut left = vec![0.0f32; 4096];
     let mut right = vec![0.0f32; 4096];
@@ -671,6 +684,8 @@ fn loads_a_96000_model_and_resamples_a_full_block() {
             calibrate_input: true,
             output_mode: nam_tui::OutputMode::Normalized,
             interface_dbu: 12.0,
+            oversample: 0,
+            layers: 0,
         })
         .is_ok());
     let deadline = Instant::now() + Duration::from_secs(30);

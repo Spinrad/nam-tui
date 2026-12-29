@@ -14,8 +14,9 @@ use sha2::{Digest, Sha256};
 
 use crate::alsa::pcm::Transfer;
 use crate::audio::gate::{GateKind, GatePosition, GateSettings};
+use crate::audio::output::LimiterKind;
 use crate::cli::Config;
-use crate::irs::{is_cabinet_file, IrNormalize};
+use crate::irs::{is_cabinet_file, IrCuts, IrNormalize, IrShape};
 use crate::models;
 use crate::nam::{OutputMode, DEFAULT_INTERFACE_DBU, MAX_INTERFACE_DBU, MIN_INTERFACE_DBU};
 use crate::rt::{CpuSleep, Hardening};
@@ -55,6 +56,7 @@ fn temporary_file_name(name: &str) -> String {
 pub enum SavedOutputMode {
     Raw,
     Calibrated,
+    Measured,
     /// Any other name too: a file from a later version still loads.
     #[serde(other)]
     Normalized,
@@ -64,16 +66,20 @@ impl From<OutputMode> for SavedOutputMode {
     fn from(mode: OutputMode) -> Self {
         match mode {
             OutputMode::Raw => Self::Raw,
-            OutputMode::Normalized => Self::Normalized,
             OutputMode::Calibrated => Self::Calibrated,
+            OutputMode::Measured => Self::Measured,
+            OutputMode::Normalized => Self::Normalized,
         }
     }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum IrNormalizeBy {
     Loudness,
+    LoudnessNamRs,
+    Rms,
+    Legacy,
     /// Any other name too: a file from a later version still loads.
     #[default]
     #[serde(other)]
@@ -84,6 +90,9 @@ impl From<IrNormalize> for IrNormalizeBy {
     fn from(normalize: IrNormalize) -> Self {
         match normalize {
             IrNormalize::Loudness => Self::Loudness,
+            IrNormalize::LoudnessNamRs => Self::LoudnessNamRs,
+            IrNormalize::Rms => Self::Rms,
+            IrNormalize::Legacy => Self::Legacy,
             IrNormalize::Off | IrNormalize::Peak => Self::Peak,
         }
     }
@@ -94,6 +103,8 @@ impl From<IrNormalize> for IrNormalizeBy {
 #[serde(rename_all = "kebab-case")]
 pub enum SavedGateType {
     NamRs,
+    Expander,
+    Eco,
     #[default]
     #[serde(other)]
     NamTui,
@@ -104,6 +115,8 @@ impl From<GateKind> for SavedGateType {
         match kind {
             GateKind::NamRs => Self::NamRs,
             GateKind::NamTui => Self::NamTui,
+            GateKind::Expander => Self::Expander,
+            GateKind::Eco => Self::Eco,
         }
     }
 }
@@ -122,6 +135,26 @@ impl From<GatePosition> for SavedGatePosition {
         match position {
             GatePosition::BeforeAmp => Self::BeforeAmp,
             GatePosition::AfterAmp => Self::AfterAmp,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SavedLimiter {
+    Soft,
+    TruePeak,
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
+impl From<LimiterKind> for SavedLimiter {
+    fn from(kind: LimiterKind) -> Self {
+        match kind {
+            LimiterKind::Off => Self::Off,
+            LimiterKind::Soft => Self::Soft,
+            LimiterKind::TruePeak => Self::TruePeak,
         }
     }
 }
@@ -168,10 +201,18 @@ pub struct Settings {
     pub model_hash: Option<String>,
     pub model_search_paths: Vec<PathBuf>,
     pub ir: Option<PathBuf>,
+    /// Finds the IR again after its file has moved.
+    pub ir_hash: Option<String>,
     pub ir_normalize: bool,
     /// How, when `ir_normalize` is true.  Apart, so that 0.3 still reads the
-    /// file.
+    /// file.  A file without it keeps the only way 0.3 knew, not the default of
+    /// a new installation.
+    #[serde(default)]
     pub ir_normalize_by: IrNormalizeBy,
+    /// 0 is off.
+    pub ir_low_cut_hz: u32,
+    /// 0 is off.
+    pub ir_high_cut_hz: u32,
     pub cab_enabled: bool,
     pub input_db: f32,
     pub output_db: f32,
@@ -180,6 +221,8 @@ pub struct Settings {
     pub calibrate_input: bool,
     /// Read when `output_mode` is absent, as in a file from 0.3.
     pub normalise_output: bool,
+    /// Absent, it does not take the default of a new installation.
+    #[serde(default)]
     pub output_mode: Option<SavedOutputMode>,
     pub interface_dbu: f32,
     pub gate_enabled: bool,
@@ -203,8 +246,17 @@ pub struct Settings {
     pub gate_depth_db: Option<f32>,
     /// 0 is off.
     pub gate_low_cut_hz: u32,
+    pub gate_expander_threshold_db: f32,
+    pub gate_expander_ratio: f32,
+    pub gate_eco_threshold_db: f32,
+    /// The gates of the engine hear the guitar after the Input gain.
+    pub gate_after_input: bool,
     pub activation_fast: bool,
     pub oversample: u8,
+    /// 0 is all of them.
+    pub layers: u8,
+    pub dc_filter: bool,
+    pub limiter: SavedLimiter,
     /// Legacy boolean from older settings; `adaptive_mode` wins when set.
     pub adaptive: bool,
     pub adaptive_mode: u8,
@@ -232,8 +284,11 @@ impl Default for Settings {
             model_hash: None,
             model_search_paths: Vec::new(),
             ir: None,
+            ir_hash: None,
             ir_normalize: true,
-            ir_normalize_by: IrNormalizeBy::Peak,
+            ir_normalize_by: config.ir_shape.normalize.into(),
+            ir_low_cut_hz: 0,
+            ir_high_cut_hz: 0,
             cab_enabled: false,
             input_db: 0.0,
             output_db: 0.0,
@@ -241,7 +296,7 @@ impl Default for Settings {
             bypass: false,
             calibrate_input: true,
             normalise_output: true,
-            output_mode: None,
+            output_mode: Some(SavedOutputMode::Measured),
             interface_dbu: DEFAULT_INTERFACE_DBU,
             gate_enabled: gate.enabled,
             gate_type: gate.kind.into(),
@@ -256,8 +311,15 @@ impl Default for Settings {
             gate_auto_max_ms: gate.auto_max_ms,
             gate_depth_db: gate.depth_db,
             gate_low_cut_hz: gate.low_cut_hz,
+            gate_expander_threshold_db: gate.expander_threshold_db,
+            gate_expander_ratio: gate.expander_ratio,
+            gate_eco_threshold_db: gate.eco_threshold_db,
+            gate_after_input: gate.after_input,
             activation_fast: false,
             oversample: 0,
+            layers: 0,
+            dc_filter: false,
+            limiter: SavedLimiter::Off,
             adaptive: false,
             adaptive_mode: 0,
             slim_override: 0,
@@ -471,10 +533,13 @@ impl Settings {
         }
         if ir_invalid {
             sanitized.ir = None;
-            if let Some(value) = previous_object.and_then(|object| object.get("ir")) {
-                preserved.push(("ir", value.clone()));
-            } else {
-                removed.push("ir");
+            sanitized.ir_hash = None;
+            for key in ["ir", "ir_hash"] {
+                if let Some(value) = previous_object.and_then(|object| object.get(key)) {
+                    preserved.push((key, value.clone()));
+                } else {
+                    removed.push(key);
+                }
             }
         }
         if folders_invalid {
@@ -557,13 +622,29 @@ impl Settings {
             }
             candidates.into_iter().next()
         });
-        config.initial_ir = self
-            .ir
+        config.initial_ir = self.ir_in_place();
+        config.ir_shape = self.ir_shape();
+        config.interface_dbu = sanitize_interface_dbu(self.interface_dbu);
+    }
+
+    fn ir_in_place(&self) -> Option<PathBuf> {
+        self.ir
             .as_ref()
             .filter(|path| path.is_file() && is_cabinet_file(path))
-            .cloned();
-        config.ir_normalize = self.ir_normalization();
-        config.interface_dbu = sanitize_interface_dbu(self.interface_dbu);
+            .cloned()
+    }
+
+    /// The saved IR, looked for in these folders when its file has moved.
+    pub fn find_ir(&self, dirs: &[PathBuf]) -> Option<PathBuf> {
+        self.ir_in_place()
+            .or_else(|| crate::irs::find_moved(dirs, self.ir.as_ref()?, self.ir_hash.as_deref()))
+    }
+
+    pub fn ir_shape(&self) -> IrShape {
+        IrShape {
+            normalize: self.ir_normalization(),
+            cuts: IrCuts::new(self.ir_low_cut_hz, self.ir_high_cut_hz),
+        }
     }
 
     pub fn hardening(&self) -> Hardening {
@@ -579,6 +660,7 @@ impl Settings {
             Some(SavedOutputMode::Raw) => OutputMode::Raw,
             Some(SavedOutputMode::Normalized) => OutputMode::Normalized,
             Some(SavedOutputMode::Calibrated) => OutputMode::Calibrated,
+            Some(SavedOutputMode::Measured) => OutputMode::Measured,
             None if self.normalise_output => OutputMode::Normalized,
             None => OutputMode::Raw,
         }
@@ -590,6 +672,8 @@ impl Settings {
             kind: match self.gate_type {
                 SavedGateType::NamRs => GateKind::NamRs,
                 SavedGateType::NamTui => GateKind::NamTui,
+                SavedGateType::Expander => GateKind::Expander,
+                SavedGateType::Eco => GateKind::Eco,
             },
             nam_threshold_db: self.gate_nam_threshold_db,
             threshold_db: self.gate_threshold_db,
@@ -605,6 +689,10 @@ impl Settings {
             auto_max_ms: self.gate_auto_max_ms,
             depth_db: self.gate_depth_db,
             low_cut_hz: self.gate_low_cut_hz,
+            expander_threshold_db: self.gate_expander_threshold_db,
+            expander_ratio: self.gate_expander_ratio,
+            eco_threshold_db: self.gate_eco_threshold_db,
+            after_input: self.gate_after_input,
         }
     }
 
@@ -613,9 +701,29 @@ impl Settings {
             (false, _) => IrNormalize::Off,
             (true, IrNormalizeBy::Peak) => IrNormalize::Peak,
             (true, IrNormalizeBy::Loudness) => IrNormalize::Loudness,
+            (true, IrNormalizeBy::LoudnessNamRs) => IrNormalize::LoudnessNamRs,
+            (true, IrNormalizeBy::Rms) => IrNormalize::Rms,
+            (true, IrNormalizeBy::Legacy) => IrNormalize::Legacy,
         }
     }
 
+    pub fn limiter(&self) -> LimiterKind {
+        match self.limiter {
+            SavedLimiter::Off => LimiterKind::Off,
+            SavedLimiter::Soft => LimiterKind::Soft,
+            SavedLimiter::TruePeak => LimiterKind::TruePeak,
+        }
+    }
+
+    /// The end of the chain, whatever is played through it.  It is read from
+    /// the settings only: a preset does not change it.
+    pub fn apply_output_to_controls(&self, controls: &Controls) {
+        controls.set_dc_filter(self.dc_filter);
+        controls.set_limiter(self.limiter());
+    }
+
+    /// Everything that makes the sound of a preset.  The interface level is not
+    /// part of it: it describes the interface, whatever is played through it.
     pub fn apply_to_controls(&self, controls: &Controls) {
         controls.set_input_db(self.input_db);
         controls.set_output_db(self.output_db);
@@ -623,10 +731,10 @@ impl Settings {
         controls.set_bypass(self.bypass);
         controls.set_calibrate_input(self.calibrate_input);
         controls.set_output_mode(self.output_mode());
-        controls.set_interface_dbu(sanitize_interface_dbu(self.interface_dbu));
         controls.set_gate(&self.gate());
         controls.set_activation_fast(self.activation_fast);
         controls.set_oversample(self.oversample);
+        controls.set_layers(self.layers);
         let mode = if self.adaptive_mode == 0 && self.adaptive {
             AdaptiveComputeMode::Conservative
         } else {
@@ -826,6 +934,7 @@ mod tests {
         let settings = Settings {
             calibrate_input: false,
             normalise_output: false,
+            output_mode: None,
             ..Settings::default()
         };
         let path = root.join("settings.json");
@@ -877,6 +986,40 @@ mod tests {
         assert!(is_cabinet_file(Path::new("a.nam")));
         assert!(!is_cabinet_file(Path::new("a.txt")));
         std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn the_saved_ir_is_the_file_in_place_or_the_one_that_moved() {
+        let dir = TempDir::new("find-ir");
+        let (old, new) = (dir.path().join("cab.wav"), dir.path().join("pack/cab.wav"));
+        std::fs::create_dir_all(dir.path().join("pack")).expect("mkdir");
+        std::fs::write(&old, b"here").expect("write");
+        std::fs::write(&new, b"other").expect("write");
+        let settings = Settings {
+            ir: Some(old.clone()),
+            ir_hash: file_hash(&new),
+            ..Settings::default()
+        };
+        let dirs = [dir.path().join("pack")];
+        assert_eq!(settings.find_ir(&dirs), Some(old.clone()));
+        std::fs::remove_file(&old).expect("remove");
+        assert_eq!(settings.find_ir(&dirs), Some(new));
+        assert_eq!(settings.find_ir(&[]), None);
+        assert_eq!(Settings::default().find_ir(&dirs), None);
+    }
+
+    #[test]
+    fn the_ir_cuts_reach_the_configuration_within_their_bounds() {
+        let mut config = Config::default();
+        assert_eq!(config.ir_shape.cuts, IrCuts::default());
+        let settings = Settings {
+            ir_low_cut_hz: 90,
+            ir_high_cut_hz: 99_999,
+            ..Settings::default()
+        };
+        settings.apply_to_config(&mut config);
+        assert_eq!(config.ir_shape.cuts.low_hz, 90);
+        assert_eq!(config.ir_shape.cuts.high_hz, 20_000);
     }
 
     #[test]
@@ -946,6 +1089,7 @@ mod tests {
             model_basename: Some("preset.nam".to_string()),
             model_hash: Some("previoushash".to_string()),
             ir: Some(PathBuf::from("/saved/preset.wav")),
+            ir_hash: Some("previousir".to_string()),
             input_db: -1.0,
             ..Settings::default()
         };
@@ -957,6 +1101,7 @@ mod tests {
             model_basename: Some("p.nam".to_string()),
             model_hash: Some("newhash".to_string()),
             ir: Some(non_utf8_path(b"/irs/i-\xff.wav")),
+            ir_hash: Some("newir".to_string()),
             input_db: -4.0,
             ..Settings::default()
         };
@@ -971,6 +1116,7 @@ mod tests {
         assert_eq!(loaded.model_basename, previous.model_basename);
         assert_eq!(loaded.model_hash, previous.model_hash);
         assert_eq!(loaded.ir, previous.ir);
+        assert_eq!(loaded.ir_hash, previous.ir_hash);
     }
 
     #[test]
@@ -1165,8 +1311,11 @@ mod tests {
             ),
             model_search_paths: vec![PathBuf::from("/nonexistent/nam-tui-fixture/models")],
             ir: None,
+            ir_hash: None,
             ir_normalize: true,
             ir_normalize_by: IrNormalizeBy::Peak,
+            ir_low_cut_hz: 0,
+            ir_high_cut_hz: 0,
             cab_enabled: false,
             input_db: 2.0,
             output_db: 1.0,
@@ -1190,8 +1339,15 @@ mod tests {
             gate_auto_max_ms: 400,
             gate_depth_db: None,
             gate_low_cut_hz: 0,
+            gate_expander_threshold_db: -60.0,
+            gate_expander_ratio: 2.0,
+            gate_eco_threshold_db: -60.0,
+            gate_after_input: false,
             activation_fast: false,
             oversample: 2,
+            layers: 0,
+            dc_filter: false,
+            limiter: SavedLimiter::Off,
             adaptive: true,
             adaptive_mode: 2,
             slim_override: 0,
@@ -1216,8 +1372,11 @@ mod tests {
             model_hash: Some("ab".repeat(32)),
             model_search_paths: vec![root.join("models"), root.join("other")],
             ir: Some(root.join("cab.wav")),
+            ir_hash: Some("ef".repeat(32)),
             ir_normalize: false,
             ir_normalize_by: IrNormalizeBy::Loudness,
+            ir_low_cut_hz: 95,
+            ir_high_cut_hz: 6_500,
             cab_enabled: true,
             input_db: -3.5,
             output_db: 2.5,
@@ -1240,8 +1399,15 @@ mod tests {
             gate_auto_max_ms: 650,
             gate_depth_db: Some(-24.0),
             gate_low_cut_hz: 90,
+            gate_expander_threshold_db: -48.0,
+            gate_expander_ratio: 3.5,
+            gate_eco_threshold_db: -66.0,
+            gate_after_input: true,
             activation_fast: true,
             oversample: 2,
+            layers: 7,
+            dc_filter: true,
+            limiter: SavedLimiter::TruePeak,
             adaptive: true,
             adaptive_mode: 2,
             slim_override: 2,
@@ -1267,6 +1433,9 @@ mod tests {
         assert_eq!(actual.ir, expected.ir);
         assert_eq!(actual.ir_normalize, expected.ir_normalize);
         assert_eq!(actual.ir_normalize_by, expected.ir_normalize_by);
+        assert_eq!(actual.ir_hash, expected.ir_hash);
+        assert_eq!(actual.ir_low_cut_hz, expected.ir_low_cut_hz);
+        assert_eq!(actual.ir_high_cut_hz, expected.ir_high_cut_hz);
         assert_eq!(actual.cab_enabled, expected.cab_enabled);
         assert_eq!(actual.input_db, expected.input_db);
         assert_eq!(actual.output_db, expected.output_db);
@@ -1279,6 +1448,9 @@ mod tests {
         assert_eq!(actual.gate(), expected.gate());
         assert_eq!(actual.activation_fast, expected.activation_fast);
         assert_eq!(actual.oversample, expected.oversample);
+        assert_eq!(actual.layers, expected.layers);
+        assert_eq!(actual.dc_filter, expected.dc_filter);
+        assert_eq!(actual.limiter, expected.limiter);
         assert_eq!(actual.adaptive, expected.adaptive);
         assert_eq!(actual.adaptive_mode, expected.adaptive_mode);
         assert_eq!(actual.slim_override, expected.slim_override);
@@ -1722,7 +1894,7 @@ mod tests {
         assert_eq!(config.rt_hardening, Hardening::On);
         assert_eq!(config.model.as_deref(), Some(model.as_path()));
         assert_eq!(config.initial_ir.as_deref(), Some(ir.as_path()));
-        assert_eq!(config.ir_normalize, IrNormalize::Off);
+        assert_eq!(config.ir_shape.normalize, IrNormalize::Off);
     }
 
     #[test]
@@ -1756,6 +1928,8 @@ mod tests {
     /// 0.3 knows `normalise_output` alone, and its files have no `output_mode`.
     #[test]
     fn the_output_mode_reads_the_files_of_0_3() {
+        // Without a file, nam-tui measures; with one, it does as before.
+        assert_eq!(Settings::default().output_mode(), OutputMode::Measured);
         let read = |json: &str| {
             serde_json::from_str::<Settings>(json)
                 .expect("settings")
@@ -1777,21 +1951,23 @@ mod tests {
                 r#"{"normalise_output":false,"output_mode":"normalized"}"#,
                 OutputMode::Normalized,
             ),
+            (r#"{"output_mode":"measured"}"#, OutputMode::Measured),
             (r#"{"output_mode":"later"}"#, OutputMode::Normalized),
         ] {
             assert_eq!(read(json), expected, "{json}");
         }
-        for mode in [
-            OutputMode::Raw,
-            OutputMode::Normalized,
-            OutputMode::Calibrated,
+        for (mode, name) in [
+            (OutputMode::Raw, "raw"),
+            (OutputMode::Normalized, "normalized"),
+            (OutputMode::Calibrated, "calibrated"),
+            (OutputMode::Measured, "measured"),
         ] {
             let settings = Settings {
                 output_mode: Some(mode.into()),
                 ..Settings::default()
             };
             let value = serde_json::to_value(&settings).expect("json");
-            assert_eq!(value["output_mode"], mode.as_str().to_lowercase());
+            assert_eq!(value["output_mode"], name);
             assert_eq!(settings.output_mode(), mode);
         }
     }
@@ -1827,8 +2003,9 @@ mod tests {
         }
     }
 
-    /// 0.3 reads `ir_normalize` alone; a method this version does not know is
-    /// the usual one.
+    /// 0.3 reads `ir_normalize` alone, and only knew the peak: a file without a
+    /// method, or with one this version does not know, keeps it.  A new
+    /// installation starts from the loudness.
     #[test]
     fn the_ir_normalization_has_its_switch_and_its_method() {
         let read = |json: &str| {
@@ -1836,17 +2013,26 @@ mod tests {
                 .expect("settings")
                 .ir_normalization()
         };
+        assert_eq!(
+            Settings::default().ir_normalization(),
+            IrNormalize::Loudness
+        );
         assert_eq!(read("{}"), IrNormalize::Peak);
         assert_eq!(read(r#"{"ir_normalize":true}"#), IrNormalize::Peak);
         for (method, expected) in [
             ("peak", IrNormalize::Peak),
             ("loudness", IrNormalize::Loudness),
+            ("loudness-nam-rs", IrNormalize::LoudnessNamRs),
+            ("rms", IrNormalize::Rms),
+            ("legacy", IrNormalize::Legacy),
             ("later", IrNormalize::Peak),
         ] {
             let json =
                 |on: bool| format!(r#"{{"ir_normalize":{on},"ir_normalize_by":"{method}"}}"#);
             assert_eq!(read(&json(true)), expected, "{method}");
             assert_eq!(read(&json(false)), IrNormalize::Off, "{method}");
+            let saved = serde_json::to_value(IrNormalizeBy::from(expected)).expect("json");
+            assert_eq!(saved == method, method != "later");
         }
         let value = serde_json::to_value(Settings {
             ir_normalize_by: IrNormalize::Loudness.into(),
@@ -2051,7 +2237,7 @@ mod tests {
         }
         .apply_to_config(&mut config);
         assert_eq!(config.initial_ir.as_deref(), Some(existing_wav.as_path()));
-        assert_eq!(config.ir_normalize, IrNormalize::Off);
+        assert_eq!(config.ir_shape.normalize, IrNormalize::Off);
     }
 
     #[test]
@@ -2163,6 +2349,39 @@ mod tests {
     }
 
     #[test]
+    fn the_output_steps_are_read_by_name_and_apart_from_the_sound() {
+        for (saved, kind) in [
+            ("off", LimiterKind::Off),
+            ("soft", LimiterKind::Soft),
+            ("true-peak", LimiterKind::TruePeak),
+            ("from a later version", LimiterKind::Off),
+        ] {
+            let json = format!(r#"{{"dc_filter":true,"limiter":"{saved}"}}"#);
+            let settings: Settings = serde_json::from_str(&json).expect("settings");
+            let controls = Controls::default();
+            controls.set_limiter(LimiterKind::Soft);
+            settings.apply_to_controls(&controls);
+            assert_eq!(
+                (controls.dc_filter(), controls.limiter()),
+                (false, LimiterKind::Soft),
+                "a preset leaves them alone"
+            );
+            settings.apply_output_to_controls(&controls);
+            assert_eq!((controls.dc_filter(), controls.limiter()), (true, kind));
+        }
+        for kind in LimiterKind::ALL {
+            let settings = Settings {
+                limiter: kind.into(),
+                ..Settings::default()
+            };
+            assert_eq!(settings.limiter(), kind);
+        }
+        // A file from before them.
+        let old: Settings = serde_json::from_str("{}").expect("settings");
+        assert_eq!((old.dc_filter, old.limiter()), (false, LimiterKind::Off));
+    }
+
+    #[test]
     fn apply_to_controls_maps_slim_override() {
         for (value, expected) in [
             (0u8, SlimOverride::Auto),
@@ -2221,9 +2440,6 @@ mod tests {
                 interface_dbu: value,
                 ..Settings::default()
             };
-            let controls = Controls::new();
-            settings.apply_to_controls(&controls);
-            assert_eq!(controls.interface_dbu(), 12.0, "value {value}");
             let mut config = Config::default();
             settings.apply_to_config(&mut config);
             assert_eq!(config.interface_dbu, 12.0, "value {value}");
@@ -2287,7 +2503,7 @@ mod tests {
         assert_eq!(config.rt_hardening, Hardening::On);
         assert_eq!(config.model, None);
         assert_eq!(config.initial_ir, None);
-        assert_eq!(config.ir_normalize, IrNormalize::Peak);
+        assert_eq!(config.ir_shape.normalize, IrNormalize::Peak);
 
         let controls = Controls::new();
         loaded.apply_to_controls(&controls);

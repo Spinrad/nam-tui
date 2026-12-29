@@ -30,16 +30,15 @@ pub enum Stage {
     Wait,
     /// End of the capture read, backlog discarding included.
     Read,
-    /// End of mono conversion, FTZ, oversampling state, gate, input gain and
-    /// peak.
+    /// End of mono conversion, FTZ, gate, input gain and peak.
     Input,
     /// End of `render_model`.
     Model,
-    /// End of the model fade, output gain and oversampling envelope.
+    /// End of the model fade and output gain.
     Fade,
-    /// End of `CabSlot::process`.
+    /// End of `CabSlot::process` and of the DC filter.
     Cab,
-    /// End of the real-time status check, bypass mix and output peak.
+    /// End of the real-time status check, bypass mix, output peak and limiter.
     Mix,
     /// End of `mono_to_playback`.
     Out,
@@ -288,8 +287,8 @@ impl<C: Clock> StageStats<C> {
         }
     }
 
-    /// The input stage: mono conversion, FTZ, oversampling state, gate, input
-    /// gain and peak, from the end of the capture read.
+    /// The input stage: mono conversion, FTZ, gate, input gain and peak,
+    /// from the end of the capture read.
     pub fn input(&self) -> &Interval {
         &self.input
     }

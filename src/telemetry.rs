@@ -368,6 +368,15 @@ pub struct Telemetry {
     pub model_input_dbu: AtomicU32,
     pub model_output_dbu: AtomicU32,
     pub model_loudness: AtomicU32,
+    pub model_measured_loudness: AtomicU32,
+    /// The oversampling the playing model was loaded for; the one it plays
+    /// with is in `oversample_factor`.
+    pub model_oversample: AtomicU8,
+    /// The layers asked for when the model was loaded, 0 being all of them.
+    pub model_layers: AtomicU8,
+    /// How many the whole model has, 0 when it cannot play fewer.
+    pub model_layer_count: AtomicU8,
+    pub model_memory_bytes: AtomicU64,
     pub model_training_esr: AtomicU32,
     pub model_training_delay: AtomicU8,
     pub model_training_delay_samples: AtomicI64,
@@ -386,6 +395,7 @@ pub struct Telemetry {
     pub oversample_factor: AtomicU8,
     pub oversample_latency_frames: AtomicU32,
     pub resampler_latency_frames: AtomicU32,
+    pub limiter_latency_frames: AtomicU32,
     pub cab_active: AtomicBool,
     pub cab_latency_frames: AtomicU32,
     pub audio_allocations: AtomicU64,
@@ -401,6 +411,7 @@ pub struct Telemetry {
     noise_answered: AtomicU32,
     noise_mean: AtomicU32,
     noise_loudest: AtomicU32,
+    noise_loudest_raw: AtomicU32,
     noise_steady: AtomicBool,
     /// The [`GateState`] at the end of the last block.
     gate_state: AtomicU8,
@@ -493,6 +504,11 @@ impl Telemetry {
             model_input_dbu: AtomicU32::new(f32::NAN.to_bits()),
             model_output_dbu: AtomicU32::new(f32::NAN.to_bits()),
             model_loudness: AtomicU32::new(f32::NAN.to_bits()),
+            model_measured_loudness: AtomicU32::new(f32::NAN.to_bits()),
+            model_oversample: AtomicU8::new(0),
+            model_layers: AtomicU8::new(0),
+            model_layer_count: AtomicU8::new(0),
+            model_memory_bytes: AtomicU64::new(0),
             model_training_esr: AtomicU32::new(f32::NAN.to_bits()),
             model_training_delay: AtomicU8::new(0),
             model_training_delay_samples: AtomicI64::new(0),
@@ -510,6 +526,7 @@ impl Telemetry {
             oversample_factor: AtomicU8::new(0),
             oversample_latency_frames: AtomicU32::new(0),
             resampler_latency_frames: AtomicU32::new(0),
+            limiter_latency_frames: AtomicU32::new(0),
             cab_active: AtomicBool::new(false),
             cab_latency_frames: AtomicU32::new(0),
             audio_allocations: AtomicU64::new(0),
@@ -523,6 +540,7 @@ impl Telemetry {
             noise_answered: AtomicU32::new(0),
             noise_mean: AtomicU32::new(0),
             noise_loudest: AtomicU32::new(0),
+            noise_loudest_raw: AtomicU32::new(0),
             noise_steady: AtomicBool::new(false),
             gate_state: AtomicU8::new(0),
             guitar_peak: AtomicU32::new(0),
@@ -570,6 +588,7 @@ impl Telemetry {
             GateState::Off => 0,
             GateState::Open => 1,
             GateState::Closed => 2,
+            GateState::AmpStopped => 3,
         };
         self.gate_state.store(code, Ordering::Relaxed);
     }
@@ -580,6 +599,8 @@ impl Telemetry {
             .store(reading.mean.to_bits(), Ordering::Relaxed);
         self.noise_loudest
             .store(reading.loudest.to_bits(), Ordering::Relaxed);
+        self.noise_loudest_raw
+            .store(reading.loudest_raw.to_bits(), Ordering::Relaxed);
         self.noise_steady.store(reading.steady, Ordering::Relaxed);
         self.noise_answered.store(request, Ordering::Release);
     }
@@ -589,14 +610,17 @@ impl Telemetry {
         (self.noise_answered.load(Ordering::Acquire) == request).then(|| NoiseReading {
             mean: f32::from_bits(self.noise_mean.load(Ordering::Relaxed)),
             loudest: f32::from_bits(self.noise_loudest.load(Ordering::Relaxed)),
+            loudest_raw: f32::from_bits(self.noise_loudest_raw.load(Ordering::Relaxed)),
             steady: self.noise_steady.load(Ordering::Relaxed),
         })
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn gate_state(&self) -> GateState {
         match self.gate_state.load(Ordering::Relaxed) {
             1 => GateState::Open,
             2 => GateState::Closed,
+            3 => GateState::AmpStopped,
             _ => GateState::Off,
         }
     }
@@ -723,6 +747,8 @@ impl Telemetry {
         self.model_output_dbu
             .store(f32::NAN.to_bits(), Ordering::Relaxed);
         self.model_loudness
+            .store(f32::NAN.to_bits(), Ordering::Relaxed);
+        self.model_measured_loudness
             .store(f32::NAN.to_bits(), Ordering::Relaxed);
         self.model_training_esr
             .store(f32::NAN.to_bits(), Ordering::Relaxed);

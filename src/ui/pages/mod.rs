@@ -160,15 +160,7 @@ impl PageData {
                 app.period
             }
         };
-        let os_factor = if model_rate != 0 && model_rate != 48_000 {
-            1
-        } else {
-            match app.engine.controls.oversample() {
-                0 => 1,
-                1 => 2,
-                _ => 4,
-            }
-        };
+        let os_factor = 1u32 << app.engine.telemetry.oversample_factor();
         let rate_factor = if model_rate == 0 {
             1.0
         } else {

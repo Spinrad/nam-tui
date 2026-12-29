@@ -36,8 +36,9 @@ Allocation audits and integration tests must stay green. A hardware-only test is
 
 - zero allocation, locks or I/O in the audio loop;
 - no busy-waiting between the SCHED_FIFO thread and a SCHED_OTHER thread;
-- never call `set_effective_layers`;
-- `NeuralAmpModeler-rs` remains pinned to `=4.0.0`;
+- skip layers of a model only when the user asks for it, through
+  `src/nam/layers.rs`;
+- `NeuralAmpModeler-rs` remains pinned to `=5.0.0`;
 - every audio change must pass the frozen references and allocation audit;
 - `panic = "unwind"` is required by the audio thread's `catch_unwind`.
 

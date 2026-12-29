@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use neural_amp_modeler_rs::common::params::AdaptiveComputeMode;
 
 use crate::audio::cab::{build_cab_convolver, CabCommand};
+use crate::audio::gate::GateKind;
 use crate::audio::rate_check::RateMonitor;
 use crate::cli::Config;
 use crate::cli::DEFAULT_RATE;
@@ -627,8 +628,13 @@ pub fn save_period_and_periods(
 
 /// Puts the controls in the state the search needs before the audio thread
 /// starts: no adaptive governor, no dry bypass, no cabinet for the first
-/// scenario, and an exact silent output.
+/// scenario, and an exact silent output.  Nobody plays during the search, and
+/// the gate that stops the amp would hide what it costs: that of the engine
+/// takes its place.
 pub fn prepare_controls(controls: &Controls) {
+    if controls.gate_kind() == GateKind::Eco {
+        controls.set_gate_kind(GateKind::NamRs);
+    }
     controls.set_adaptive_mode(AdaptiveComputeMode::Off);
     controls.set_bypass(false);
     controls.set_cab_enabled(false);
@@ -748,7 +754,7 @@ fn stop(engine: &EngineShared, commands: &mut crate::ipc::Producer<AudioCommand,
 pub fn check_command_line_ir(config: &Config) -> Result<(), String> {
     match &config.initial_ir {
         Some(path) if config.cli_overrides.ir => {
-            build_cab_convolver(path, config.ir_normalize, config.rate, &EngineShared::new())?;
+            build_cab_convolver(path, config.ir_shape, config.rate, &EngineShared::new())?;
             Ok(())
         }
         _ => Ok(()),
@@ -767,7 +773,7 @@ pub fn load_ir(
         return None;
     }
     let path = config.initial_ir.as_deref()?;
-    match build_cab_convolver(path, config.ir_normalize, config.rate, engine) {
+    match build_cab_convolver(path, config.ir_shape, config.rate, engine) {
         Ok((convolver, ir_align_samples)) => {
             if cab_requests
                 .push(CabCommand::Set {
@@ -2735,10 +2741,15 @@ mod tests {
     fn prepare_controls_cuts_the_governor_and_silences_the_search() {
         let controls = Controls::new();
         controls.set_adaptive_mode(AdaptiveComputeMode::Conservative);
+        controls.set_gate_kind(GateKind::NamTui);
         controls.set_bypass(true);
         controls.set_cab_enabled(true);
         controls.set_output_db(3.0);
         prepare_controls(&controls);
+        assert_eq!(controls.gate_kind(), GateKind::NamTui);
+        controls.set_gate_kind(GateKind::Eco);
+        prepare_controls(&controls);
+        assert_eq!(controls.gate_kind(), GateKind::NamRs);
         assert_eq!(controls.adaptive_mode(), AdaptiveComputeMode::Off);
         assert!(!controls.bypass());
         assert!(!controls.cab_enabled());

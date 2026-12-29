@@ -11,5 +11,5 @@
 ## Real-time rules
 
 - [ ] no allocation, lock or I/O added to the audio loop
-- [ ] `nam-rs` still pinned to `=4.0.0`
+- [ ] `NeuralAmpModeler-rs` still pinned to `=5.0.0`
 - [ ] no audio change without reference coverage

@@ -21,13 +21,13 @@ use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::Terminal;
 
 use nam_tui::{
-    absolute_model_path, apply_rt_cpu, block_signals, check_command_line_ir,
+    absolute_model_path, apply_rt_cpu, block_signals, check_command_line_ir, convert_to_namb,
     detect_help_or_version, detect_standalone, display, enumerate_cards, first_available_model,
     format_listing, help_text, install_error_handler, install_panic_hook, load_ir,
     load_render_preset, lock, measure_latency, parse_from_with_base, parse_trace, perfetto_json,
-    prepare_find_settings_controls, print_captured_panic, remember_original_affinity, run_bench,
-    run_check, run_engine, run_engine_with_probe, run_find_settings, run_headless, run_render_wav,
-    run_ui, split_queues, trace_capacity, trace_summary, validate_cpu_sleep_flag,
+    prepare_find_settings_controls, print_captured_panic, remember_original_affinity, render_base,
+    run_bench, run_check, run_engine, run_engine_with_probe, run_find_settings, run_headless,
+    run_render_wav, run_ui, split_queues, trace_capacity, trace_summary, validate_cpu_sleep_flag,
     validate_rt_cpu_flags, write_snapshot, write_tsv, AppError, AudioQueues, CheckInputs, Config,
     EngineConfig, EngineShared, EngineState, LatencyProbe, LatencyProbeSettings, LoaderQueues,
     Mode, MonotonicClock, NoTrace, ParseOutcome, Result, RingTrace, Settings, StageStats,
@@ -250,7 +250,11 @@ fn run_measure_latency_mode(config: Config, settings: Settings) -> Result<RunFai
     };
     let engine = Arc::new(EngineShared::new());
     settings.apply_to_controls(&engine.controls);
+    settings.apply_output_to_controls(&engine.controls);
     engine.controls.set_interface_dbu(config.interface_dbu);
+    if config.cli_overrides.layers {
+        engine.controls.set_layers(config.layers);
+    }
     measure_latency::prepare_controls(&engine.controls);
     *lock(&engine.desired_model) = Some(initial_model.clone());
     let _alsa_guard = install_error_handler(&engine);
@@ -378,9 +382,9 @@ fn read_trace(path: &Path) -> Result<(TraceHeader, Vec<TraceRow>)> {
     })
 }
 
-/// The two modes that read a trace again.  They use no settings, no ALSA and
-/// no terminal.
-fn run_trace_mode(config: &Config) -> Result<RunFailures> {
+/// The modes that read a file again.  They use no settings, no ALSA and no
+/// terminal.
+fn run_file_mode(config: &Config) -> Result<RunFailures> {
     match config.mode()? {
         Mode::TraceReport => {
             let path = config
@@ -398,7 +402,21 @@ fn run_trace_mode(config: &Config) -> Result<RunFailures> {
             let (header, rows) = read_trace(path)?;
             print!("{}", perfetto_json(&header, &rows));
         }
-        _ => unreachable!("only the trace-reading modes are standalone"),
+        Mode::ConvertNamb => {
+            let path = config
+                .convert_namb
+                .as_deref()
+                .expect("the conversion mode has a path");
+            let converted = convert_to_namb(path)
+                .map_err(|error| AppError::cli(format!("--convert-namb: {error}")))?;
+            println!(
+                "{}: {} bytes, {} before",
+                converted.path.display(),
+                converted.bytes_after,
+                converted.bytes_before
+            );
+        }
+        _ => unreachable!("only the modes that read a file are standalone"),
     }
     Ok(RunFailures::default())
 }
@@ -414,7 +432,7 @@ fn run() -> Result<RunFailures> {
         return Ok(RunFailures::default());
     }
     if let Some(config) = detect_standalone(args.clone())? {
-        return run_trace_mode(&config);
+        return run_file_mode(&config);
     }
 
     let settings = match Settings::load(Settings::config_root().as_deref()) {
@@ -438,9 +456,7 @@ fn run() -> Result<RunFailures> {
     if config.render_wav.is_some() {
         if let Some(name) = config.preset.clone() {
             let preset = load_render_preset(&name)?;
-            let mut base = Config::default();
-            settings.apply_to_config(&mut base);
-            preset.apply_to_config(&mut base);
+            let base = render_base(&settings, &preset);
             let Some(reparsed) = print_help_or_version(parse_from_with_base(args, base)?) else {
                 return Ok(RunFailures::default());
             };
@@ -459,6 +475,11 @@ fn run() -> Result<RunFailures> {
 
     let mut failures = RunFailures::default();
     let mode = config.mode()?;
+    let plays = !matches!(mode, Mode::Check | Mode::ListDevices | Mode::Bench);
+    if plays && config.initial_ir.is_none() {
+        let saved = render_preset.as_ref().unwrap_or(&settings);
+        config.initial_ir = saved.find_ir(&config.resolved_ir_dirs());
+    }
     if mode == Mode::MeasureLatency {
         return run_measure_latency_mode(config, settings);
     }
@@ -487,8 +508,8 @@ fn run() -> Result<RunFailures> {
             run_render_wav(&config, &settings, render_preset.as_ref())?;
             return Ok(failures);
         }
-        Mode::TraceReport | Mode::TraceExport => {
-            unreachable!("the trace-reading modes run before settings are loaded")
+        Mode::TraceReport | Mode::TraceExport | Mode::ConvertNamb => {
+            unreachable!("the modes that read a file run before settings are loaded")
         }
         Mode::Run | Mode::Headless | Mode::FindSettings | Mode::MeasureLatency => {}
     }
@@ -507,7 +528,11 @@ fn run() -> Result<RunFailures> {
 
     let engine = Arc::new(EngineShared::new());
     settings.apply_to_controls(&engine.controls);
+    settings.apply_output_to_controls(&engine.controls);
     engine.controls.set_interface_dbu(config.interface_dbu);
+    if config.cli_overrides.layers {
+        engine.controls.set_layers(config.layers);
+    }
     if config.cli_overrides.ir {
         engine.controls.set_cab_enabled(true);
     }

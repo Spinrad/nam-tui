@@ -1,7 +1,7 @@
 Every screen below is drawn by the test suite from made-up data: test models, a test sound card and a made-up System report. It shows the layout, not a real machine.
 
 == Amp ==
-┌──────────────────── nam-tui 0.4.0-dev.3 "Der Finne"  •  NAM guitar processor ────────────────────┐
+┌──────────────────── nam-tui 0.4.0-dev.4 "Der Finne"  •  NAM guitar processor ────────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -14,7 +14,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 │ Clip 0/0  •  OS 4x  •  CAB on      ││   Quality          fixed                                   │
 │ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Bypass           OFF                                     │
 │ ┌ DSP load — 9.1% avg ───────────┐ ││   Calibrate input  ON                                      │
-│ │                                │ ││   Output mode      NORMALIZED                              │
+│ │                                │ ││   Output mode      NORMALIZED (NAM-RS)                     │
 │ │                                │ ││   Interface level  12.0 dBu                                │
 │ │                                │ ││   Guitar peak      none yet                                │
 │ │                                │ ││                                                            │
@@ -24,7 +24,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 │ │                                │ ││ Before the model: -12.3 dB  •  Enter resets the peak       │
 │ │                                │ ││ Model cost: 120 ns/sample (~61 µs/block at 4x)             │
 │ │================================│ ││ Quality: not adjustable                                    │
-│ └────────────────────────────────┘ ││ Bypass: 10 ms dry/wet crossfade.                           │
+│ └────────────────────────────────┘ ││ Gain, pad or INST/LINE moved? Set Interface level again.   │
 └────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
 ┌ Status ──────────────────────────────────────────────────────────────────────────────────────────┐
 │ > 7 models found.                                                                                │
@@ -33,7 +33,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == DSP ==
-┌──────────────────── nam-tui 0.4.0-dev.3 "Der Finne"  •  NAM guitar processor ────────────────────┐
+┌──────────────────── nam-tui 0.4.0-dev.4 "Der Finne"  •  NAM guitar processor ────────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -44,14 +44,14 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 │ Input    -7.5 dB  ██████████████░░ ││ > Gate             OFF                                     │
 │ Output   -8.6 dB  ██████████████░░ ││   Gate type        NAM-RS                                  │
 │ Clip 0/0  •  OS 4x  •  CAB on      ││   Threshold        -60.0 dB                                │
-│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Activation       Standard                                │
-│ ┌ DSP load — 9.1% avg ───────────┐ ││   Oversampling     4x                                      │
+│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Gate hears       GUITAR                                  │
+│ ┌ DSP load — 9.1% avg ───────────┐ ││   Activation       Standard                                │
+│ │                                │ ││   Oversampling     4x                                      │
 │ │                                │ ││   Adaptive quality Off                                     │
 │ │                                │ ││   Quality lock     Auto                                    │
-│ │                                │ ││                                                            │
-│ │                                │ ││                                                            │
-│ │                                │ ││                                                            │
-│ │                                │ ││                                                            │
+│ │                                │ ││   Layers           ALL                                     │
+│ │                                │ ││   DC filter        OFF                                     │
+│ │                                │ ││   Limiter          OFF                                     │
 │ │                                │ ││                                                            │
 │ │                                │ ││ Oversampling: 4x                                           │
 │ │                                │ ││ Gate: takes the noise away when you do not play.           │
@@ -65,7 +65,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Cabinet ==
-┌──────────────────── nam-tui 0.4.0-dev.3 "Der Finne"  •  NAM guitar processor ────────────────────┐
+┌──────────────────── nam-tui 0.4.0-dev.4 "Der Finne"  •  NAM guitar processor ────────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -75,10 +75,10 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 ┌────────────── Signal ──────────────┐┌──────────────────── Settings — Cabinet ────────────────────┐
 │ Input    -7.5 dB  ██████████████░░ ││ > IR               cabinet-demo.wav                        │
 │ Output   -8.6 dB  ██████████████░░ ││   Cabinet          ON                                      │
-│ Clip 0/0  •  OS 4x  •  CAB on      ││   Normalize        PEAK                                    │
-│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Remove           (press Enter)                           │
-│ ┌ DSP load — 9.1% avg ───────────┐ ││                                                            │
-│ │                                │ ││                                                            │
+│ Clip 0/0  •  OS 4x  •  CAB on      ││   Normalize        LOUDNESS (NAM-TUI)                      │
+│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Low cut          OFF                                     │
+│ ┌ DSP load — 9.1% avg ───────────┐ ││   High cut         OFF                                     │
+│ │                                │ ││   Remove           (press Enter)                           │
 │ │                                │ ││                                                            │
 │ │                                │ ││                                                            │
 │ │                                │ ││                                                            │
@@ -86,9 +86,9 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 │ │                                │ ││                                                            │
 │ │                                │ ││                                                            │
 │ │                                │ ││ IR: ~/.local/share/nam/irs/cabinet-demo.wav                │
-│ │                                │ ││ IR latency: 64 samples  •  normalization: PEAK             │
-│ │================================│ ││ Enter on IR: load a .wav or .nam; Remove clears it.        │
-│ └────────────────────────────────┘ ││ ←→ on IR: previous or next file of its folder.             │
+│ │                                │ ││ IR latency: 64 samples  •  normalization: LOUDNESS         │
+│ │================================│ ││ (NAM-TUI)                                                  │
+│ └────────────────────────────────┘ ││ Enter on IR: load a .wav or .nam; Remove clears it.        │
 └────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
 ┌ Status ──────────────────────────────────────────────────────────────────────────────────────────┐
 │ > 7 models found.                                                                                │
@@ -97,7 +97,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Audio ==
-┌──────────────────── nam-tui 0.4.0-dev.3 "Der Finne"  •  NAM guitar processor ────────────────────┐
+┌──────────────────── nam-tui 0.4.0-dev.4 "Der Finne"  •  NAM guitar processor ────────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -129,7 +129,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Model ==
-┌──────────────────── nam-tui 0.4.0-dev.3 "Der Finne"  •  NAM guitar processor ────────────────────┐
+┌──────────────────── nam-tui 0.4.0-dev.4 "Der Finne"  •  NAM guitar processor ────────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -140,7 +140,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 │ Input    -7.5 dB  ██████████████░░ ││ > Choose           Enter                                   │
 │ Output   -8.6 dB  ██████████████░░ ││   Rescan           Enter                                   │
 │ Clip 0/0  •  OS 4x  •  CAB on      ││   Details          Enter                                   │
-│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││                                                            │
+│ Lat 12.0 ms  •  P128 B256 (2 p.)   ││   Save as .namb    Enter                                   │
 │ ┌ DSP load — 9.1% avg ───────────┐ ││                                                            │
 │ │                                │ ││                                                            │
 │ │                                │ ││                                                            │
@@ -161,7 +161,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == Presets ==
-┌──────────────────── nam-tui 0.4.0-dev.3 "Der Finne"  •  NAM guitar processor ────────────────────┐
+┌──────────────────── nam-tui 0.4.0-dev.4 "Der Finne"  •  NAM guitar processor ────────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │
@@ -193,7 +193,7 @@ Every screen below is drawn by the test suite from made-up data: test models, a 
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 == System ==
-┌──────────────────── nam-tui 0.4.0-dev.3 "Der Finne"  •  NAM guitar processor ────────────────────┐
+┌──────────────────── nam-tui 0.4.0-dev.4 "Der Finne"  •  NAM guitar processor ────────────────────┐
 │ Amp  wavenet_small  [active]   NAM WaveNet / A1 small   Quality fixed                            │
 │ ALSA   hw:CARD=U192k,DEV=0  48000 Hz  2ch S32_LE -> 2ch S32_LE  P128 B256 (2 p.)  ch0  linked    │
 │ DSP 9.1%  p99 10.1%  max 270 µs  •  OS 4x  •  CAB on  •  Lat 12.0 ms  •  Xruns 0/0               │

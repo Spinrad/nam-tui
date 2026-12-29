@@ -89,25 +89,30 @@ with the output of `nam-tui --check` and `nam-tui --version`.
 
 ## Known issues
 
-They are in 0.3.0 and in every 0.4.0 pre-release so far. Version 0.4 will fix
-them; there is no 0.3.1 planned.
+They are in 0.3.0 and in the 0.4.0 pre-releases, until the one named. Version
+0.4 will fix them; there is no 0.3.1 planned.
 
-**The cabinet clips the output.** Normalize, on the Cabinet page, brings the
-highest sample of the IR to 1. The sound can come out 10 dB louder than without
-a cabinet, and a loud amp then clips: `Clip` counts up. Turn Output down until it
-stops. Or set Normalize to `LOUDNESS`, which 0.3.0 does not have, or to `OFF`.
+**The cabinet clips the output**, until 0.4.0-dev.3, and after it with settings
+or presets saved before. Normalize, on the Cabinet page, is on `PEAK` (`ON` in
+0.3.0): it brings the highest sample of the IR to 1. The sound can come out more
+than 10 dB louder than without a cabinet, and a loud amp then clips: `Clip`
+counts up. Set Normalize to `LOUDNESS (NAM-TUI)`, the default of a new installation since
+0.4.0-dev.4. A preset brings its own back: load it, choose `LOUDNESS (NAM-TUI)`,
+then save it again. 0.3.0 only has `PEAK`: turn Output down until the clipping
+stops.
 
-**An old preset changes the Interface level.** Presets keep it, so one saved
-before you set yours brings the old value back, often 12 dBu, and the amp gets
-more or less gain than you expect. After loading a preset, look at Interface
-level on the Amp page. If it is wrong, set it and save the preset again.
+**An old preset changes the Interface level**, until 0.4.0-dev.3. Presets keep
+it, so one saved before you set yours brings the old value back, often 12 dBu,
+and the amp gets more or less gain than you expect. After loading a preset, look
+at Interface level on the Amp page. If it is wrong, set it and save the preset
+again.
 
-**2× and 4× oversampling change the tone.** They remove some aliasing, but the
-model runs faster than it was trained to, and its whole response moves up by one
-octave at 2×, two at 4×. If you want the tone of the capture, leave
-Oversampling off.
+**2× and 4× oversampling change the tone**, until 0.4.0-dev.3. They remove some
+aliasing, but the model runs faster than it was trained to, and its whole
+response moves up by one octave at 2×, two at 4×. If you want the tone of the
+capture, leave Oversampling off.
 
-**`Lat` counts one block too many**: 0.7 ms at 32 frames, 2.7 ms at 128. It never
-included the converters and the USB transfer either, so it still reads lower than
-the real latency. [`--measure-latency`](measure.md#measure-the-latency) gives
-that one.
+**`Lat` counts one block too many**, until 0.4.0-dev.3: 0.7 ms at 32 frames, 2.7
+ms at 128. No version counts the converters and the USB transfer, so `Lat` reads
+lower than the real latency. [`--measure-latency`](measure.md#measure-the-latency)
+gives that one.

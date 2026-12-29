@@ -19,10 +19,11 @@ pub(crate) enum Row {
     Choose,
     Rescan,
     Details,
+    Convert,
 }
 
 /// The lines of the page, from top to bottom.
-pub(crate) const ROWS: [Row; 3] = [Row::Choose, Row::Rescan, Row::Details];
+pub(crate) const ROWS: [Row; 4] = [Row::Choose, Row::Rescan, Row::Details, Row::Convert];
 
 pub(crate) fn items() -> Vec<ListItem<'static>> {
     ROWS.into_iter().map(item).collect()
@@ -33,6 +34,7 @@ fn item(row: Row) -> ListItem<'static> {
         Row::Choose => ("Choose", theme::VALUE),
         Row::Rescan => ("Rescan", theme::MUTED),
         Row::Details => ("Details", theme::MUTED),
+        Row::Convert => ("Save as .namb", theme::MUTED),
     };
     control_item(label, "Enter".to_string(), style, None)
 }
@@ -44,6 +46,13 @@ pub(crate) fn budget_percent(us_per_block: f32, period_frames: u32, sample_rate:
     }
     let period_us = f64::from(period_frames) / f64::from(sample_rate) * 1.0e6;
     (f64::from(us_per_block) / period_us * 100.0).round() as u32
+}
+
+fn memory_text(bytes: u64) -> String {
+    match bytes {
+        0..1_000_000 => format!("{} kB", bytes.div_ceil(1_000)),
+        _ => format!("{:.1} MB", bytes as f64 / 1.0e6),
+    }
 }
 
 fn text_or_unknown(value: &str) -> String {
@@ -112,11 +121,17 @@ pub(crate) fn info(app: &App, area: Rect, data: &PageData) -> Vec<Line<'static>>
     let budget = budget_percent(data.cost_us_per_block, data.period_frames, data.sample_rate);
     let cost = format!("Cost: {}", data.cost_block);
     let budget_text = format!("{budget}% of a P{} block", data.period_frames);
-    lines.extend(
-        wrap_segments(&[&cost, &budget_text], width)
-            .into_iter()
-            .map(Line::from),
-    );
+    let bytes = app
+        .engine
+        .telemetry
+        .model_memory_bytes
+        .load(Ordering::Relaxed);
+    let memory = format!("Memory: {}", memory_text(bytes));
+    let mut segments = vec![cost.as_str(), budget_text.as_str()];
+    if bytes != 0 {
+        segments.push(&memory);
+    }
+    lines.extend(wrap_segments(&segments, width).into_iter().map(Line::from));
 
     let quality = format!(
         "Quality: effective {:.0}% / ceiling {:.0}%  •  state {}",
@@ -307,6 +322,11 @@ fn details_lines(app: &App, data: &PageData) -> Vec<Line<'static>> {
         "Budget",
         Some(format!("{budget}% of a P{} block", data.period_frames)),
     ));
+    let measured = &app.engine.telemetry.model_measured_loudness;
+    let measured = f32::from_bits(measured.load(Ordering::Relaxed));
+    if measured.is_finite() {
+        lines.push(field_line("Loudness", Some(format!("{measured:.1} dB"))));
+    }
 
     lines.push(Line::from(ratatui::text::Span::styled(
         "Applied",
@@ -343,10 +363,10 @@ pub(crate) fn calibration_text(
             None => "unknown".to_string(),
         }
     }
-    let mode = if output_mode == OutputMode::Calibrated {
-        " (calibrated)"
-    } else {
-        ""
+    let mode = match output_mode {
+        OutputMode::Calibrated => " (calibrated)",
+        OutputMode::Measured => " (measured)",
+        OutputMode::Raw | OutputMode::Normalized => "",
     };
     format!(
         "input {}, output {}{mode}",
@@ -534,6 +554,11 @@ mod tests {
                 true,
                 OutputMode::Calibrated,
                 "input +0.0 dB, output +0.5 dB (calibrated)",
+            ),
+            (
+                false,
+                OutputMode::Measured,
+                "input off, output +0.5 dB (measured)",
             ),
         ] {
             assert_eq!(

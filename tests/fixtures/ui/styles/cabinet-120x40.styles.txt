@@ -1,5 +1,5 @@
 # styles: cabinet 120x40
-# legend: . L V M K k W T S F
+# legend: . L V M m K k W T S F
 LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL
 L.LLLLLVVVVVVVVVVVVV..kkkkkkkk...LLLL.....................LLLLLLLL.....................................................L
 L......................................................................................................................L
@@ -11,9 +11,9 @@ LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
 L...................kkkkkkkkkkkkkkkkkkkkkMMM.LF.SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS.F
 L...................kkkkkkkkkkkkkkkkkkkkkMMM.LF...LLLLLLLLLLLLLLLLLKK..................................................F
 L............................................LF...LLLLLLLLLLLLLLLLLVVVV................................................F
-L............................................LF...LLLLLLLLLLLLLLLLLMMMMMMMMMMMMM.......................................F
-L.MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM.LF........................................................................F
-L.MLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLM.LF........................................................................F
+L............................................LF...LLLLLLLLLLLLLLLLLmmm.................................................F
+L.MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM.LF...LLLLLLLLLLLLLLLLLmmm.................................................F
+L.MLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLM.LF...LLLLLLLLLLLLLLLLLMMMMMMMMMMMMM.......................................F
 L.MLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLM.LF........................................................................F
 L.MLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLM.LF........................................................................F
 L.MLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLM.LF........................................................................F

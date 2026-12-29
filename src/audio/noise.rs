@@ -4,6 +4,8 @@
 //! answers with one reading.  Each gate hears a level its own way, so the
 //! reading holds what each of them would hear.
 
+use neural_amp_modeler_rs::dsp::noise_gate::ECO_HYSTERESIS_DB;
+
 use crate::audio::gate::{level_step, GateSettings, LowCut};
 
 /// Ignored first: the hand goes from the keyboard back to the strings.
@@ -19,8 +21,12 @@ const SILENCE: f32 = 1.0e-12;
 /// The closing level of NAM-TUI, above the loudest noise it heard.
 const MARGIN_DB: f32 = 2.0;
 /// NAM-RS takes 45 dB away from what is this far below its threshold: twice
-/// 0.1 dB per squared dB, because it reads its reduction in dB as a power.
+/// 0.1 dB per squared dB, because it reads its reduction in dB as a power.  The
+/// expander is given the same: a soft note opens both.
 const NAM_MARGIN_DB: f32 = 15.0;
+/// The closing level of ECO, which compares whole blocks: the shortest ones go
+/// higher than what the detector of NAM-TUI hears.
+const ECO_MARGIN_DB: f32 = 4.0 + ECO_HYSTERESIS_DB;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NoiseReading {
@@ -28,16 +34,30 @@ pub struct NoiseReading {
     pub mean: f32,
     /// The highest level the detector of NAM-TUI reached, as a mean square.
     pub loudest: f32,
+    /// The same without the low cut, which only NAM-TUI has.
+    pub loudest_raw: f32,
     pub steady: bool,
 }
 
+/// The threshold of each gate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Thresholds {
+    pub nam_rs: f32,
+    pub nam_tui: f32,
+    pub expander: f32,
+    pub eco: f32,
+}
+
 impl NoiseReading {
-    /// The thresholds of NAM-RS and NAM-TUI that keep this noise shut.
-    pub fn thresholds_db(&self, hysteresis_db: f32) -> (f32, f32) {
-        (
-            half_db_up(power_db(self.mean) + NAM_MARGIN_DB),
-            half_db_up(power_db(self.loudest) + MARGIN_DB + hysteresis_db),
-        )
+    /// The thresholds that keep this noise shut.
+    pub fn thresholds_db(&self, hysteresis_db: f32) -> Thresholds {
+        let soft = half_db_up(power_db(self.mean) + NAM_MARGIN_DB);
+        Thresholds {
+            nam_rs: soft,
+            nam_tui: half_db_up(power_db(self.loudest) + MARGIN_DB + hysteresis_db),
+            expander: soft,
+            eco: half_db_up(power_db(self.loudest_raw) + ECO_MARGIN_DB),
+        }
     }
 }
 
@@ -60,7 +80,9 @@ pub struct NoiseMeter {
     in_window: u32,
     low_cut: LowCut,
     power: f32,
+    power_raw: f32,
     loudest: f32,
+    loudest_raw: f32,
     window_sum: f32,
     quietest_window: f32,
     loudest_window: f32,
@@ -109,11 +131,13 @@ impl NoiseMeter {
                 self.low_cut.next(raw)
             };
             self.power += step * (heard * heard - self.power);
+            self.power_raw += step * (raw * raw - self.power_raw);
             if self.settling > 0 {
                 self.settling -= 1;
                 continue;
             }
             self.loudest = self.loudest.max(self.power);
+            self.loudest_raw = self.loudest_raw.max(self.power_raw);
             self.window_sum += raw * raw;
             self.in_window += 1;
             if self.in_window < window {
@@ -130,6 +154,7 @@ impl NoiseMeter {
                 return Some(NoiseReading {
                     mean: self.sum / WINDOWS as f32,
                     loudest: self.loudest,
+                    loudest_raw: self.loudest_raw,
                     steady: self.loudest_window <= STEADY_RATIO * self.quietest_window.max(SILENCE),
                 });
             }

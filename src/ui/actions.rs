@@ -3,6 +3,7 @@
 use crossterm::event::KeyModifiers;
 
 use crate::alsa::pcm::Transfer;
+use crate::irs::IrCuts;
 use crate::nam::{OutputMode, MAX_INTERFACE_DBU, MIN_INTERFACE_DBU};
 use crate::rt::Hardening;
 use crate::ui::file_browser::BrowserKind;
@@ -35,7 +36,7 @@ impl App {
         match self.page {
             Page::Amp => self.adjust_amp(direction, fine),
             Page::Dsp => self.adjust_dsp(direction, fine),
-            Page::Cabinet => self.adjust_cabinet(direction),
+            Page::Cabinet => self.adjust_cabinet(direction, fine),
             Page::Audio => self.adjust_audio(direction, fine),
             Page::Model => {
                 if self.selected(&model::ROWS) == Some(model::Row::Choose) {
@@ -93,21 +94,27 @@ impl App {
     }
 
     fn activate_cabinet(&mut self) {
+        let cuts = self.cab_shape.cuts;
         match self.selected(&cabinet::ROWS) {
             Some(cabinet::Row::Ir) => self.open_ir_selector(),
             Some(cabinet::Row::Cabinet) => self.toggle_cabinet(),
             Some(cabinet::Row::Normalize) => self.step_cab_normalize(true),
+            Some(cabinet::Row::LowCut) => self.set_ir_cuts(IrCuts { low_hz: 0, ..cuts }),
+            Some(cabinet::Row::HighCut) => self.set_ir_cuts(IrCuts { high_hz: 0, ..cuts }),
             Some(cabinet::Row::Remove) => self.clear_cab(),
             None => {}
         }
     }
 
-    fn adjust_cabinet(&mut self, direction: f32) {
+    fn adjust_cabinet(&mut self, direction: f32, fine: bool) {
+        let cuts = self.cab_shape.cuts;
         let up = direction.is_sign_positive();
         match self.selected(&cabinet::ROWS) {
             Some(cabinet::Row::Ir) => self.step_file(BrowserKind::Ir, up),
             Some(cabinet::Row::Cabinet) => self.toggle_cabinet(),
             Some(cabinet::Row::Normalize) => self.step_cab_normalize(up),
+            Some(cabinet::Row::LowCut) => self.set_ir_cuts(cuts.step_low(up, fine)),
+            Some(cabinet::Row::HighCut) => self.set_ir_cuts(cuts.step_high(up, fine)),
             Some(cabinet::Row::Remove) | None => {}
         }
     }
@@ -161,6 +168,7 @@ impl App {
                 self.details_open = true;
                 self.details_scroll = 0;
             }
+            Some(model::Row::Convert) => self.convert_model(),
             None => {}
         }
     }
@@ -242,9 +250,12 @@ impl App {
 
     fn step_output_mode(&mut self, forward: bool) {
         let mode = match (self.engine.controls.output_mode(), forward) {
-            (OutputMode::Raw, true) | (OutputMode::Calibrated, false) => OutputMode::Normalized,
+            (OutputMode::Measured, true) | (OutputMode::Calibrated, false) => {
+                OutputMode::Normalized
+            }
             (OutputMode::Normalized, true) | (OutputMode::Raw, false) => OutputMode::Calibrated,
-            (OutputMode::Calibrated, true) | (OutputMode::Normalized, false) => OutputMode::Raw,
+            (OutputMode::Calibrated, true) | (OutputMode::Measured, false) => OutputMode::Raw,
+            (OutputMode::Raw, true) | (OutputMode::Normalized, false) => OutputMode::Measured,
         };
         self.engine.controls.set_output_mode(mode);
         self.status = format!("Output mode: {mode}");

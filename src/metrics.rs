@@ -65,6 +65,7 @@ struct AudioSnapshot {
     oversample_latency_frames: u32,
     resampler_latency_frames: u32,
     cab_latency_frames: u32,
+    limiter_latency_frames: u32,
 }
 
 #[derive(Serialize)]
@@ -217,6 +218,7 @@ impl Snapshot {
                 oversample_latency_frames: t.oversample_latency_frames.load(Ordering::Relaxed),
                 resampler_latency_frames: t.resampler_latency_frames.load(Ordering::Relaxed),
                 cab_latency_frames: t.cab_latency_frames.load(Ordering::Relaxed),
+                limiter_latency_frames: t.limiter_latency_frames.load(Ordering::Relaxed),
             },
             model_profile: t.model_profile.read(),
             stages: Stages {

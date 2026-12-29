@@ -49,10 +49,13 @@ holds with your IR, it offers nothing.
 
 ![Output of --find-settings, from 256 frames down to 16, with the share of the budget of the worst block and the rate of the card](screenshots/find-settings.png)
 
+This picture and the next one come from 0.3.0, whose estimate counted one block
+too many: at 32 frames, it now reads 0.67 ms less.
+
 ## Measure the latency
 
 `Lat`, in the header, is an estimate: the ALSA buffers plus the processing
-delays (oversampling, resampler, cabinet), without the converters. To measure
+delays (oversampling, resampler, cabinet, limiter), without the converters. To measure
 the whole path:
 
 ```sh

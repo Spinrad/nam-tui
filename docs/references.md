@@ -9,7 +9,7 @@ came out of it. No code from the projects below has been copied or adapted.
 - [API documentation](https://docs.rs/NeuralAmpModeler-rs)
 - [Crate README](https://github.com/fabiohl/NeuralAmpModeler-rs/blob/main/README.md)
 - [Engine architecture](https://github.com/fabiohl/NeuralAmpModeler-rs/blob/main/docs/architecture.md)
-- [Quality contract](https://github.com/fabiohl/NeuralAmpModeler-rs/blob/main/docs/quality-contract.json)
+- [Quality contract](https://github.com/fabiohl/NeuralAmpModeler-rs/blob/main/docs/quality-contract_x86_zen3_laptop.json)
 - [`.namb` specification](https://github.com/fabiohl/NeuralAmpModeler-rs/blob/main/docs/namb-spec.md)
 - [Neural Amp Modeler (upstream project)](https://github.com/sdatkinson/neural-amp-modeler)
 - [NeuralAmpModelerCore (upstream C++ engine)](https://github.com/sdatkinson/NeuralAmpModelerCore)
@@ -31,9 +31,11 @@ What shaped nam-tui:
   (`math::common::set_daz_ftz()`).
 - The `input_mult_adj` and `output_mult_adj` multipliers come from the loader
   and must be applied by the host around the model.
-- `StaticModel::set_slimmable_size()` exists, but for a `Container` it resets
-  the selected sub-model, which must not happen on the audio thread. nam-tui
-  therefore reloads the model outside real time to apply a new quality.
+- `StaticModel::set_slimmable_size()` changes the quality of a `Container`. Up to
+  4.0, it reset the selected sub-model at once, which must not happen on the
+  audio thread, so nam-tui reloads the model outside real time to apply a new
+  quality. Since 5.0, it can prepare the sub-model a little at each block;
+  nam-tui does not use that yet.
 - Models whose native rate is not 48 kHz are resampled with `NamResampler`
   (8 kHz to 176.4 kHz); rates outside that range are rejected explicitly.
 
@@ -61,8 +63,8 @@ What shaped nam-tui:
 - `snd_pcm_link()` synchronizes state transitions; on its own it does not prove
   a shared clock. nam-tui tries to link the streams and also works without it.
 - `snd_pcm_delay()` is the delay inside the ALSA buffer, not the ADC → DAC
-  latency. The interface adds it to the block and the processing delays, and
-  shows the sum as a software estimate.
+  latency. Read just after the write, it contains the block. The interface adds
+  the processing delays, and shows the sum as a software estimate.
 - Interleaved read/write access (`snd_pcm_readi`/`snd_pcm_writei`) is the
   default: one copy per direction, simple and verifiable code. MMAP access is an
   option. It goes through `snd_pcm_mmap_begin` and `snd_pcm_mmap_commit`:

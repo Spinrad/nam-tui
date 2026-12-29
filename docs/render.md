@@ -41,8 +41,11 @@ first one found in the model folders, in name order. Without `--ir`, the IR is
 the preset's, or none if the preset has none; without a preset, the saved one.
 It is used if the cabinet is on. Gains, gate, oversampling, quality and its
 lock, activations, IR normalization and bypass are those of the settings or of
-the preset. `--rate 48000` is accepted, as it changes nothing; any other option
-is refused, since it would have no effect, and `settings.json` is never written.
+the preset. So are the [layers](usage.md#layers), unless `--layers` is given. The
+interface level, the DC filter and the limiter are those of the settings, never
+those of the preset. `--rate 48000` is accepted, as it changes nothing; any other
+option is refused, since it would have no effect, and `settings.json` is never
+written.
 
 ## What comes out
 
@@ -54,10 +57,10 @@ the same file, bit for bit.
 
 The model's input calibration and output normalization are on or off as in the
 settings or the preset; `--raw-model-gains` leaves both out. Samples beyond ±1.0
-are clipped, as the sound card would clip them, and counted in a warning. The
-output is not shifted back: the latency of the chain (resampler or oversampling,
-and cabinet) delays it by the number of frames the summary shows, and as many
-are lost at the end; add some silence at the end of the input to keep them. The
+are counted in a warning, and clipped, as the sound card would clip them, unless
+the limiter is on. The output is not shifted back: the latency of the chain
+(resampler or oversampling, cabinet and limiter) delays it by the number of
+frames the summary shows, and as many are lost at the end; add some silence at the end of the input to keep them. The
 model's own delay is not counted.
 
 ## The summary
@@ -74,7 +77,10 @@ output: out.wav, peak -6.3 dBFS, 0 clipped samples
 ```
 
 That is: the length of the input and the settings used; the model and the IR
-(`off` without one); the two model gains, each `off` when turned off; how late
+(`off` without one); the two model gains, each `off` when turned off, with
+`(measured)` when nam-tui measured the loudness of the model; how late
 the output is; and the peak of the output after clipping, with the number of
 clipped samples. A peak of 0.0 dBFS with clipped samples means the output was
-too loud: lower the Output setting of the Amp page.
+too loud: lower the Output setting of the Amp page. With the
+[limiter](usage.md#dc-filter-and-limiter) of the settings on, that number is the
+samples that were above 0 dBFS in front of it.

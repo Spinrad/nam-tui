@@ -39,6 +39,7 @@ pub struct CliOverrides {
     pub model: bool,
     pub model_search_paths: bool,
     pub interface_dbu: bool,
+    pub layers: bool,
     pub ir: bool,
 }
 
@@ -50,11 +51,13 @@ pub struct Config {
     pub rate: u32,
     pub model: Option<PathBuf>,
     pub initial_ir: Option<PathBuf>,
-    pub ir_normalize: crate::irs::IrNormalize,
+    pub ir_shape: crate::irs::IrShape,
     pub models_dirs: Vec<PathBuf>,
     pub ir_dirs: Vec<PathBuf>,
     pub input_channel: u32,
     pub interface_dbu: f32,
+    /// 0 is all of them.
+    pub layers: u8,
     pub list_devices: bool,
     pub check: bool,
     pub json: bool,
@@ -73,6 +76,7 @@ pub struct Config {
     pub trace_seconds_given: bool,
     pub trace_report: Option<PathBuf>,
     pub trace_export: Option<PathBuf>,
+    pub convert_namb: Option<PathBuf>,
     pub bench: bool,
     pub bench_json: Option<PathBuf>,
     pub bench_cpu: Option<usize>,
@@ -99,11 +103,12 @@ impl Default for Config {
             rate: DEFAULT_RATE,
             model: None,
             initial_ir: None,
-            ir_normalize: crate::irs::IrNormalize::Peak,
+            ir_shape: crate::irs::IrShape::default(),
             models_dirs: Vec::new(),
             ir_dirs: Vec::new(),
             input_channel: 0,
             interface_dbu: DEFAULT_INTERFACE_DBU,
+            layers: 0,
             list_devices: false,
             check: false,
             json: false,
@@ -120,6 +125,7 @@ impl Default for Config {
             trace_seconds_given: false,
             trace_report: None,
             trace_export: None,
+            convert_namb: None,
             bench: false,
             bench_json: None,
             bench_cpu: None,
@@ -161,31 +167,24 @@ impl Config {
     /// Selects the one mode requested by the flags.  Combining modes is a
     /// usage error, never a silent priority choice.
     pub fn mode(&self) -> Result<Mode> {
-        match (
-            self.check,
-            self.list_devices,
-            self.bench,
-            self.trace_report.is_some(),
-            self.trace_export.is_some(),
-            self.render_wav.is_some(),
-            self.headless,
-            self.find_settings,
-            self.measure_latency,
-        ) {
-            (false, false, false, false, false, false, false, false, false) => Ok(Mode::Run),
-            (true, false, false, false, false, false, false, false, false) => Ok(Mode::Check),
-            (false, true, false, false, false, false, false, false, false) => Ok(Mode::ListDevices),
-            (false, false, true, false, false, false, false, false, false) => Ok(Mode::Bench),
-            (false, false, false, true, false, false, false, false, false) => Ok(Mode::TraceReport),
-            (false, false, false, false, true, false, false, false, false) => Ok(Mode::TraceExport),
-            (false, false, false, false, false, true, false, false, false) => Ok(Mode::RenderWav),
-            (false, false, false, false, false, false, true, false, false) => Ok(Mode::Headless),
-            (false, false, false, false, false, false, false, true, false) => Ok(Mode::FindSettings),
-            (false, false, false, false, false, false, false, false, true) => {
-                Ok(Mode::MeasureLatency)
-            }
+        let asked = [
+            (self.check, Mode::Check),
+            (self.list_devices, Mode::ListDevices),
+            (self.bench, Mode::Bench),
+            (self.trace_report.is_some(), Mode::TraceReport),
+            (self.trace_export.is_some(), Mode::TraceExport),
+            (self.render_wav.is_some(), Mode::RenderWav),
+            (self.convert_namb.is_some(), Mode::ConvertNamb),
+            (self.headless, Mode::Headless),
+            (self.find_settings, Mode::FindSettings),
+            (self.measure_latency, Mode::MeasureLatency),
+        ];
+        let mut modes = asked.iter().filter(|(asked, _)| *asked);
+        match (modes.next(), modes.next()) {
+            (None, _) => Ok(Mode::Run),
+            (Some((_, mode)), None) => Ok(*mode),
             _ => Err(AppError::usage(
-                "choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --headless, --find-settings and --measure-latency",
+                "choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --convert-namb, --headless, --find-settings and --measure-latency",
             )),
         }
     }
@@ -208,6 +207,11 @@ impl Config {
             if self.cli_overrides.ir && !plays {
                 return Err(AppError::cli(
                     "--ir only works with a session or --render-wav",
+                ));
+            }
+            if self.cli_overrides.layers && !plays && mode != Mode::Bench {
+                return Err(AppError::cli(
+                    "--layers only works with a session, --render-wav or --bench",
                 ));
             }
             if self.duration.is_some() && !self.headless {
@@ -288,9 +292,10 @@ impl Config {
                 || self.measure_latency
                 || self.trace_report.is_some()
                 || self.trace_export.is_some()
+                || self.convert_namb.is_some()
             {
                 return Err(AppError::cli(
-                    "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export, --find-settings or --measure-latency",
+                    "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export, --convert-namb, --find-settings or --measure-latency",
                 ));
             }
             let capacity = trace_capacity(self.trace_seconds, self.rate, self.period);
@@ -348,6 +353,7 @@ pub enum Mode {
     ListDevices,
     Bench,
     RenderWav,
+    ConvertNamb,
     TraceReport,
     TraceExport,
     Headless,
@@ -471,6 +477,19 @@ where
                 config.interface_dbu = parsed;
                 config.cli_overrides.interface_dbu = true;
             }
+            "--layers" => {
+                let value = take_value("--layers")?;
+                config.layers = match value.to_str() {
+                    Some("all") => 0,
+                    text => text
+                        .and_then(|text| text.parse().ok())
+                        .filter(|layers| *layers != 0)
+                        .ok_or_else(|| {
+                            AppError::usage("--layers expects a number from 1 to 255, or all")
+                        })?,
+                };
+                config.cli_overrides.layers = true;
+            }
             "--rt-priority" => {
                 let value = take_value("--rt-priority")?;
                 let parsed = value
@@ -556,6 +575,9 @@ where
             }
             "--trace-export" => {
                 config.trace_export = Some(PathBuf::from(take_value("--trace-export")?));
+            }
+            "--convert-namb" => {
+                config.convert_namb = Some(PathBuf::from(take_value("--convert-namb")?));
             }
             "--bench" => config.bench = true,
             "--bench-json" => {
@@ -656,7 +678,7 @@ where
     }
 }
 
-/// Detects the trace-reading modes before settings are loaded.  Those modes
+/// Detects the modes that only read a file, before settings are loaded.  Those modes
 /// use no saved setting, do not open ALSA and do not start the interface, so
 /// they must not read `settings.json`.
 pub fn detect_standalone<I>(args: I) -> Result<Option<Config>>
@@ -671,7 +693,7 @@ where
                 return Ok(None);
             }
             match config.mode()? {
-                Mode::TraceReport | Mode::TraceExport => {
+                Mode::TraceReport | Mode::TraceExport | Mode::ConvertNamb => {
                     config.validate()?;
                     Ok(Some(config))
                 }
@@ -915,6 +937,43 @@ mod tests {
     }
 
     #[test]
+    fn layers_are_a_number_or_all_of_them() {
+        for (value, layers) in [("1", 1), ("255", 255), ("all", 0)] {
+            let config = parse(&["--layers", value]).expect(value);
+            assert_eq!(config.layers, layers);
+            assert!(config.cli_overrides.layers);
+        }
+        for value in ["0", "256", "-1", "few"] {
+            let error = parse(&["--layers", value]).expect_err(value);
+            assert_eq!(
+                error.to_string(),
+                "Invalid option: --layers expects a number from 1 to 255, or all"
+            );
+        }
+        for mode in ["--bench", "--headless", "--measure-latency"] {
+            parse(&["--layers", "3", mode]).expect(mode);
+        }
+        parse(&["--layers", "3", "--render-wav", "in.wav", "out.wav"]).expect("render");
+        assert_eq!(
+            parse(&["--layers", "3", "--check"])
+                .expect_err("no model plays")
+                .to_string(),
+            "--layers only works with a session, --render-wav or --bench"
+        );
+    }
+
+    #[test]
+    fn converting_a_model_is_a_mode_of_its_own() {
+        let config = parse(&["--convert-namb", "amp.nam"]).expect("conversion");
+        assert_eq!(config.mode().expect("mode"), Mode::ConvertNamb);
+        assert_eq!(config.convert_namb, Some(PathBuf::from("amp.nam")));
+        parse(&["--convert-namb", "amp.nam", "--bench"]).expect_err("two modes");
+        let arguments = ["--convert-namb", "amp.nam"].map(OsString::from);
+        let standalone = detect_standalone(arguments).expect("arguments");
+        assert!(standalone.is_some(), "it does not need the settings");
+    }
+
+    #[test]
     fn parses_interface_dbu_and_marks_the_override() {
         let config = parse(&["--interface-dbu", "18.5"]).expect("interface level");
         assert_eq!(config.interface_dbu, 18.5);
@@ -1050,7 +1109,7 @@ mod tests {
             let error = parse(arguments).expect_err("combined modes");
             assert_eq!(
                 error.to_string(),
-                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --headless, --find-settings and --measure-latency"
+                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --convert-namb, --headless, --find-settings and --measure-latency"
             );
         }
     }
@@ -1074,7 +1133,7 @@ mod tests {
             let error = parse(arguments).expect_err("combined modes");
             assert_eq!(
                 error.to_string(),
-                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --headless, --find-settings and --measure-latency"
+                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --convert-namb, --headless, --find-settings and --measure-latency"
             );
         }
         let error = parse(&["--headless", "--render-wav", "in.wav", "out.wav"])
@@ -1159,7 +1218,7 @@ mod tests {
             let error = parse(arguments).expect_err("combined modes");
             assert_eq!(
                 error.to_string(),
-                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --headless, --find-settings and --measure-latency"
+                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --convert-namb, --headless, --find-settings and --measure-latency"
             );
         }
     }
@@ -1169,7 +1228,7 @@ mod tests {
         let error = parse(&["--find-settings", "--trace", "t.tsv"]).expect_err("trace");
         assert_eq!(
             error.to_string(),
-            "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export, --find-settings or --measure-latency"
+            "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export, --convert-namb, --find-settings or --measure-latency"
         );
     }
 
@@ -1225,7 +1284,7 @@ mod tests {
             let error = parse(arguments).expect_err("combined modes");
             assert_eq!(
                 error.to_string(),
-                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --headless, --find-settings and --measure-latency"
+                "Invalid option: choose one of --check, --list-devices, --bench, --trace-report, --trace-export, --render-wav, --convert-namb, --headless, --find-settings and --measure-latency"
             );
         }
         let error = parse(&["--measure-latency", "--render-wav", "in.wav", "out.wav"])
@@ -1241,7 +1300,7 @@ mod tests {
         let error = parse(&["--measure-latency", "--trace", "t.tsv"]).expect_err("trace");
         assert_eq!(
             error.to_string(),
-            "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export, --find-settings or --measure-latency"
+            "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export, --convert-namb, --find-settings or --measure-latency"
         );
     }
 
@@ -1412,14 +1471,14 @@ mod tests {
             let error = parse(&["--trace", "t.tsv", argument]).expect_err(argument);
             assert_eq!(
                 error.to_string(),
-                "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export, --find-settings or --measure-latency"
+                "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export, --convert-namb, --find-settings or --measure-latency"
             );
         }
         for argument in ["--trace-report", "--trace-export"] {
             let error = parse(&["--trace", "t.tsv", argument, "t.tsv"]).expect_err(argument);
             assert_eq!(
                 error.to_string(),
-                "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export, --find-settings or --measure-latency"
+                "--trace needs a live session: it cannot be combined with --check, --list-devices, --bench, --trace-report, --trace-export, --convert-namb, --find-settings or --measure-latency"
             );
         }
         let error = parse(&[
@@ -1652,7 +1711,6 @@ mod tests {
             &["--trace-report", "t.tsv"][..],
             &["--trace-export", "t.tsv"][..],
             &["--json"][..],
-            &["--ir-dir", "/tmp/irs"][..],
         ] {
             let option = arguments[0];
             let mut args = vec!["--render-wav", "in.wav", "out.wav"];

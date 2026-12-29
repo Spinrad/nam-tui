@@ -4,6 +4,37 @@ All dates are UTC. Format: Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.4.0-dev.4] - 2026-12-29 "Der Finne" (pre-release)
+
+### Added
+
+- Amp page: Output mode has a fourth choice, `NORMALIZED (NAM-TUI)`, the default of a new installation. nam-tui measures how loud each model is when it loads, instead of trusting the figure in the file, so that all come out at the same level. [With our guitar recording](docs/usage.md#model-gains-and-interface-level), the 29 amps of one library were up to 20 dB apart; now, about 4 dB. The Model page shows the measurement, in Details. The former `NORMALIZED` is now called `NORMALIZED (NAM-RS)`, and your settings and presets keep it. For a preset, load it first, then choose the new one and save it again.
+- DSP page: Layers, with `--layers` on the command line, [plays the first layers of a WaveNet model only](docs/usage.md#layers), A2 or older, to hear what it is made of or to save CPU. It also works with `--render-wav` and `--bench`.
+- Cabinet page: Normalize has [every way of the engine to set the level of an IR](docs/usage.md#the-level-of-an-ir), next to ours, now called `LOUDNESS (NAM-TUI)`: `LOUDNESS (NAM-RS)`, `RMS` and `LEGACY (-18 dB)` are new.
+- Cabinet page: Low cut and High cut, [on the IR itself](docs/usage.md#the-cuts-of-an-ir): 12 dB per octave, no latency, and next to no CPU.
+- DSP page: two more [gates](docs/usage.md#the-noise-gate) from the engine. `EXPANDER (NAM-RS)` turns the noise down without ever cutting it. `ECO (NAM-RS)` cuts, and stops the amp model while you do not play: with our A2 test model and an IR, a recording that is four fifths silence took a third of the CPU time, and a quarter at 4×. Gate hears makes the threshold of the three gates of the engine follow the Input gain, if you want it to.
+- An IR that has moved, or changed name, is found again in the IR folders, by its content, for the settings and for the presets. Save a preset again to give it that memory; until then, its IR is found by name, if only one file has it.
+- Model page: Save as .namb writes the model in the binary format of the engine: the same sound to the bit. A standard model from before A2 gets seven times smaller; most A2 files hardly change, because the format keeps the weights of a model with several sizes as text. `--convert-namb` does it on the command line. The page also shows the memory that the model takes.
+- DSP page: DC filter and Limiter, [the last two steps of the sound](docs/usage.md#dc-filter-and-limiter), both off by default. The filter takes away the constant offset that some amps leave when you play without an IR. The limiter has two ways to deal with a sound that is too loud for the interface: `SOFT`, without latency, and `TRUE PEAK`, cleaner but 1.5 ms later. The meter still reads the level in front of it. Presets leave both alone.
+- Documentation: [Inside a model](docs/inside-a-model.md) opens an A2 capture and follows your guitar through its 23 layers, and [an interactive page](https://spinrad.github.io/nam-tui/listen/) plays them one by one.
+
+### Changed
+
+- Oversampling keeps the tone of the model. It used to run the model faster than it was trained to: with our guitar recording, the A2 amps we tried changed by 11 to 21 dB in some part of the range at 2×, and by up to 32 dB at 4×. The change is now 0.02 dB at most. There is less aliasing too: on a high note (4186 Hz), it goes down by 9 to 16 dB at 2×, and by 14 to 26 dB at 4×, on those amps. **Presets at 2× or 4× sound different**, like the same model without oversampling: go over their settings. The CPU load is about the same at 128 frames, and 6 to 14% higher at 16 and 32 frames (measured on one A2 amp). Changing the factor is now a crossfade, without the short silence.
+- Cabinet: a new installation starts with Normalize on `LOUDNESS (NAM-TUI)`, and the amp is about as loud with a cabinet as without. With `PEAK`, the former default, our guitar recording through an A2 amp and a real cabinet came out 13 dB louder than without the cabinet, and 41% of its samples clipped; none does now. Your settings and presets keep what they had. If `Clip` counts up with a cabinet, choose `LOUDNESS (NAM-TUI)`; for a preset, load it first, then choose `LOUDNESS (NAM-TUI)` and save it again. Without a `settings.json`, as when you only ever used `--headless` or `--render-wav`, the new defaults of Normalize and Output mode apply, and the level changes: with an IR, by about 12 dB down for Normalize alone.
+- The engine is now NeuralAmpModeler-rs 5.0.0, and with the same settings it sounds the same. We played our guitar recording through the WaveNet, A2 and LSTM example models of NeuralAmpModelerCore, with the gains of the model file left out: it comes out as with dev.3, to the last bit, except for one A2 model where the rounding differs, 142 dB below the sound. What else differs:
+  - Activation: `Fast` now acts on WaveNet models with tanh activations, such as the standard captures from before A2. It did nothing to them before. On a standard one, the difference is 63 dB below the sound.
+  - The gains of the model file, Calibrate input and `NORMALIZED`, are more exact. They were off by at most 0.00003 dB, and could not go above 30 dB.
+  - An IR that starts with silence, in a file that is not at 48 kHz, plays a few samples earlier: 0.1 ms for a file at 44.1 kHz. The bypass follows.
+  - A WaveNet model whose condition comes from an LSTM now plays; it was refused. A `.namb` file whose header does not match its model is now refused, instead of being played wrong.
+  - A stereo IR is still refused, with a message that says why.
+- Documentation and Amp page: what the pad, the gain knob and the `INST`/`LINE` switch of your interface do to [Interface level](docs/usage.md#model-gains-and-interface-level), with the figures of a UMC202HD.
+
+### Fixed
+
+- Loading a preset no longer changes Interface level, on the Amp page or with `--render-wav --preset`: it describes your interface, not a sound. If one of your presets relied on its own level, it is now driven more or less hard: set its Input again.
+- `Lat` no longer counts the block twice: it reads 0.7 ms less at 32 frames, 2.7 ms less at 128. The latency itself has not changed. What `--find-settings`, `--measure-latency` and `--metrics-json` call the estimate follows. It still leaves out the converters and the USB transfer, [3.1 to 3.4 ms on our card](docs/hardware-testing.md#measured-latency), now at every period.
+
 ## [0.4.0-dev.3] - 2026-12-28 "Der Finne" (pre-release)
 
 The third step of 0.4: nam-tui looks at the machine and makes the most of it by itself. The sound is that of dev.2, and so are its [known issues](docs/troubleshooting.md#known-issues): the next step puts the levels and the oversampling right.

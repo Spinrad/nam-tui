@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use neural_amp_modeler_rs::loader::{peek_metadata, LoadError, DEFAULT_METADATA_PEEK_BYTES};
 
+use crate::nam::convert::Fillers;
 use crate::nam::loader::declared_facts;
 use crate::nam::model::DeclaredFacts;
 use crate::ui::App;
@@ -94,7 +95,11 @@ impl App {
                 self.preview_reads += 1;
             }
             match peek_metadata(&path, DEFAULT_METADATA_PEEK_BYTES) {
-                Ok(metadata) => PreviewResult::Declared(Box::new(declared_facts(Some(&metadata)))),
+                Ok(metadata) => {
+                    let mut metadata = Some(metadata);
+                    Fillers::read(&path).remove_from(&mut metadata);
+                    PreviewResult::Declared(Box::new(declared_facts(metadata.as_ref())))
+                }
                 Err(LoadError::MetadataNotFound { .. }) => {
                     PreviewResult::Declared(Box::new(declared_facts(None)))
                 }

@@ -55,7 +55,9 @@ const OPTIONS: &[(&str, &[Opt])] = &[
     ("DSP", &[
         opt(&["Gate"], &[], &["gate_enabled"], &[]),
         opt(&["Gate type"], &[], &["gate_type"], &[]),
-        opt(&["Threshold"], &[], &["gate_nam_threshold_db", "gate_threshold_db"], &["gate_threshold_db"]),
+        opt(&["Threshold"], &[], &["gate_nam_threshold_db", "gate_threshold_db", "gate_expander_threshold_db", "gate_eco_threshold_db"], &["gate_threshold_db"]),
+        opt(&["Ratio"], &[], &["gate_expander_ratio"], &[]),
+        opt(&["Gate hears"], &[], &["gate_after_input"], &[]),
         opt(&["Position"], &[], &["gate_position"], &[]),
         opt(&["Hysteresis"], &[], &["gate_hysteresis_db"], &[]),
         opt(&["Attack"], &[], &["gate_attack_ms"], &[]),
@@ -68,11 +70,17 @@ const OPTIONS: &[(&str, &[Opt])] = &[
         opt(&["Oversampling"], &[], &["oversample"], &["oversample"]),
         opt(&["Adaptive quality"], &[], &["adaptive_mode", "adaptive"], &["adaptive_compute"]),
         opt(&["Quality lock"], &[], &["slim_override"], &["slim_override"]),
+        opt(&["Layers"], &["--layers"], &["layers"], &[]),
+        opt(&["DC filter"], &[], &["dc_filter"], &[]),
+        opt(&["Limiter"], &[], &["limiter"], &[]),
     ]),
     ("Cabinet", &[
-        opt(&["IR", "Remove"], &["--ir"], &["ir"], &["ir_path"]),
+        // The hash finds the file again when it has moved.
+        opt(&["IR", "Remove"], &["--ir"], &["ir", "ir_hash"], &["ir_path", "ir_hash"]),
         opt(&["Cabinet"], &[], &["cab_enabled"], &[]),
         opt(&["Normalize"], &[], &["ir_normalize", "ir_normalize_by"], &[]),
+        opt(&["Low cut"], &[], &["ir_low_cut_hz"], &[]),
+        opt(&["High cut"], &[], &["ir_high_cut_hz"], &[]),
     ]),
     ("Audio", &[
         opt(&["Device"], &["--device"], &["device"], &[]),
@@ -100,7 +108,7 @@ const OPTIONS: &[(&str, &[Opt])] = &[
 const COMMAND_LINE_ONLY: &[&str] = &["--models-dir", "--ir-dir", "--rt-cpu"];
 
 /// Lines that do something and set nothing.
-const ACTIONS: &[&str] = &["Guitar peak", "Rescan", "Details"];
+const ACTIONS: &[&str] = &["Guitar peak", "Rescan", "Details", "Save as .namb"];
 
 /// Command-line options that start something else than a session, or say how
 /// to run or to measure one.
@@ -109,35 +117,23 @@ const COMMANDS: &[&str] = &[
     "--rate", "--list-devices", "--check", "--json", "--headless", "--duration",
     "--find-settings", "--measure-latency", "--metrics", "--metrics-json",
     "--trace", "--trace-seconds", "--trace-report", "--trace-export", "--bench",
-    "--bench-json", "--bench-cpu", "--render-wav", "--preset", "--raw-model-gains",
+    "--bench-json", "--bench-cpu", "--convert-namb", "--render-wav", "--preset", "--raw-model-gains",
 ];
 
 /// Fields of the settings that are not options.
 const NOT_OPTIONS: &[&str] = &["version"];
 
 /// The nam-rs release `LEFT_ALONE` was written for.
-const REVIEWED_NAM_RS: &str = "4.0.0";
-
-/// Fields of `ProcessingParams` nam-tui has no use for.  Their reason is in
-/// `LEFT_ALONE`.
-const UNUSED_PARAMS: &[&str] = &["ir_hash"];
+const REVIEWED_NAM_RS: &str = "5.0.0";
 
 /// What a host can set in nam-rs and nam-tui does not offer, with the reason.
 const LEFT_ALONE: &[(&str, &str)] = &[
     (
         "`GateParams`",
-        "A gate that also stops the model during silence. It lowers the average load of the CPU, not the slowest block, and the slowest block decides which period you can use. Doing it with the gates of the DSP page is on the [roadmap](ROADMAP.md).",
+        "An older gate that also stops the model during silence, with its hold and its fade to set. The `ECO` gate of the DSP page does that job, with those of the engine.",
     ),
     (
-        "`set_effective_layers`",
-        "Skips layers of a model that was not made for it, to save CPU. The sound is no longer that of the capture. Adaptive quality only acts on the models made for it.",
-    ),
-    (
-        "`process_trigger_scaled`",
-        "Makes the threshold of the `NAM-RS` gate follow the Input gain. In nam-tui, both thresholds are those of the guitar at the interface, whatever the gains.",
-    ),
-    (
-        "`new_linear_simple`",
+        "`NamResampler::new_linear`",
         "A linear-phase resampler, for models that do not run at 48 kHz. It adds more latency, and rings a little before each attack as well as after.",
     ),
     (
@@ -149,24 +145,24 @@ const LEFT_ALONE: &[(&str, &str)] = &[
         "Splits an IR in two or three large parts. The cost of a long IR then falls on one block out of many; nam-tui uses parts of 128 samples.",
     ),
     (
-        "`encode_namb`",
-        "Writes `.namb` files. nam-tui reads them, but does not convert your models: we timed a standard one, and it would load less than a millisecond faster.",
-    ),
-    (
-        "`ir_hash`",
-        "Finds an IR again after its file has moved. nam-tui does it for models only.",
+        "`WeightsLayout`",
+        "Two other orders for the weights of a `.namb` file, each for one kind of model. The files that nam-tui writes keep the original order, which fits every model; we timed the others, and they load no faster.",
     ),
     (
         "`LoggerConfig`",
         "The log of the engine. nam-tui reports its errors in its own messages; the rest of that log is not shown.",
     ),
     (
-        "`dual-mono`",
-        "A second model for a right channel. nam-tui is mono for now.",
+        "`ChannelMode::DualMono`, stereo IRs",
+        "A second model, or a second IR, for a right channel. nam-tui is mono for now: it builds one model, and refuses a stereo IR.",
     ),
     (
-        "`LoadOptions::prewarm`",
+        "`PrewarmPolicy`",
         "Whether a model is warmed up when it loads. nam-tui always does it, in small steps of its own, so that quitting never waits for it.",
+    ),
+    (
+        "`update_weights`, `set_activation_modulation`",
+        "Change the weights or the modulation of an A2 model while it plays, for a program that computes them. nam-tui plays the model as it is in the file.",
     ),
     (
         "`avx512`",
@@ -242,11 +238,7 @@ fn what_the_interface_sets_is_saved() {
 fn every_parameter_of_nam_rs_is_listed_or_left_alone() {
     let params = serde_json::to_value(ProcessingParams::default()).expect("parameters");
     let used = options().flat_map(|option| option.engine);
-    assert_eq!(fields(&params), unique(used.chain(UNUSED_PARAMS).copied()));
-    for name in UNUSED_PARAMS {
-        let named = |(names, _): &(&str, &str)| names.contains(&format!("`{name}`"));
-        assert!(LEFT_ALONE.iter().any(named), "no reason for {name}");
-    }
+    assert_eq!(fields(&params), unique(used.copied()));
 }
 
 /// The options nam-rs does not declare in one place can only be read in its

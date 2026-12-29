@@ -6,7 +6,7 @@
 [![CI](https://github.com/Spinrad/nam-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/Spinrad/nam-tui/actions/workflows/ci.yml)
 [![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
 [![Stable: 0.3.0](https://img.shields.io/badge/stable-0.3.0-brightgreen.svg)](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0)
-[![Pre-release: 0.4.0-dev.3](https://img.shields.io/badge/pre--release-0.4.0--dev.3-orange.svg)](https://github.com/Spinrad/nam-tui/releases/tag/v0.4.0-dev.3)
+[![Pre-release: 0.4.0-dev.4](https://img.shields.io/badge/pre--release-0.4.0--dev.4-orange.svg)](https://github.com/Spinrad/nam-tui/releases/tag/v0.4.0-dev.4)
 
 nam-tui plays [Neural Amp
 Modeler](https://github.com/sdatkinson/neural-amp-modeler) models in a Linux
@@ -35,17 +35,17 @@ What is checked, and how to check it again: [How we know it works](docs/engineer
 
 | Version | Channel | What's in it | Files |
 |---|---|---|---|
-| [**0.4.0-dev.3**](https://github.com/Spinrad/nam-tui/releases/tag/v0.4.0-dev.3) "Der Finne" | Pre-release (beta) | A kernel started for real-time audio is noticed and used, with nothing to type; a cooler CPU for the same wake-ups; MMAP transfers; a benchmark that runs where you play. With the noise gates of dev.2 and the cabinet without latency of dev.1. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.4.0-dev.3/nam-tui-0.4.0-dev.3-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.4.0-dev.3/nam-tui-0.4.0-dev.3-linux-x86_64.tar.gz.sha256) |
+| [**0.4.0-dev.4**](https://github.com/Spinrad/nam-tui/releases/tag/v0.4.0-dev.4) "Der Finne" | Pre-release (beta) | The loudness of each model measured, so that amps come out at the same level; oversampling that keeps the tone; two more noise gates, one of which stops the amp while you do not play; cuts on the IR; a limiter; the first layers of a model on their own. On NeuralAmpModeler-rs 5.0, with what dev.1 to dev.3 brought. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.4.0-dev.4/nam-tui-0.4.0-dev.4-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.4.0-dev.4/nam-tui-0.4.0-dev.4-linux-x86_64.tar.gz.sha256) |
 | [**0.3.0**](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0) "Finländaren" | Stable | No more clicks when you change the cabinet IR, sessions that survive an unplugged card, a file browser, a System page that reads your kernel, and latency measured instead of guessed. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0/nam-tui-0.3.0-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0/nam-tui-0.3.0-linux-x86_64.tar.gz.sha256) |
 
 **0.3.0** is the one to take, and the quickest way to find out what your kernel
-really thinks of you: the quick start below installs it. **0.4.0-dev.3** is for
-those who want the new cabinet and the new gates now. The pages in `docs/`
-follow it; for 0.3.0, read [its
-own](https://github.com/Spinrad/nam-tui/blob/v0.3.0/README.md). What changed is
-in the [changelog](CHANGELOG.md). What we know to be wrong, in 0.3.0 too, is in
-the [known issues](docs/troubleshooting.md#known-issues). Older versions are on
-the [releases page](https://github.com/Spinrad/nam-tui/releases).
+really thinks of you: the quick start below installs it. **0.4.0-dev.4** is for
+those who want the new sound settings now. The pages in `docs/` follow it; for
+0.3.0, read [its own](https://github.com/Spinrad/nam-tui/blob/v0.3.0/README.md).
+What changed is in the [changelog](CHANGELOG.md). What we know to be wrong, in
+0.3.0 too, is in the [known issues](docs/troubleshooting.md#known-issues). Older
+versions are on the [releases
+page](https://github.com/Spinrad/nam-tui/releases).
 
 ## Screenshots
 
@@ -95,9 +95,10 @@ Every page is also available as plain text in
 ## What it does
 
 - Plays `.nam` and `.namb` models (WaveNet, LSTM, slimmable containers…), with a
-  cabinet IR, a choice of two noise gates, and optional 2× or 4× oversampling.
-- Changes model, IR and bypass while you play, with crossfades tested for jumps
-  and replayed audio; an oversampling change goes through a very short silence.
+  cabinet IR, a choice of four noise gates, and optional 2× or 4× oversampling
+  that keeps the tone.
+- Changes model, IR, oversampling and bypass while you play, with crossfades
+  tested for jumps and replayed audio.
 - Shows what a model declares, what it costs, and the gains applied to it, and
   says so when the file declares nothing.
 - Keeps your settings and presets, remembers the card, and resumes the session
@@ -172,10 +173,10 @@ if it came as a `.zip` file). nam-tui remembers it for the next start.
 quits. The guitar goes in the first input; [the second
 one](docs/usage.md#first-start) works too. The sound comes out of the interface,
 not of the computer's speakers. A model of an amp alone also needs a cabinet IR
-(a short `.wav` file), or it sounds harsh; a "full rig" model does not. To open
-an IR, press `Enter` on the IR line of the Cabinet page, then `Ctrl-O`. If the
-card is busy or you hear nothing, see
-[Troubleshooting](docs/troubleshooting.md).
+(a short `.wav` file; [here are free ones](docs/usage.md#first-start)), or it
+sounds harsh; a "full rig" model does not. To open an IR, press `Enter` on the
+IR line of the Cabinet page, then `Ctrl-O`. If the card is busy or you hear
+nothing, see [Troubleshooting](docs/troubleshooting.md).
 
 To build it yourself, see [Build from source](docs/install.md#build-from-source).
 
@@ -194,6 +195,9 @@ To build it yourself, see [Build from source](docs/install.md#build-from-source)
   on one machine
 - [Rendering a WAV file](docs/render.md): reamping without a sound card
 - [Troubleshooting](docs/troubleshooting.md)
+- [Inside a model](docs/inside-a-model.md): what the 23 layers of an A2 capture
+  do to your guitar, [with the
+  sound](https://spinrad.github.io/nam-tui/listen/)
 - [Glossary](docs/glossary.md)
 
 **How it is made**
@@ -247,13 +251,18 @@ nam-tui is distributed under the **BSD 3-Clause** license (see `LICENSE`).
 - [NeuralAmpModeler-rs](https://github.com/fabiohl/NeuralAmpModeler-rs), by
   Fábio Henrique de Lima Silva, is the engine (Apache-2.0).
 - [Neural Amp Modeler](https://github.com/sdatkinson/neural-amp-modeler) is by
-  Steven Atkinson.
-- Three of the fourteen test models come from
-  [Mike Oliphant](https://github.com/mikeoliphant)'s fork of
-  [NeuralAmpModelerCore](https://github.com/mikeoliphant/NeuralAmpModelerCore)
-  (MIT), and a fourth adds metadata to one of them; the others were generated
-  or written for the tests. They are test inputs only and are not shipped with
-  nam-tui.
+  Steven Atkinson. nam-tui measures the loudness of a model with the noise and
+  the calculation of its trainer (MIT).
+- Of the fifteen test models, one comes from Steven Atkinson's
+  [NeuralAmpModelerCore](https://github.com/sdatkinson/NeuralAmpModelerCore)
+  and three from [Mike Oliphant](https://github.com/mikeoliphant)'s
+  [fork](https://github.com/mikeoliphant/NeuralAmpModelerCore) of it (MIT), and
+  a fifth adds metadata to one of those; the others were generated or written
+  for the tests.
+- One test IR comes from the Puke Amp Asset Library, copyright © 2026
+  [the RATLab](http://theratlab.org), https://puke.studio, licensed under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). These models and
+  this IR are test inputs only and are not shipped with nam-tui.
 - libasound is linked dynamically (LGPL-2.1-or-later).
 
 Direct dependencies are listed in `THIRD_PARTY_NOTICES.md`. The license texts of

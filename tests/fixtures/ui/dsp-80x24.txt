@@ -7,7 +7,7 @@
 │ Loader active  •  Loads 4/0  •  Audio alloc 0/0                              │|
 └─────────────────────────────── engine running ───────────────────────────────┘|
  Amp | DSP | Cabinet | Audio | Model | Presets | System                         |
-┌─────────────────────────── Settings — DSP (1/15) ────────────────────────────┐|
+┌─────────────────────────── Settings — DSP (1/18) ────────────────────────────┐|
 │ > Gate             ON  •  OPEN                                               │|
 │   Gate type        NAM-TUI                                                   │|
 │   Threshold        -40.0 dB                                                  │|

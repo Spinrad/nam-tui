@@ -13,7 +13,7 @@
 │   Quality          1.00  ########                                         │|
 │   Bypass           OFF                                                    │|
 │   Calibrate input  ON                                                     │|
-│   Output mode      NORMALIZED                                             │|
+│   Output mode      NORMALIZED (NAM-RS)                                    │|
 │   Interface level  12.0 dBu                                               │|
 │   Guitar peak      none yet                                               │|
 └───────────────────────────────────────────────────────────────────────────┘|

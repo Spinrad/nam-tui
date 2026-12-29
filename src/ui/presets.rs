@@ -126,8 +126,8 @@ impl App {
         if missing_model.is_some() && had_cabinet && !has_cabinet {
             // The amp stays: so does its cabinet.
             cabinet_kept = true;
-        } else if let Some(ir) = settings.ir.clone() {
-            if self.load_ir_path(ir, settings.ir_normalization()) {
+        } else if let Some(ir) = settings.find_ir(&self.ir_dirs).or(settings.ir.clone()) {
+            if self.load_ir_path(ir, settings.ir_shape()) {
                 // Loading an IR turns the cabinet on; the preset decides.
                 self.engine.controls.set_cab_enabled(settings.cab_enabled);
             } else {

@@ -1,14 +1,12 @@
 //! Model messages shared by the off-RT loader and the audio thread.
 
-use neural_amp_modeler_rs::dsp::oversample::OversampleEngine;
+use neural_amp_modeler_rs::dsp::oversample::{OversampleFactor, SriModelBank};
 use neural_amp_modeler_rs::dsp::resampler::NamResampler;
 use neural_amp_modeler_rs::models::StaticModel;
 
 use crate::ipc::ModelPath;
 use crate::nam::OutputMode;
 
-#[cfg(test)]
-use neural_amp_modeler_rs::dsp::oversample::OversampleFactor;
 #[cfg(test)]
 use neural_amp_modeler_rs::models::NamModel;
 
@@ -58,7 +56,8 @@ pub enum LoadKind {
     User,
     /// Reload of the same model to apply a quality-scale change.
     Quality,
-    /// Reload of the same model to apply changed gain switches.
+    /// Reload of the same model to apply changed gain switches, interface
+    /// level or oversampling.
     GainSwitches,
 }
 
@@ -70,28 +69,39 @@ pub struct LoadRequest {
     pub calibrate_input: bool,
     pub output_mode: OutputMode,
     pub interface_dbu: f32,
+    /// 0 = off, 1 = 2x, 2 = 4x.
+    pub oversample: u8,
+    /// How many layers of the model play, 0 being all of them.
+    pub layers: u8,
 }
 
 impl LoadedNam {
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    pub fn oversample_latency(&self, factor: u8) -> u32 {
-        match factor {
-            1 => self.os_x2.latency_samples() as u32,
-            2 => self.os_x4.latency_samples() as u32,
+    pub fn oversample_latency(&self) -> u32 {
+        self.oversampled
+            .as_ref()
+            .map_or(0, |bank| bank.latency_samples() as u32)
+    }
+
+    /// The oversampling this model plays with: 0 = off, 1 = 2x, 2 = 4x.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn oversample(&self) -> u8 {
+        match self.oversampled.as_ref().map(|bank| bank.factor()) {
+            Some(OversampleFactor::X2) => 1,
+            Some(OversampleFactor::X4) => 2,
             _ => 0,
         }
     }
 
     /// Host-frame latency of this model's rendered chain: the resampler when
-    /// the model is resampled, the oversampling filters otherwise.  A
-    /// resampled model never oversamples: `render_model` takes the resampler
-    /// branch before it looks at the factor.
+    /// the model is resampled, the oversampling filters otherwise.  The
+    /// loader never gives a model both.
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
-    pub fn chain_latency(&self, factor: u8) -> u32 {
+    pub fn chain_latency(&self) -> u32 {
         if self.resampler.is_some() {
             self.resampler_latency_frames
         } else {
-            self.oversample_latency(factor)
+            self.oversample_latency()
         }
     }
 }
@@ -114,9 +124,7 @@ impl LoadedNam {
             sample_rate,
             resampler: None,
             resampler_latency_frames: 0,
-            os_x2: Box::new(OversampleEngine::new(OversampleFactor::X2, 1024).expect("x2")),
-            os_x4: Box::new(OversampleEngine::new(OversampleFactor::X4, 1024).expect("x4")),
-            os_factor: 0,
+            oversampled: None,
             resample_carry: Vec::new(),
             resample_carry_len: 0,
             path: ModelPath::from_path(path).expect("path"),
@@ -134,9 +142,36 @@ impl LoadedNam {
         }
     }
 
-    pub(crate) fn with_os_window(mut self, window: usize) -> Self {
-        self.os_x2 = Box::new(OversampleEngine::new(OversampleFactor::X2, window).expect("x2"));
-        self.os_x4 = Box::new(OversampleEngine::new(OversampleFactor::X4, window).expect("x4"));
+    /// The same model oversampled, 1 = 2x or 2 = 4x, with copies read again from
+    /// its file and prepared like the model of `for_test`.
+    pub(crate) fn with_oversampling(mut self, oversample: u8) -> Self {
+        let factor = match oversample {
+            1 => OversampleFactor::X2,
+            2 => OversampleFactor::X4,
+            _ => return self,
+        };
+        let path = self.path.to_path_buf();
+        let max_block = crate::audio::MAX_MODEL_BLOCK as usize;
+        let copies = (0..factor.multiplier())
+            .map(|_| {
+                let system = neural_amp_modeler_rs::prelude::SystemSnapshot::capture();
+                let mut model = neural_amp_modeler_rs::prelude::load_and_build_model(
+                    &path,
+                    &system,
+                    false,
+                    neural_amp_modeler_rs::prelude::LoadOptions::default(),
+                )
+                .expect("copy")
+                .model_l
+                .take()
+                .expect("mono model");
+                model.set_max_buffer_size(max_block).expect("max buffer");
+                model.reset(self.sample_rate, max_block).expect("reset");
+                *model
+            })
+            .collect();
+        let bank = SriModelBank::from_models(factor, max_block, copies).expect("bank");
+        self.oversampled = Some(Box::new(bank));
         self
     }
 
@@ -281,6 +316,18 @@ pub struct ModelFacts {
     pub calibrate_input: bool,
     /// What the output gain was computed for at load.
     pub output_mode: OutputMode,
+    /// Only for [`OutputMode::Measured`], and only if the model makes a sound.
+    /// In dB, behind the input gain.
+    pub measured_loudness: Option<f32>,
+    /// The oversampling asked for at load.  A linear or resampled model plays
+    /// without it.
+    pub oversample: u8,
+    /// The layers asked for at load, 0 being all of them.
+    pub layers: u8,
+    /// How many layers the whole model has, 0 when it cannot play fewer.
+    pub layer_count: u8,
+    /// What the model takes, with its oversampled copies.
+    pub memory_bytes: u64,
     /// Interface level the input calibration was requested for.
     pub interface_dbu: f32,
 }
@@ -310,6 +357,11 @@ impl ModelFacts {
             output_mult_adj: 1.0,
             calibrate_input: false,
             output_mode: OutputMode::Raw,
+            measured_loudness: None,
+            oversample: 0,
+            layers: 0,
+            layer_count: 0,
+            memory_bytes: 0,
             interface_dbu: crate::nam::DEFAULT_INTERFACE_DBU,
         }
     }
@@ -324,12 +376,9 @@ pub struct LoadedNam {
     /// Measured guitar-band delay of the resampler round trip, in host frames.
     /// Zero when no resampler is active.
     pub resampler_latency_frames: u32,
-    /// Per-model oversampling engines.  They carry the filter history of this
-    /// model only and are retired with it.
-    pub os_x2: Box<OversampleEngine>,
-    pub os_x4: Box<OversampleEngine>,
-    /// Last oversampling factor used by this model (0 = bypass).
-    pub os_factor: u8,
+    /// Two or four more copies of the model, which play in its place when it is
+    /// oversampled.  Each keeps the rate the model learned.
+    pub oversampled: Option<Box<SriModelBank>>,
     /// Preallocated carry between output-resampler calls.
     pub resample_carry: Vec<f32>,
 

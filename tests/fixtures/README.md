@@ -2,8 +2,9 @@
 
 ## NAM models
 
-These files are small, deterministic NAM models used by `tests/nam_offline.rs`
-so the integration suite always runs, including in CI without external models.
+These files are deterministic NAM models, so the integration suite always runs,
+including in CI without external models. All are small, except `a2.nam`: the test
+of the default sound needs a real amp.
 
 - `models/linear.nam`: generated identity FIR, 48 kHz.
 - `models/wavenet_small.nam`: copied from Mike Oliphant's fork of
@@ -17,6 +18,9 @@ so the integration suite always runs, including in CI without external models.
   `example_models/lstm.nam`.
 - `models/slimmable_container.nam`: copied from the same repository,
   `example_models/slimmable_container.nam`.
+- `models/a2.nam`: a real amp, copied from Steven Atkinson's
+  [NeuralAmpModelerCore](https://github.com/sdatkinson/NeuralAmpModelerCore),
+  `example_models/A2.nam`, commit `98e6836298529c130241c3a54fc990a2c841f3ec`.
 - `models/metadata_full.nam`: written for nam-tui tests.
 - `models/metadata_control.nam`: written for nam-tui tests.
 - `models/metadata_absent.nam`: written for nam-tui tests.
@@ -39,11 +43,20 @@ so the integration suite always runs, including in CI without external models.
 
 - `dirac_48000.wav` and `dirac_44100.wav`: a single-sample impulse at 48 and
   44.1 kHz, written for these tests.
+- `orange_v30_sm57.wav`: a real cabinet, for the test of the default sound. An
+  Orange 1x12 with a Celestion V30, and a Shure SM57 against the grille, in the
+  middle of the cone; 44.1 kHz, 24-bit, mono. From the Puke Amp Asset Library
+  ([repository](https://github.com/ElectricGuitarInnovationLab/Puke-Amp), commit
+  `d548c092c32c9a2853434f2340c2a8868bc035b5`,
+  `Models/IR/Orange 1x12/Orange_Celestion_V30_Shure_SM57_0_from_center_0_from_grill_LL.wav`).
+  Copyright © 2026 [the RATLab](http://theratlab.org), https://puke.studio,
+  licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The
+  metadata of the file, text and picture, was removed; the audio is unchanged.
 
-Source commit: NeuralAmpModelerCore
+Source commit of the models copied from Mike Oliphant's fork:
 `1c8d83cd5d632ee4d4665b4277222003ba809345`.
 
-The copied files are covered by the MIT license in
+The copied models are covered by the MIT license in
 `LICENSE-NeuralAmpModelerCore.txt`. They are test inputs only and are not
 shipped in the application binary.
 

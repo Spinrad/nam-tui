@@ -11,7 +11,7 @@
 │ Clip 0/0  •  OS 4x  •  CAB on              ││   Quality          1.00  ########                                      │|
 │ Lat 12.0 ms  •  P128 B256 (2 p.)           ││   Bypass           OFF                                                 │|
 │ ┌ DSP load — 10.0% avg ──────────────────┐ ││   Calibrate input  ON                                                  │|
-│ │                                        │ ││   Output mode      NORMALIZED                                          │|
+│ │                                        │ ││   Output mode      NORMALIZED (NAM-RS)                                 │|
 │ │                                        │ ││   Interface level  12.0 dBu                                            │|
 │ │         #         #         #         #│ ││   Guitar peak      none yet                                            │|
 │ │         #         #         #         #│ ││                                                                        │|
@@ -31,7 +31,7 @@
 │ │  ########  ########  ########  ########│ ││ Before the model: -12.3 dB  •  Enter resets the peak                   │|
 │ │ ######### ######### ######### #########│ ││ Model cost: 120 ns/sample (~61 µs/block at 4x)                         │|
 │ │ ######### ######### ######### #########│ ││ Quality: adjustable (reload)                                           │|
-│ └────────────────────────────────────────┘ ││ Bypass: 10 ms dry/wet crossfade.                                       │|
+│ └────────────────────────────────────────┘ ││ Gain, pad or INST/LINE moved? Set Interface level again.               │|
 └────────────────────────────────────────────┘└────────────────────────────────────────────────────────────────────────┘|
 ┌ Status ──────────────────────────────────────────────────────────────────────────────────────────────────────────────┐|
 │ > last diagnostic line                                                                                               │|

@@ -1,6 +1,6 @@
 [package]
 name = "nam-tui"
-version = "0.4.0-dev.3"
+version = "0.4.0-dev.4"
 edition = "2021"
 rust-version = "1.99"
 description = "Minimal TUI for NeuralAmpModeler-rs, straight to ALSA. Chasing latency."
@@ -20,7 +20,7 @@ avx512 = ["NeuralAmpModeler-rs/avx512"]
 fft-radix4-planner = ["NeuralAmpModeler-rs/fft-radix4-planner"]
 
 [dependencies]
-NeuralAmpModeler-rs = { version = "=4.0.0", default-features = false, features = ["rt-hardening"] }
+NeuralAmpModeler-rs = { version = "=5.0.0", features = ["rt-hardening"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"

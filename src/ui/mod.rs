@@ -24,7 +24,7 @@ use crate::audio::rate_check::{self, RateMonitor};
 use crate::audio::trace::TraceState;
 use crate::cli::{CliOverrides, Config};
 use crate::ipc::{AudioCommand, Producer};
-use crate::irs::{self, IrNormalize};
+use crate::irs::{self, IrNormalize, IrShape};
 use crate::models::ModelEntry;
 use crate::nam::OutputMode;
 use crate::rt::{CpuSleep, Hardening, Housekeeping};
@@ -125,6 +125,7 @@ struct ReplacedFields {
     buffer: bool,
     input_channel: bool,
     interface_dbu: bool,
+    layers: bool,
     rt_priority: bool,
     no_rt: bool,
     rt_hardening: bool,
@@ -147,15 +148,17 @@ struct MissingAtStart {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct CalibrationControls {
+struct LoadControls {
     calibrate_input: bool,
     output_mode: OutputMode,
     interface_dbu_bits: u32,
+    oversample: u8,
+    layers: u8,
 }
 
 #[derive(Clone, Copy)]
 struct GainReloadRequest {
-    target: CalibrationControls,
+    target: LoadControls,
     /// The load counter when the request was sent.
     loads_before: u64,
     /// Whether a load started since then.
@@ -274,7 +277,11 @@ pub(crate) struct App {
     ir_open: bool,
     selected_ir: usize,
     cab_path: Option<PathBuf>,
-    cab_normalize: IrNormalize,
+    /// That of the file when it was loaded: it can move while it plays.
+    cab_hash: Option<String>,
+    cab_shape: IrShape,
+    /// `cab_shape` changed while the audio thread was busy with the last one.
+    cab_reshape_waits: bool,
     cab_latency: u32,
     cab_clearing: bool,
     help_open: bool,
@@ -365,7 +372,7 @@ impl App {
         };
         let no_color = theme::no_color(std::env::var("NO_COLOR").ok().as_deref());
         let initial_ir = config.initial_ir.clone();
-        let ir_normalize = config.ir_normalize;
+        let ir_shape = config.ir_shape;
         let ir_dirs = config.resolved_ir_dirs();
         let ir_files = irs::scan_irs(&ir_dirs);
         let presets = preset_dir
@@ -408,7 +415,9 @@ impl App {
             ir_open: false,
             selected_ir: 0,
             cab_path: None,
-            cab_normalize: ir_normalize,
+            cab_hash: None,
+            cab_shape: ir_shape,
+            cab_reshape_waits: false,
             cab_latency: 0,
             cab_clearing: false,
             help_open: false,
@@ -472,7 +481,7 @@ impl App {
         };
         if let Some(path) = initial_ir {
             let enabled = app.engine.controls.cab_enabled();
-            app.load_ir_path(path, ir_normalize);
+            app.load_ir_path(path, ir_shape);
             app.engine.controls.set_cab_enabled(enabled);
             if cli_overrides.ir {
                 app.command_line_ir = app.cab_path.clone();
@@ -499,7 +508,16 @@ impl App {
         }
         if let Some(path) = &self.stored_settings.ir {
             self.missing_at_start.ir = self.cab_path.is_none();
-            if self.config.initial_ir.is_none() {
+            if let Some(found) = &self.config.initial_ir {
+                if found != path && !self.cli_overrides.ir {
+                    self.engine.log(format!(
+                        "Saved IR has moved: {} is now {}",
+                        path.display(),
+                        found.display()
+                    ));
+                    self.status = format!("Saved IR has moved: found {}.", display_name(found));
+                }
+            } else {
                 kinds.push("IR");
                 names.push(display_name(path));
                 self.engine
@@ -578,16 +596,18 @@ impl App {
         self.trace_state = current;
     }
 
-    /// Reloads the playing model when the applied calibration no longer
-    /// matches the controls.  One request stays pending at a time: changes
+    /// Reloads the playing model when the calibration or the oversampling it
+    /// was loaded with no longer matches the controls.  One request stays pending at a time: changes
     /// made while it waits are coalesced, since the manager reads the current
     /// controls when it starts the load.  A failed reload is not retried
     /// until a control changes again.
     fn sync_model_gain_switches(&mut self) {
-        let controls = CalibrationControls {
+        let controls = LoadControls {
             calibrate_input: self.engine.controls.calibrate_input(),
             output_mode: self.engine.controls.output_mode(),
             interface_dbu_bits: self.engine.controls.interface_dbu().to_bits(),
+            oversample: self.engine.controls.oversample(),
+            layers: self.engine.controls.layers(),
         };
         // A small model can load between two refreshes, so the counter tells
         // what `Loading` may not show.  It is read before the state.
@@ -605,7 +625,7 @@ impl App {
         if state != ModelState::Active {
             return;
         }
-        let applied = CalibrationControls {
+        let applied = LoadControls {
             calibrate_input: self
                 .engine
                 .telemetry
@@ -622,12 +642,20 @@ impl App {
                 .telemetry
                 .model_interface_dbu
                 .load(Ordering::Relaxed),
+            oversample: self
+                .engine
+                .telemetry
+                .model_oversample
+                .load(Ordering::Relaxed),
+            layers: self.engine.telemetry.model_layers.load(Ordering::Relaxed),
         };
         let declared =
             |level: &AtomicU32| f32::from_bits(level.load(Ordering::Relaxed)).is_finite();
         let telemetry = &self.engine.telemetry;
         let switches_changed = controls.calibrate_input != applied.calibrate_input
-            || controls.output_mode != applied.output_mode;
+            || controls.output_mode != applied.output_mode
+            || controls.oversample != applied.oversample
+            || controls.layers != applied.layers;
         // The interface level only matters to a gain that uses it.
         let level_used = (controls.calibrate_input && declared(&telemetry.model_input_dbu))
             || (controls.output_mode == OutputMode::Calibrated
@@ -665,6 +693,7 @@ impl App {
         self.note_model_in_force();
         self.note_ir_in_force();
         self.note_interface_in_force();
+        self.note_layers_in_force();
         self.remember_running_device();
         let telemetry = &self.engine.telemetry;
         let actual_period = telemetry.period_frames.load(Ordering::Relaxed);
@@ -732,8 +761,11 @@ impl App {
             model_hash,
             model_search_paths,
             ir: self.cab_path.clone(),
-            ir_normalize: self.cab_normalize != IrNormalize::Off,
-            ir_normalize_by: self.cab_normalize.into(),
+            ir_hash: self.cab_hash.clone(),
+            ir_normalize: self.cab_shape.normalize != IrNormalize::Off,
+            ir_normalize_by: self.cab_shape.normalize.into(),
+            ir_low_cut_hz: self.cab_shape.cuts.low_hz,
+            ir_high_cut_hz: self.cab_shape.cuts.high_hz,
             cab_enabled: controls.cab_enabled(),
             input_db: controls.input_db(),
             output_db: controls.output_db(),
@@ -757,8 +789,15 @@ impl App {
             gate_auto_max_ms: gate.auto_max_ms,
             gate_depth_db: gate.depth_db,
             gate_low_cut_hz: gate.low_cut_hz,
+            gate_expander_threshold_db: gate.expander_threshold_db,
+            gate_expander_ratio: gate.expander_ratio,
+            gate_eco_threshold_db: gate.eco_threshold_db,
+            gate_after_input: gate.after_input,
             activation_fast: controls.activation_fast(),
             oversample: controls.oversample(),
+            layers: controls.layers(),
+            dc_filter: controls.dc_filter(),
+            limiter: controls.limiter().into(),
             adaptive: controls.adaptive_mode() != AdaptiveComputeMode::Off,
             adaptive_mode: controls.adaptive_mode().to_f32() as u8,
             slim_override: controls.slim_override() as u8,
@@ -805,6 +844,12 @@ impl App {
             self.cli_overrides.interface_dbu,
             self.replaced.interface_dbu,
             stored.interface_dbu,
+        );
+        settings.layers = Self::saved_value(
+            settings.layers,
+            self.cli_overrides.layers,
+            self.replaced.layers,
+            stored.layers,
         );
         settings.rt_priority = Self::saved_value(
             settings.rt_priority,
@@ -856,6 +901,7 @@ impl App {
         }
         if self.missing_at_start.ir || (self.cli_overrides.ir && !self.replaced.ir) {
             settings.ir = stored.ir;
+            settings.ir_hash = stored.ir_hash;
         }
         settings.cab_enabled = Self::saved_value(
             settings.cab_enabled,
@@ -975,6 +1021,13 @@ impl App {
         }
         if self.engine.controls.interface_dbu().to_bits() != self.config.interface_dbu.to_bits() {
             self.replaced.interface_dbu = true;
+        }
+    }
+
+    /// The same for the number of layers.
+    fn note_layers_in_force(&mut self) {
+        if self.cli_overrides.layers && self.engine.controls.layers() != self.config.layers {
+            self.replaced.layers = true;
         }
     }
 
@@ -1219,6 +1272,7 @@ impl App {
         self.note_model_in_force();
         self.note_ir_in_force();
         self.settle_cab_clear();
+        self.settle_reshape();
         self.settle_noise_measurement(now);
         self.sync_trace_state();
         self.sync_model_gain_switches();

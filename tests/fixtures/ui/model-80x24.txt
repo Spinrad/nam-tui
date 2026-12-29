@@ -11,7 +11,7 @@
 │ > Choose           Enter                                                     │|
 │   Rescan           Enter                                                     │|
 │   Details          Enter                                                     │|
-│                                                                              │|
+│   Save as .namb    Enter                                                     │|
 │                                                                              │|
 │                                                                              │|
 │                                                                              │|

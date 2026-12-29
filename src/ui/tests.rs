@@ -10,8 +10,10 @@ use super::*;
 use crate::alsa::devices::DeviceInfo;
 use crate::audio::gate::{GateKind, GatePosition, GateSettings, GateState};
 use crate::audio::noise::NoiseReading;
+use crate::audio::output::LimiterKind;
 use crate::audio::trace::TraceState;
 use crate::cli::CliOverrides;
+use crate::irs::IrCuts;
 use crate::nam::loader::build_model_facts;
 use crate::nam::manager::publish_facts;
 use crate::shared::{split_queues, AudioQueues};
@@ -488,12 +490,16 @@ fn level_bar_is_bounded_and_shows_signal() {
 /// screen shows them.
 pub(crate) fn page_lines() -> Vec<(&'static str, Vec<String>)> {
     let app = test_app();
-    app.engine.controls.set_gate_kind(GateKind::NamTui);
     app.engine.controls.set_gate_release_auto(true);
+    // Each gate has its lines.
+    let dsp = |kind| {
+        app.engine.controls.set_gate_kind(kind);
+        pages::dsp::items(&app)
+    };
     let pages = Page::ALL.into_iter().filter_map(|page| {
         let items = match page {
             Page::Amp => pages::amp::items(&app),
-            Page::Dsp => pages::dsp::items(&app),
+            Page::Dsp => GateKind::ALL.into_iter().flat_map(dsp).collect(),
             Page::Cabinet => pages::cabinet::items(&app),
             Page::Audio => pages::audio::items(&app),
             Page::Model => pages::model::items(),
@@ -573,10 +579,14 @@ fn dsp_page_controls_gate_and_activation() {
     assert_eq!(app.engine.controls.gate_nam_threshold_db(), -59.0);
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
+    assert!(app.engine.controls.gate_after_input());
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
     assert!(app.engine.controls.activation_fast());
 }
 
-/// NAM-RS has a threshold; the rest belongs to NAM-TUI, and Auto max to its
+/// The gates of the engine have a threshold and what it is compared with, and
+/// the expander a ratio; the rest belongs to NAM-TUI, and Auto max to its
 /// automatic release.
 #[test]
 fn the_gate_lines_follow_its_type() {
@@ -586,11 +596,17 @@ fn the_gate_lines_follow_its_type() {
         Row::Oversampling,
         Row::AdaptiveQuality,
         Row::QualityLock,
+        Row::Layers,
+        Row::DcFilter,
+        Row::Limiter,
     ];
     let lines = |app: &App, gate: &[Row]| {
         assert_eq!(rows(&app.engine.controls), [gate, &others].concat());
     };
-    lines(&app, &[Row::Gate, Row::GateType, Row::Threshold]);
+    lines(
+        &app,
+        &[Row::Gate, Row::GateType, Row::Threshold, Row::Hears],
+    );
 
     select_dsp(&mut app, Row::GateType);
     press(&mut app, KeyCode::Right);
@@ -631,8 +647,128 @@ fn the_gate_lines_follow_its_type() {
 
     select_dsp(&mut app, Row::GateType);
     press(&mut app, KeyCode::Enter);
+    assert_eq!(app.status, "Gate type: EXPANDER (NAM-RS)");
+    lines(
+        &app,
+        &[
+            Row::Gate,
+            Row::GateType,
+            Row::Threshold,
+            Row::Ratio,
+            Row::Hears,
+        ],
+    );
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.status, "Gate type: ECO (NAM-RS)");
+    lines(
+        &app,
+        &[Row::Gate, Row::GateType, Row::Threshold, Row::Hears],
+    );
+    press(&mut app, KeyCode::Right);
     assert_eq!(app.status, "Gate type: NAM-RS");
     assert_eq!(app.engine.controls.gate_kind(), GateKind::NamRs);
+    press(&mut app, KeyCode::Left);
+    assert_eq!(app.engine.controls.gate_kind(), GateKind::Eco);
+}
+
+#[test]
+fn each_gate_of_the_engine_moves_its_own_threshold() {
+    let mut app = test_app();
+    for (kind, expected) in [
+        (GateKind::NamRs, (-59.0, -60.0, -60.0)),
+        (GateKind::Expander, (-59.0, -59.0, -60.0)),
+        (GateKind::Eco, (-59.0, -59.0, -59.0)),
+    ] {
+        app.engine.controls.set_gate_kind(kind);
+        select_dsp(&mut app, Row::Threshold);
+        press(&mut app, KeyCode::Right);
+        let gate = app.engine.controls.gate();
+        let thresholds = (
+            gate.nam_threshold_db,
+            gate.expander_threshold_db,
+            gate.eco_threshold_db,
+        );
+        assert_eq!(thresholds, expected, "{kind:?}");
+        assert!(render_size(&mut app, 120, 40).contains("Threshold        -59.0 dB"));
+        assert_eq!(gate.threshold_db, -60.0);
+    }
+}
+
+#[test]
+fn the_ratio_moves_by_halves_and_by_tenths() {
+    let mut app = test_app();
+    app.engine.controls.set_gate_kind(GateKind::Expander);
+    select_dsp(&mut app, Row::Ratio);
+    let screen = render_size(&mut app, 120, 40);
+    assert!(screen.contains("Ratio            2.0:1"), "{screen}");
+    assert!(screen.contains("2:1 takes half the distance"), "{screen}");
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.engine.controls.gate_expander_ratio(), 2.5);
+    for _ in 0..3 {
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+    }
+    assert_eq!(app.engine.controls.gate_expander_ratio(), 2.2);
+    // Enter changes nothing on a number.
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.engine.controls.gate_expander_ratio(), 2.2);
+    for _ in 0..5 {
+        press(&mut app, KeyCode::Left);
+    }
+    assert_eq!(app.engine.controls.gate_expander_ratio(), 1.5);
+}
+
+/// The noise is measured on the guitar: a gate that hears the Input gain needs
+/// that much more.
+#[test]
+fn the_measured_threshold_follows_what_the_gate_hears() {
+    let reading = NoiseReading {
+        mean: 1.0e-7,
+        loudest: 1.0e-6,
+        loudest_raw: 1.0e-5,
+        steady: true,
+    };
+    let mut app = test_app();
+    app.engine.controls.set_input_db(9.0);
+    select_dsp(&mut app, Row::Hears);
+    let screen = render_size(&mut app, 120, 40);
+    assert!(screen.contains("Gate hears       GUITAR   "), "{screen}");
+    assert!(
+        screen.contains("the threshold moves with the Input"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.status,
+        "The gate hears the guitar after the Input gain."
+    );
+    assert!(render_size(&mut app, 120, 40).contains("Gate hears       GUITAR + INPUT"));
+    select_dsp(&mut app, Row::Threshold);
+    press(&mut app, KeyCode::Enter);
+    app.engine.telemetry.set_noise(1, &reading);
+    app.update();
+    let gate = app.engine.controls.gate();
+    assert_eq!(
+        (
+            gate.nam_threshold_db,
+            gate.threshold_db,
+            gate.expander_threshold_db,
+            gate.eco_threshold_db
+        ),
+        (-46.0, -52.0, -46.0, -31.0)
+    );
+    select_dsp(&mut app, Row::Hears);
+    press(&mut app, KeyCode::Left);
+    assert!(!app.engine.controls.gate_after_input());
+    assert_eq!(app.status, "The gate hears the guitar alone.");
+}
+
+#[test]
+fn the_gate_says_when_the_amp_is_stopped() {
+    let mut app = test_app();
+    app.engine.controls.set_gate_enabled(true);
+    app.engine.telemetry.set_gate_state(GateState::AmpStopped);
+    select_dsp(&mut app, Row::Gate);
+    assert!(render_size(&mut app, 120, 40).contains("ON  •  AMP STOPPED"));
 }
 
 /// The text of each gate line, and what the page says of it.
@@ -729,15 +865,21 @@ fn the_gate_lines_show_their_values_and_what_they_do() {
     check(&mut app, Row::Gate, "Gate             OFF", "Gate:");
 }
 
-/// Enter on Threshold: the audio thread listens, then both gates are set.
+/// Enter on Threshold: the audio thread listens, then every gate is set.
 #[test]
 fn enter_on_the_threshold_sets_it_above_the_noise() {
     let reading = NoiseReading {
         mean: 1.0e-7,
         loudest: 1.0e-6,
+        loudest_raw: 1.0e-5,
         steady: true,
     };
-    for kind in [GateKind::NamRs, GateKind::NamTui] {
+    for (kind, threshold) in [
+        (GateKind::NamRs, "-55.0"),
+        (GateKind::NamTui, "-52.0"),
+        (GateKind::Expander, "-55.0"),
+        (GateKind::Eco, "-40.0"),
+    ] {
         let mut app = our_gate_app(Row::Threshold);
         app.engine.controls.set_gate_kind(kind);
         let before = app.engine.controls.gate();
@@ -756,8 +898,12 @@ fn enter_on_the_threshold_sets_it_above_the_noise() {
         let gate = app.engine.controls.gate();
         assert_eq!((gate.nam_threshold_db, gate.threshold_db), (-55.0, -52.0));
         assert_eq!(
+            (gate.expander_threshold_db, gate.eco_threshold_db),
+            (-55.0, -40.0)
+        );
+        assert_eq!(
             app.status,
-            "Threshold just above your noise: NAM-RS -55.0 dB, NAM-TUI -52.0 dB."
+            format!("Threshold just above your noise: {threshold} dB, and in every gate.")
         );
         assert!(!render_size(&mut app, 120, 40).contains("LISTENING"));
         // Settled once: what you change next stays.
@@ -787,6 +933,7 @@ fn a_measurement_that_fails_changes_no_threshold() {
     let mut reading = NoiseReading {
         mean: 1.0e-3,
         loudest: 1.0e-3,
+        loudest_raw: 1.0e-3,
         steady: true,
     };
     app.engine.telemetry.set_noise(1, &reading);
@@ -821,7 +968,7 @@ fn a_page_that_scrolls_numbers_its_lines() {
     app.engine.controls.set_gate_release_auto(true);
     select_dsp(&mut app, Row::Depth);
     let text = render_size(&mut app, 80, 24);
-    assert!(text.contains(" Settings — DSP (10/15) "), "{text}");
+    assert!(text.contains(" Settings — DSP (10/18) "), "{text}");
     assert!(text.contains("> Depth "), "{text}");
     assert!(!text.contains("What a closed gate leaves"), "{text}");
     let text = render_size(&mut app, 120, 40);
@@ -833,10 +980,10 @@ fn a_page_that_scrolls_numbers_its_lines() {
     // A selection past the end, as after a preset with fewer lines.
     app.selected_control = 99;
     let text = render_size(&mut app, 80, 24);
-    assert!(text.contains(" Settings — DSP (15/15) "), "{text}");
+    assert!(text.contains(" Settings — DSP (18/18) "), "{text}");
     app.engine.controls.set_activation_fast(true);
     let text = render_size(&mut app, 120, 40);
-    assert!(text.contains("> Quality lock "), "{text}");
+    assert!(text.contains("> Limiter "), "{text}");
     assert!(text.contains("Activation       Fast"), "{text}");
 }
 
@@ -1369,10 +1516,10 @@ fn arrows_do_not_run_actions() {
     assert!(app.ir_open);
     app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
 
-    // Cabinet row 3: Remove runs only on Enter.
+    // The last Cabinet row: Remove runs only on Enter.
     let (mut app, mut audio) = test_app_with_queues();
     app.page = Page::Cabinet;
-    app.selected_control = 3;
+    app.selected_control = 5;
     app.cab_path = Some(PathBuf::from("/ir/a.wav"));
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
@@ -1495,7 +1642,9 @@ fn a_nam_cabinet_loads_and_the_arrows_stay_in_its_format() {
     assert_eq!(app.status, "Cabinet: b.nam (latency 0 samples)");
     let screen = render_size(&mut app, 120, 40);
     assert!(screen.contains("normalization: .wav only"));
-    assert!(screen.contains("Normalize        (.wav only)"), "{screen}");
+    for line in ["Normalize       ", "Low cut         ", "High cut        "] {
+        assert!(screen.contains(&format!("{line} (.wav only)")), "{screen}");
+    }
     press(&mut app, KeyCode::Right);
     assert_eq!(cab_name(&app), "d.nam");
     assert!(audio.cab_requests.pop().is_some());
@@ -1508,7 +1657,7 @@ fn a_nam_cabinet_loads_and_the_arrows_stay_in_its_format() {
         assert_eq!(app.status, "Normalize only applies to a .wav IR.");
     }
     assert!(audio.cab_requests.pop().is_none());
-    assert_eq!(app.cab_normalize, IrNormalize::Peak);
+    assert_eq!(app.cab_shape.normalize, IrNormalize::Peak);
 }
 
 /// A preset without its model keeps the cabinet: the arrows start from it, not
@@ -1699,15 +1848,15 @@ fn value_rows_keep_their_arrows() {
     let mut app = test_app();
     app.page = Page::Cabinet;
     app.selected_control = 2;
-    assert_eq!(app.cab_normalize, IrNormalize::Peak);
+    assert_eq!(app.cab_shape.normalize, IrNormalize::Loudness);
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-    assert_eq!(app.cab_normalize, IrNormalize::Loudness);
-    assert_eq!(app.status, "IR normalization: LOUDNESS");
+    assert_eq!(app.cab_shape.normalize, IrNormalize::LoudnessNamRs);
+    assert_eq!(app.status, "IR normalization: LOUDNESS (NAM-RS)");
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-    assert_eq!(app.cab_normalize, IrNormalize::Off);
+    assert_eq!(app.cab_shape.normalize, IrNormalize::Peak);
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert_eq!(app.cab_normalize, IrNormalize::Peak);
+    assert_eq!(app.cab_shape.normalize, IrNormalize::Loudness);
 }
 
 /// Changing the normalization loads the IR again and leaves the switch alone.
@@ -1725,21 +1874,185 @@ fn normalize_reloads_the_ir_or_stays_as_it_is() {
     app.selected_control = 2;
     press(&mut app, KeyCode::Enter);
     assert!(audio.cab_requests.pop().is_some());
-    assert_eq!(app.cab_normalize, IrNormalize::Loudness);
+    assert_eq!(app.cab_shape.normalize, IrNormalize::Loudness);
     assert!(!app.engine.controls.cab_enabled());
     let saved = app.current_settings();
     assert_eq!(saved.ir_normalization(), IrNormalize::Loudness);
-    assert!(render_size(&mut app, 120, 40).contains("normalization: LOUDNESS"));
+    assert!(render_size(&mut app, 120, 40).contains("normalization: LOUDNESS (NAM-TUI)"));
 
     std::fs::remove_file(&wav).expect("remove");
     press(&mut app, KeyCode::Enter);
     assert!(audio.cab_requests.pop().is_none());
-    assert_eq!(app.cab_normalize, IrNormalize::Loudness);
+    assert_eq!(app.cab_shape.normalize, IrNormalize::Loudness);
     assert!(
         app.status.starts_with("IR loading: a.wav: "),
         "{}",
         app.status
     );
+}
+
+#[test]
+fn the_cuts_load_the_ir_again_and_are_saved() {
+    let dir = TempDir::new("ir-cuts");
+    let wav = dir.path().join("a.wav");
+    write_test_wav(&wav);
+    let (mut app, mut audio) = on_page(Page::Cabinet);
+    // Without an IR, they wait for the next one.
+    app.selected_control = 3;
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.status, "IR low cut: 20 Hz, high cut: OFF");
+    assert!(audio.cab_requests.pop().is_none());
+    assert!(app.load_ir_path(wav.clone(), app.cab_shape));
+    assert!(audio.cab_requests.pop().is_some());
+    app.engine.controls.set_cab_enabled(false);
+    press(&mut app, KeyCode::Right);
+    assert!(audio.cab_requests.pop().is_some());
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+    assert!(audio.cab_requests.pop().is_some());
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Left);
+    assert!(audio.cab_requests.pop().is_some());
+    assert!(!app.engine.controls.cab_enabled());
+    let screen = render_size(&mut app, 120, 40);
+    assert!(screen.contains("Low cut          31 Hz"), "{screen}");
+    assert!(screen.contains("High cut         20000 Hz"), "{screen}");
+    let saved = app.current_settings();
+    assert_eq!((saved.ir_low_cut_hz, saved.ir_high_cut_hz), (31, 20_000));
+    assert_eq!(saved.ir_hash, crate::settings::file_hash(&wav));
+
+    press(&mut app, KeyCode::Enter);
+    assert!(audio.cab_requests.pop().is_some());
+    assert_eq!(app.cab_shape.cuts, IrCuts::new(31, 0));
+    // Already off: nothing to load again.
+    press(&mut app, KeyCode::Enter);
+    assert!(audio.cab_requests.pop().is_none());
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.cab_shape.cuts, IrCuts::default());
+}
+
+/// A key held down goes on while the audio thread crossfades, and the last
+/// value is the one that plays.
+#[test]
+fn the_cuts_do_not_wait_for_the_audio_thread() {
+    let dir = TempDir::new("ir-cuts-held");
+    let wav = dir.path().join("a.wav");
+    write_test_wav(&wav);
+    let (mut app, mut audio) = on_page(Page::Cabinet);
+    assert!(app.load_ir_path(wav, app.cab_shape));
+    app.engine.controls.set_cab_enabled(false);
+    app.selected_control = 3;
+    for _ in 0..5 {
+        press(&mut app, KeyCode::Right);
+        app.update();
+    }
+    assert_eq!(app.cab_shape.cuts, IrCuts::new(60, 0));
+    assert_eq!(app.status, "IR low cut: 60 Hz, high cut: OFF");
+    assert!(app.cab_reshape_waits);
+    assert!(audio.cab_requests.pop().is_some());
+    app.update();
+    assert!(audio.cab_requests.pop().is_some());
+    assert!(!app.cab_reshape_waits);
+    assert!(!app.engine.controls.cab_enabled());
+    app.update();
+    assert!(audio.cab_requests.pop().is_none());
+
+    // Removed meanwhile, it does not come back.
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    assert!(app.cab_reshape_waits);
+    assert!(audio.cab_requests.pop().is_some());
+    app.clear_cab();
+    assert!(matches!(audio.cab_requests.pop(), Some(CabCommand::Clear)));
+    app.update();
+    assert!(audio.cab_requests.pop().is_none());
+    assert!(app.cab_path.is_none());
+}
+
+/// The file can move while it plays: what is saved finds it again.
+#[test]
+fn the_hash_of_an_ir_is_that_of_the_file_that_was_loaded() {
+    let dir = TempDir::new("ir-hash-kept");
+    let wav = dir.path().join("a.wav");
+    write_test_wav(&wav);
+    let hash = crate::settings::file_hash(&wav);
+    let mut app = test_app();
+    assert!(app.load_ir_path(wav.clone(), IrNormalize::Off));
+    std::fs::rename(&wav, dir.path().join("b.wav")).expect("rename");
+    assert_eq!(app.current_settings().ir_hash, hash);
+    app.cab_requests = split_queues().0.cab_requests;
+    app.clear_cab();
+    assert_eq!(app.current_settings().ir_hash, None);
+}
+
+/// A preset keeps its IR after its folder has moved, and brings its cuts.
+#[test]
+fn a_preset_finds_its_ir_again_and_brings_its_cuts() {
+    let preset_dir = TempDir::new("preset-moved-ir");
+    let (mut app, mut audio, ir_dir) = app_with_presets(preset_dir.path());
+    let moved = ir_dir.path().join("renamed.wav");
+    write_test_wav(&moved);
+    Settings {
+        ir: Some(PathBuf::from("/nonexistent/cab.wav")),
+        ir_hash: crate::settings::file_hash(&moved),
+        ir_low_cut_hz: 80,
+        ir_high_cut_hz: 6_000,
+        cab_enabled: true,
+        ..Settings::default()
+    }
+    .save_preset(Some(preset_dir.path()), "moved")
+    .expect("save preset");
+    app.refresh_presets();
+    app.load_preset(0);
+    assert!(audio.cab_requests.pop().is_some());
+    assert_eq!(cab_name(&app), "renamed.wav");
+    assert_eq!(app.cab_shape.cuts, IrCuts::new(80, 6_000));
+    assert_eq!(
+        app.status,
+        "Preset loaded: moved (press a to apply the audio settings)"
+    );
+}
+
+#[test]
+fn an_ir_that_moved_before_the_start_is_noted_and_saved_where_it_is() {
+    let dir = TempDir::new("moved-at-start");
+    let found = dir.path().join("cab.wav");
+    write_test_wav(&found);
+    let stored = Settings {
+        ir: Some(PathBuf::from("/nonexistent/cab.wav")),
+        ..Settings::default()
+    };
+    for from_command_line in [false, true] {
+        let config = Config {
+            initial_ir: Some(found.clone()),
+            cli_overrides: CliOverrides {
+                ir: from_command_line,
+                ..CliOverrides::default()
+            },
+            ..Config::default()
+        };
+        let mut app = app_with_cli(stored.clone(), config);
+        let log = app.engine.last_log().unwrap_or_default();
+        assert_eq!(
+            log.starts_with("Saved IR has moved: /nonexistent/cab.wav is now "),
+            !from_command_line,
+            "{log}"
+        );
+        assert_eq!(
+            app.status == "Saved IR has moved: found cab.wav.",
+            !from_command_line,
+            "{}",
+            app.status
+        );
+        if !from_command_line {
+            let saved = app.current_settings();
+            assert_eq!(
+                saved.ir.as_deref().and_then(Path::file_name),
+                found.file_name()
+            );
+            assert_ne!(saved.ir, stored.ir);
+        }
+    }
 }
 
 #[test]
@@ -2635,6 +2948,7 @@ fn app_with_missing_files(dir: &Path, fallback: &Path) -> (App, AudioQueues, Set
         model_basename: Some("amp.nam".to_string()),
         model_hash: Some("0123".to_string()),
         ir: Some(dir.join("unmounted/cab.wav")),
+        ir_hash: Some("4567".to_string()),
         cab_enabled: true,
         ..Settings::default()
     };
@@ -2669,6 +2983,7 @@ fn a_model_and_an_ir_missing_at_start_are_reported_and_kept() {
     assert_eq!(saved.model_basename, stored.model_basename);
     assert_eq!(saved.model_hash, stored.model_hash);
     assert_eq!(saved.ir, stored.ir);
+    assert_eq!(saved.ir_hash, stored.ir_hash);
     assert!(saved.cab_enabled);
 }
 
@@ -3102,7 +3417,7 @@ fn snapshot_app() -> App {
     app.device = "hw:CARD=U192k,DEV=0".to_string();
     app.cab_path = Some(PathBuf::from("/irs/cab-4x12.wav"));
     app.cab_latency = 64;
-    app.cab_normalize = IrNormalize::Peak;
+    app.cab_shape.normalize = IrNormalize::Peak;
     app.preset_dir = Some(PathBuf::from("/presets"));
     app.presets = vec!["clean".to_string(), "crunch".to_string()];
     app.dsp_history = (0..60u64).map(|index| (index % 10) * 10).collect();
@@ -6337,6 +6652,22 @@ fn model_details_show_the_fixture_facts() {
     }
 }
 
+/// Two figures, each where it comes from: the file, then nam-tui.
+#[test]
+fn model_details_show_the_measured_loudness_only_when_there_is_one() {
+    let mut app = screen_app("model");
+    app.page = Page::Model;
+    app.details_open = true;
+    for (measured, rows) in [(f32::NAN, 1), (-17.2, 2)] {
+        publish_fixture_facts(&app, "metadata_full.nam");
+        let level = &app.engine.telemetry.model_measured_loudness;
+        level.store(measured.to_bits(), Ordering::Relaxed);
+        let text = render_size(&mut app, 120, 40);
+        assert_eq!(text.matches("  Loudness      -").count(), rows, "{text}");
+        assert_eq!(text.contains("  Loudness      -17.2 dB"), rows == 2);
+    }
+}
+
 #[test]
 fn model_details_show_the_calibrated_training_delay() {
     let mut app = screen_app("model");
@@ -7343,22 +7674,22 @@ fn amp_gain_switches_toggle_with_exact_statuses() {
     app.adjust_page(-1.0, KeyModifiers::SHIFT);
     assert!(app.engine.controls.calibrate_input());
     assert_eq!(app.status, "Calibrate input: on");
-    assert_eq!(app.engine.controls.output_mode(), OutputMode::Normalized);
 
+    app.engine.controls.set_output_mode(OutputMode::Measured);
     app.selected_control = 5;
     let step = |app: &mut App, key: KeyCode, expected: OutputMode| {
         press(app, key);
         assert_eq!(app.engine.controls.output_mode(), expected);
         assert_eq!(app.status, format!("Output mode: {}", expected.as_str()));
     };
-    use OutputMode::{Calibrated, Normalized, Raw};
-    for expected in [Calibrated, Raw, Normalized] {
+    use OutputMode::{Calibrated, Measured, Normalized, Raw};
+    for expected in [Normalized, Calibrated, Raw, Measured] {
         step(&mut app, KeyCode::Right, expected);
     }
-    for expected in [Raw, Calibrated, Normalized] {
+    for expected in [Raw, Calibrated, Normalized, Measured] {
         step(&mut app, KeyCode::Left, expected);
     }
-    step(&mut app, KeyCode::Enter, Calibrated);
+    step(&mut app, KeyCode::Enter, Normalized);
     assert!(app.engine.controls.calibrate_input());
 }
 
@@ -7618,7 +7949,7 @@ fn interface_level_is_saved_and_a_command_line_value_stays_out() {
 }
 
 #[test]
-fn load_preset_sets_the_interface_level() {
+fn a_preset_leaves_the_interface_level_alone() {
     let preset_dir = TempDir::new("interface-preset");
     Settings {
         interface_dbu: 18.5,
@@ -7627,8 +7958,163 @@ fn load_preset_sets_the_interface_level() {
     .save_preset(Some(preset_dir.path()), "level")
     .expect("save preset");
     let (mut app, _audio, _ir_dir) = app_with_presets(preset_dir.path());
+    app.engine.controls.set_interface_dbu(-3.0);
     app.load_preset(0);
-    assert_eq!(app.engine.controls.interface_dbu(), 18.5);
+    assert_eq!(app.engine.controls.interface_dbu(), -3.0);
+    assert_eq!(app.current_settings().interface_dbu, -3.0);
+}
+
+/// One layer less or more, up to all of them, and the model is loaded again.
+#[test]
+fn the_layers_line_follows_the_model() {
+    let (mut app, mut audio) = test_app_with_queues();
+    set_applied_gain_switches(&app, true, OutputMode::Normalized);
+    app.page = Page::Dsp;
+    select_dsp(&mut app, Row::Layers);
+    press(&mut app, KeyCode::Left);
+    assert_eq!(app.engine.controls.layers(), 0);
+    assert_eq!(
+        app.status,
+        "This model plays whole: only a WaveNet can skip layers."
+    );
+
+    let count = &app.engine.telemetry.model_layer_count;
+    count.store(3, Ordering::Relaxed);
+    let mut seen = Vec::new();
+    for key in [
+        KeyCode::Right,
+        KeyCode::Left,
+        KeyCode::Left,
+        KeyCode::Left,
+        KeyCode::Right,
+        KeyCode::Right,
+        KeyCode::Left,
+        KeyCode::Enter,
+    ] {
+        press(&mut app, key);
+        seen.push(app.engine.controls.layers());
+    }
+    assert_eq!(seen, [0, 2, 1, 1, 2, 0, 2, 0]);
+    assert_eq!(app.status, "Layers: all");
+    assert!(render_size(&mut app, 120, 40).contains("Layers           ALL"));
+    assert!(audio.commands.pop().is_none(), "nothing to load");
+
+    press(&mut app, KeyCode::Left);
+    assert_eq!(app.status, "Layers: 2 of 3");
+    assert!(render_size(&mut app, 120, 40).contains("Layers           2 of 3"));
+    assert!(matches!(
+        audio.commands.pop(),
+        Some(AudioCommand::ReloadModel)
+    ));
+    assert_eq!(app.current_settings().layers, 2);
+
+    app.engine
+        .telemetry
+        .model_layer_count
+        .store(0, Ordering::Relaxed);
+    assert!(render_size(&mut app, 120, 40).contains("Layers           2, not on this model"));
+    // A model with fewer layers than asked for plays them all.
+    app.engine.controls.set_layers(9);
+    app.engine
+        .telemetry
+        .model_layer_count
+        .store(3, Ordering::Relaxed);
+    assert!(render_size(&mut app, 120, 40).contains("Layers           3 of 3"));
+    press(&mut app, KeyCode::Left);
+    assert_eq!(app.engine.controls.layers(), 2);
+}
+
+#[test]
+fn layers_from_the_command_line_are_not_saved_until_changed() {
+    let config = Config {
+        layers: 5,
+        cli_overrides: CliOverrides {
+            layers: true,
+            ..CliOverrides::default()
+        },
+        ..Config::default()
+    };
+    let mut app = app_with_cli(Settings::default(), config);
+    app.engine.controls.set_layers(5);
+    assert_eq!(app.current_settings().layers, 0);
+    app.engine.controls.set_layers(4);
+    assert_eq!(app.current_settings().layers, 4);
+}
+
+#[test]
+fn the_model_page_saves_the_model_as_namb() {
+    let folder = TempDir::new("namb");
+    let source = folder.path().join("lstm_small.nam");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    std::fs::copy(fixture.join("lstm_small.nam"), &source).expect("copy");
+    let mut app = test_app();
+    app.page = Page::Model;
+    app.selected_control = 3;
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.status, "No model to convert.");
+    app.models_dirs = vec![folder.path().to_path_buf()];
+    *lock(&app.engine.desired_model) = Some(source.clone());
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        app.status.starts_with("Saved: lstm_small.namb, "),
+        "{}",
+        app.status
+    );
+    assert!(source.with_extension("namb").is_file());
+    assert_eq!(app.models.len(), 2, "the list has the new file");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.status.starts_with("Not converted: "), "{}", app.status);
+
+    app.engine.telemetry.set_model_state(ModelState::Active);
+    for (bytes, text) in [
+        (71_001, "Memory: 72 kB"),
+        (999_999, "Memory: 1000 kB"),
+        (1_000_000, "Memory: 1.0 MB"),
+        (21_340_000, "Memory: 21.3 MB"),
+    ] {
+        let memory = &app.engine.telemetry.model_memory_bytes;
+        memory.store(bytes, Ordering::Relaxed);
+        assert!(render_size(&mut app, 120, 40).contains(text), "{text}");
+    }
+}
+
+#[test]
+fn the_output_lines_change_their_setting_and_a_preset_does_not() {
+    let preset_dir = TempDir::new("output-preset");
+    Settings::default()
+        .save_preset(Some(preset_dir.path()), "sound")
+        .expect("save preset");
+    let (mut app, _audio, _ir_dir) = app_with_presets(preset_dir.path());
+    app.page = Page::Dsp;
+    select_dsp(&mut app, Row::DcFilter);
+    assert!(render_size(&mut app, 120, 40).contains("For use without an IR."));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.status, "DC filter: on");
+    assert!(render_size(&mut app, 120, 40).contains("DC filter        ON "));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.status, "DC filter: off");
+    press(&mut app, KeyCode::Enter);
+
+    select_dsp(&mut app, Row::Limiter);
+    let mut seen = Vec::new();
+    for key in [
+        KeyCode::Left,
+        KeyCode::Right,
+        KeyCode::Enter,
+        KeyCode::Right,
+    ] {
+        press(&mut app, key);
+        seen.push(app.engine.controls.limiter());
+        let label = app.engine.controls.limiter().label();
+        assert_eq!(app.status, format!("Limiter: {label}"));
+    }
+    use LimiterKind::{Off, Soft, TruePeak};
+    assert_eq!(seen, [TruePeak, Off, Soft, TruePeak]);
+    assert!(render_size(&mut app, 120, 40).contains("Adds 1.5 ms."));
+
+    app.load_preset(0);
+    let saved = app.current_settings();
+    assert_eq!((saved.dc_filter, saved.limiter()), (true, TruePeak));
 }
 
 #[test]
@@ -7651,6 +8137,32 @@ fn changing_either_gain_switch_reloads_the_playing_model_once() {
         render_size(&mut app, 120, 40);
         assert!(audio.commands.pop().is_none(), "no second reload");
     }
+}
+
+/// The loader prepares the copies of the model.  A model that is not oversampled
+/// was still loaded for that factor: it is not loaded again and again.
+#[test]
+fn changing_the_oversampling_reloads_the_playing_model_once() {
+    let (mut app, mut audio) = test_app_with_queues();
+    set_applied_gain_switches(&app, true, OutputMode::Normalized);
+    app.engine.controls.set_oversample(1);
+    render_size(&mut app, 120, 40);
+    assert!(matches!(
+        audio.commands.pop(),
+        Some(AudioCommand::ReloadModel)
+    ));
+    render_size(&mut app, 120, 40);
+    assert!(audio.commands.pop().is_none(), "no second reload");
+    let telemetry = &app.engine.telemetry;
+    telemetry.model_oversample.store(1, Ordering::Relaxed);
+    telemetry.set_oversample(0, 0);
+    render_size(&mut app, 120, 40);
+    assert!(audio.commands.pop().is_none(), "the factor is applied");
+    let without_effect = "no effect on this linear model";
+    app.page = Page::Dsp;
+    assert!(render_size(&mut app, 120, 40).contains(without_effect));
+    app.engine.telemetry.set_oversample(1, 12);
+    assert!(!render_size(&mut app, 120, 40).contains(without_effect));
 }
 
 #[test]
@@ -7776,7 +8288,7 @@ fn the_interface_level_reloads_a_model_whose_gains_use_it() {
 
 #[test]
 fn the_output_mode_says_when_the_file_lacks_its_level() {
-    const MISSING: &str = "(not in this file)";
+    const MISSING: &str = "(not in file)";
     let mut app = test_app();
     app.page = Page::Amp;
     let mut shown = |state: ModelState, mode: OutputMode, loudness: f32, output: f32| {
@@ -7793,12 +8305,40 @@ fn the_output_mode_says_when_the_file_lacks_its_level() {
     };
     use OutputMode::{Calibrated, Normalized, Raw};
     let active = ModelState::Active;
-    assert!(shown(active, Normalized, f32::NAN, 8.0).contains("NORMALIZED (not in this file)"));
-    assert!(shown(active, Calibrated, -18.0, f32::NAN).contains("CALIBRATED (not in this file)"));
+    assert!(shown(active, Normalized, f32::NAN, 8.0).contains("(NAM-RS) (not in file)"));
+    assert!(shown(active, Calibrated, -18.0, f32::NAN).contains("CALIBRATED (not in file)"));
     assert!(!shown(active, Normalized, -18.0, f32::NAN).contains(MISSING));
     assert!(!shown(active, Calibrated, f32::NAN, 8.0).contains(MISSING));
     assert!(!shown(active, Raw, f32::NAN, f32::NAN).contains(MISSING));
     assert!(!shown(ModelState::None, Normalized, f32::NAN, f32::NAN).contains(MISSING));
+}
+
+/// Until the model is loaded again, there is no measurement to miss.
+#[test]
+fn the_output_mode_says_when_the_model_was_not_measured() {
+    let mut app = test_app();
+    app.page = Page::Amp;
+    app.engine.controls.set_output_mode(OutputMode::Measured);
+    app.engine.telemetry.set_model_state(ModelState::Active);
+    for (applied, loudness, expected) in [
+        (OutputMode::Normalized, f32::NAN, "NORMALIZED (NAM-TUI)"),
+        (OutputMode::Measured, -17.2, "NORMALIZED (NAM-TUI)"),
+        (
+            OutputMode::Measured,
+            f32::NAN,
+            "NORMALIZED (NAM-TUI) (not measured)",
+        ),
+    ] {
+        set_applied_gain_switches(&app, true, applied);
+        let measured = &app.engine.telemetry.model_measured_loudness;
+        measured.store(loudness.to_bits(), Ordering::Relaxed);
+        let text = render_size(&mut app, 120, 40);
+        let row = text.split('│').find(|cell| cell.contains("Output mode"));
+        assert_eq!(
+            row.expect("the row").trim(),
+            format!("Output mode      {expected}")
+        );
+    }
 }
 
 #[test]
@@ -7863,7 +8403,7 @@ fn load_preset_sets_both_model_gain_switches() {
     let preset_dir = TempDir::new("gain-preset");
     Settings {
         calibrate_input: false,
-        normalise_output: false,
+        output_mode: Some(OutputMode::Raw.into()),
         ..Settings::default()
     }
     .save_preset(Some(preset_dir.path()), "gains")
@@ -8175,12 +8715,27 @@ fn the_saved_settings_hold_the_whole_gate() {
         auto_max_ms: 750,
         depth_db: Some(-33.0),
         low_cut_hz: 70,
+        expander_threshold_db: -47.5,
+        expander_ratio: 4.2,
+        eco_threshold_db: -63.0,
+        after_input: true,
     };
     app.engine.controls.set_gate(&gate);
     let settings = app.current_settings();
     assert_eq!(settings.gate(), gate);
     let value = serde_json::to_value(&settings).expect("settings JSON");
     assert_eq!(value["gate_type"], "nam-tui");
+    for (kind, name) in [
+        (GateKind::NamRs, "nam-rs"),
+        (GateKind::Expander, "expander"),
+        (GateKind::Eco, "eco"),
+    ] {
+        app.engine.controls.set_gate_kind(kind);
+        let settings = app.current_settings();
+        assert_eq!(settings.gate().kind, kind);
+        let value = serde_json::to_value(&settings).expect("settings JSON");
+        assert_eq!(value["gate_type"], name);
+    }
     assert_eq!(value["gate_position"], "after-amp");
 }
 

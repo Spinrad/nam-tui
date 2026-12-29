@@ -84,7 +84,7 @@ pub(crate) const CLI_OPTIONS: &[CliOption] = &[
         "PATH",
         &["Initial cabinet IR; turns the cabinet on"],
     ),
-    live("--ir-dir", "DIR", &["Cabinet IR directory (repeatable)"]),
+    also_renders("--ir-dir", "DIR", &["Cabinet IR directory (repeatable)"]),
     also_renders(
         "--input-channel",
         "N",
@@ -96,6 +96,14 @@ pub(crate) const CLI_OPTIONS: &[CliOption] = &[
         &[
             "Your interface's input level at 0 dBFS, in dBu, for the",
             "model's input calibration ({min_dbu} to {max_dbu}, default: {dbu})",
+        ],
+    ),
+    also_renders(
+        "--layers",
+        "N",
+        &[
+            "Play the first N layers of the model only, or all (the",
+            "default); also with --bench",
         ],
     ),
     live(
@@ -212,6 +220,11 @@ pub(crate) const CLI_OPTIONS: &[CliOption] = &[
         "--trace-export",
         "PATH",
         &["Write a --trace file as Perfetto JSON to stdout"],
+    ),
+    live(
+        "--convert-namb",
+        "PATH",
+        &["Write the .nam model PATH as a .namb file next to it"],
     ),
     live(
         "--bench",

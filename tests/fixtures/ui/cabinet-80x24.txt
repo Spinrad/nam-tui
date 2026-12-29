@@ -11,9 +11,9 @@
 │ > IR               cab-4x12.wav                                              │|
 │   Cabinet          ON                                                        │|
 │   Normalize        PEAK                                                      │|
+│   Low cut          OFF                                                       │|
+│   High cut         OFF                                                       │|
 │   Remove           (press Enter)                                             │|
-│                                                                              │|
-│                                                                              │|
 │                                                                              │|
 │                                                                              │|
 └──────────────────────────────────────────────────────────────────────────────┘|

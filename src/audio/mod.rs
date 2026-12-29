@@ -15,12 +15,15 @@ pub mod engine;
 pub mod gate;
 #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
 pub mod noise;
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+pub mod output;
 pub mod probe;
 pub mod rate_check;
 pub mod trace;
 
 pub const MAX_BLOCK: u32 = 1024;
-/// Model buffers must cover 4x oversampling of the largest ALSA block.
+/// Model buffers must cover the largest ALSA block, resampled for a model at
+/// 176.4 kHz.
 pub const MAX_MODEL_BLOCK: u32 = MAX_BLOCK * 4;
 
 pub use engine::{run_engine, run_engine_with_probe};

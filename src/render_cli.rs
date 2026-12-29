@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use neural_amp_modeler_rs::common::params::AdaptiveComputeMode;
 
+use crate::audio::output::LimiterKind;
 use crate::cli::Config;
 use crate::error::{AppError, Result};
 use crate::nam::manager::quality_lock_ceiling;
@@ -66,6 +67,17 @@ pub fn load_render_preset(name: &str) -> Result<Settings> {
     }
 }
 
+/// What the command line starts from: the preset over the settings, except the
+/// level of the interface, which is no part of a sound.
+pub fn render_base(settings: &Settings, preset: &Settings) -> Config {
+    let mut base = Config::default();
+    settings.apply_to_config(&mut base);
+    let interface_dbu = base.interface_dbu;
+    preset.apply_to_config(&mut base);
+    base.interface_dbu = interface_dbu;
+    base
+}
+
 fn prepare_render(
     settings: &Settings,
     preset: Option<&Settings>,
@@ -100,7 +112,7 @@ fn prepare_render(
         config.initial_ir.clone()
     } else if let Some(preset) = preset {
         if preset.cab_enabled {
-            preset.ir.clone()
+            config.initial_ir.clone().or_else(|| preset.ir.clone())
         } else {
             None
         }
@@ -119,14 +131,21 @@ fn prepare_render(
         period: config.period,
         input_channel: config.input_channel,
         ir,
-        ir_normalize: config.ir_normalize,
+        ir_shape: config.ir_shape,
         oversample: effective.oversample,
+        layers: if config.cli_overrides.layers {
+            config.layers
+        } else {
+            effective.layers
+        },
         input_db: effective.input_db,
         output_db: effective.output_db,
         quality: quality_lock_ceiling(effective.quality, effective.quality_lock()),
         bypass: effective.bypass,
         gate: effective.gate(),
         activation_fast: effective.activation_fast,
+        dc_filter: settings.dc_filter,
+        limiter: settings.limiter(),
         calibrate_input: effective.calibrate_input && !config.raw_model_gains,
         output_mode: if config.raw_model_gains {
             OutputMode::Raw
@@ -182,8 +201,12 @@ pub fn run(config: &Config, settings: &Settings, preset: Option<&Settings>) -> R
     let report = render_wav(&prepared.options)?;
     if report.clipped > 0 {
         eprintln!(
-            "warning: {} output samples were clipped to ±1.0, as the live output would be",
-            report.clipped
+            "warning: {} output samples were {}, as the live output would be",
+            report.clipped,
+            match prepared.options.limiter {
+                LimiterKind::Off => "clipped to ±1.0",
+                _ => "above ±1.0 in front of the limiter",
+            }
         );
     }
     wav::write_float32_mono(&prepared.output, &report.output, RATE)
@@ -204,6 +227,11 @@ fn print_summary(prepared: &PreparedRender, report: &RenderReport) {
         report.frames, seconds, prepared.options.period, prepared.options.input_channel
     );
     println!("model: {}", prepared.options.model.display());
+    match (prepared.options.layers, report.layer_count) {
+        (0, _) => {}
+        (_, 0) => println!("layers: all, this model plays whole"),
+        (layers, count) => println!("layers: {} of {count}", layers.min(count)),
+    }
     println!("cabinet: {cabinet}");
     if prepared.options.raw_model_gains {
         println!("model gains: left out (--raw-model-gains)");
@@ -230,10 +258,14 @@ fn print_summary(prepared: &PreparedRender, report: &RenderReport) {
         f64::NEG_INFINITY
     };
     println!(
-        "output: {}, peak {:.1} dBFS, {} clipped samples",
+        "output: {}, peak {:.1} dBFS, {} {}",
         prepared.output.display(),
         peak_db,
-        report.clipped
+        report.clipped,
+        match prepared.options.limiter {
+            LimiterKind::Off => "clipped samples",
+            _ => "samples above 0 dBFS in front of the limiter",
+        }
     );
 }
 
@@ -282,7 +314,7 @@ mod tests {
         let mut base = Config::default();
         settings.apply_to_config(&mut base);
         if let Some(preset) = preset {
-            preset.apply_to_config(&mut base);
+            base = render_base(settings, preset);
         }
         match parse_from_with_base(args.into_iter().map(OsString::from), base).expect("parse") {
             ParseOutcome::Run(config) => config,
@@ -906,18 +938,17 @@ mod tests {
         let settings = Settings {
             model: Some(fixture("metadata_control.nam")),
             calibrate_input: false,
-            normalise_output: true,
             ..Settings::default()
         };
         let config = parsed(&settings, None, render_args(&[]));
         let prepared = prepare_render(&settings, None, &config).expect("settings switches");
         assert!(!prepared.options.calibrate_input);
-        assert_eq!(prepared.options.output_mode, OutputMode::Normalized);
+        assert_eq!(prepared.options.output_mode, OutputMode::Measured);
 
         let preset = Settings {
             model: Some(fixture("metadata_control.nam")),
             calibrate_input: true,
-            normalise_output: false,
+            output_mode: Some(OutputMode::Raw.into()),
             ..Settings::default()
         };
         let config = parsed(&settings, Some(&preset), render_args(&[]));
@@ -937,7 +968,51 @@ mod tests {
     }
 
     #[test]
-    fn interface_level_comes_from_settings_preset_and_command_line() {
+    fn the_output_steps_come_from_the_settings_not_from_the_preset() {
+        let preset = Settings {
+            model: Some(fixture("metadata_control.nam")),
+            ..Settings::default()
+        };
+        let settings = Settings {
+            dc_filter: true,
+            limiter: LimiterKind::Soft.into(),
+            ..preset.clone()
+        };
+        for (settings, preset, expected) in [
+            (&settings, None, (true, LimiterKind::Soft)),
+            (&settings, Some(&preset), (true, LimiterKind::Soft)),
+            (&preset, Some(&settings), (false, LimiterKind::Off)),
+        ] {
+            let config = parsed(settings, preset, render_args(&[]));
+            let options = prepare_render(settings, preset, &config)
+                .expect("prepared")
+                .options;
+            assert_eq!((options.dc_filter, options.limiter), expected);
+        }
+    }
+
+    #[test]
+    fn layers_come_from_the_command_line_then_from_the_sound() {
+        let with = |layers| Settings {
+            model: Some(fixture("a2.nam")),
+            layers,
+            ..Settings::default()
+        };
+        let (settings, preset) = (with(4), with(9));
+        for (preset, arguments, expected) in [
+            (None, &[][..], 4),
+            (Some(&preset), &[][..], 9),
+            (Some(&preset), &["--layers", "2"][..], 2),
+            (Some(&preset), &["--layers", "all"][..], 0),
+        ] {
+            let config = parsed(&settings, preset, render_args(arguments));
+            let prepared = prepare_render(&settings, preset, &config).expect("prepared");
+            assert_eq!(prepared.options.layers, expected, "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn interface_level_comes_from_the_settings_or_the_command_line() {
         let settings = Settings {
             model: Some(fixture("metadata_control.nam")),
             interface_dbu: 15.0,
@@ -954,7 +1029,7 @@ mod tests {
         };
         let config = parsed(&settings, Some(&preset), render_args(&[]));
         let prepared = prepare_render(&settings, Some(&preset), &config).expect("preset level");
-        assert_eq!(prepared.options.interface_dbu, 18.5);
+        assert_eq!(prepared.options.interface_dbu, 15.0);
 
         let config = parsed(
             &settings,

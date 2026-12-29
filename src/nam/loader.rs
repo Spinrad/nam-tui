@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use neural_amp_modeler_rs::dsp::oversample::{OversampleEngine, OversampleFactor};
+use neural_amp_modeler_rs::dsp::oversample::{OversampleFactor, SriModelBank};
 use neural_amp_modeler_rs::dsp::resampler::NamResampler;
 use neural_amp_modeler_rs::loader::nam_json::NamMetadata;
 use neural_amp_modeler_rs::loader::{peek_metadata, DEFAULT_METADATA_PEEK_BYTES};
@@ -22,11 +22,13 @@ use neural_amp_modeler_rs::models::{NamModel, StaticModel};
 use neural_amp_modeler_rs::prelude::*;
 
 use crate::models;
+use crate::nam::convert::Fillers;
+use crate::nam::layers;
 use crate::nam::model::{
     DeclaredFacts, FixedText, LoadOutcome, LoadRequest, LoadedNam, ModelFacts, TrainingDelay,
     TrainingDelayWarnings,
 };
-use crate::nam::DEFAULT_INTERFACE_DBU;
+use crate::nam::{loudness, OutputMode, DEFAULT_INTERFACE_DBU};
 use crate::shared::{lock, EngineShared, LoaderQueues};
 use crate::text::clean_text;
 
@@ -311,7 +313,7 @@ impl RateNode {
 /// True when no part of this `.nam` file declares a sample rate, so nam-rs
 /// assumed 48 kHz. nam-rs does not report it, hence this second read of the
 /// file. A file that cannot be read this way gives no warning.
-fn rate_is_assumed(json: &[u8]) -> bool {
+pub(super) fn rate_is_assumed(json: &[u8]) -> bool {
     serde_json::from_slice::<RateNode>(json).is_ok_and(|node| !node.declares_a_rate())
 }
 
@@ -349,8 +351,11 @@ pub(crate) fn build_model_facts(
     } else {
         FixedText::from_text("")
     };
-    // The header of a `.namb` file always holds a rate.
-    let rate_assumed = !is_namb && std::fs::read(path).is_ok_and(|bytes| rate_is_assumed(&bytes));
+    let rate_assumed = if is_namb {
+        Fillers::read(path).rate
+    } else {
+        std::fs::read(path).is_ok_and(|bytes| rate_is_assumed(&bytes))
+    };
     ModelFacts {
         has_metadata: declared.has_metadata,
         name: declared.name,
@@ -379,6 +384,11 @@ pub(crate) fn build_model_facts(
         // `load_model_blocking` clears the flags a request turned off.
         calibrate_input: true,
         output_mode: OutputMode::Normalized,
+        measured_loudness: None,
+        oversample: 0,
+        layers: 0,
+        layer_count: 0,
+        memory_bytes: 0,
         interface_dbu: DEFAULT_INTERFACE_DBU,
     }
 }
@@ -393,7 +403,7 @@ fn split_prewarm(
     model.set_prewarm_on_reset(false);
     let reset = model.reset(rate, max_block);
     model.set_prewarm_on_reset(previous);
-    reset.map_err(|error| format!("model initialization: {error:#}"))?;
+    reset.map_err(|error| format!("model initialization: {error}"))?;
 
     model.prewarm_reset();
     let total = model.prewarm_samples().max(1);
@@ -438,8 +448,46 @@ fn load_one(
     load_model_blocking(system, engine, request, rate, max_block)
 }
 
+/// Applies the quality to a slimmable model, off real time.
+fn at_quality(
+    mut model: Box<StaticModel>,
+    quality: f32,
+    max_block: usize,
+) -> Result<Box<StaticModel>, String> {
+    // At once: a container would otherwise fade to its new size while it plays,
+    // and the reset that comes next would cancel that.
+    model
+        .set_slimmable_size_immediate(quality)
+        .map_err(|error| format!("applying the quality: {error}"))?;
+    if matches!(model.as_ref(), StaticModel::WavenetDyn(_)) {
+        // WavenetDyn stages the request; the off-RT rebuild applies it.
+        let mut slot = Some(model);
+        // `false` means that no rebuild was needed: the model already has the
+        // widths of the requested quality.  For a model that loaded, the engine's
+        // failure paths cannot be reached (NeuralAmpModeler-rs 5.0.0,
+        // models/slicing.rs, try_slimmable_rebuild_single); the test
+        // `slimmable_wavenet_plays_the_widths_of_the_requested_quality` checks the widths the delivered model plays.
+        let rebuilt = try_slimmable_rebuild_from_pending(
+            &mut slot,
+            Some(max_block),
+            &mut |old| drop(old),
+            &mut || {},
+        );
+        debug_assert!(
+            rebuilt
+                || slot.as_ref().is_some_and(|model| matches!(
+                    model.as_ref(),
+                    StaticModel::WavenetDyn(w) if w.pending_slim_channel().is_some()
+                )),
+            "a WavenetDyn that did not rebuild keeps its staged request"
+        );
+        model = slot.expect("model should still be present");
+    }
+    Ok(model)
+}
+
 /// Loads a model synchronously, with the same prewarm, resampler, slimmable
-/// quality, cost measurement and oversampling engines the loader thread
+/// quality, cost measurement and oversampled copies the loader thread
 /// delivers.  The loader thread calls this through [`load_one`]; the offline
 /// renderer calls it directly on the thread that processes the file.
 #[expect(
@@ -459,15 +507,14 @@ pub(crate) fn load_model_blocking(
         Err(error) => return LoadOutcome::failed(request.kind, &error.to_string()),
     };
 
-    let mut pair = match load_and_build_model(
-        &path,
-        system,
-        false,
-        LoadOptions::new().with_prewarm(Some(false)),
-    ) {
-        Ok(pair) => pair,
+    let layers = request.layers;
+    let layers::Layered {
+        mut pair,
+        total: layer_count,
+    } = match layers::load(&path, system, layers, PrewarmPolicy::SkipInitial) {
+        Ok(layered) => layered,
         Err(error) => {
-            return LoadOutcome::failed(request.kind, &format!("loading failed: {error:#}"))
+            return LoadOutcome::failed(request.kind, &format!("loading failed: {error}"))
         }
     };
 
@@ -481,23 +528,24 @@ pub(crate) fn load_model_blocking(
             ModelCalibrationMeta::from_loaded_model(&pair),
             true,
             interface_dbu,
-            OutputMode::Raw,
+            OutputMode::Raw.engine(),
         )
         .input_mult;
     }
     match output_mode {
-        // The multiplier nam-rs computed.
-        OutputMode::Normalized => {}
-        OutputMode::Raw => pair.output_mult_adj = 1.0,
+        // `Measured` waits for a model that is ready to play.
+        OutputMode::Raw | OutputMode::Measured => pair.output_mult_adj = 1.0,
         OutputMode::Calibrated => {
             pair.output_mult_adj = compute_calibration_gains(
                 ModelCalibrationMeta::from_loaded_model(&pair),
                 calibrate_input,
                 interface_dbu,
-                output_mode,
+                output_mode.engine(),
             )
             .output_mult;
         }
+        // The multiplier nam-rs computed.
+        OutputMode::Normalized => {}
     }
     // The `||` mutation is equivalent: the pair multipliers are finite for every model that reaches this check, so the branch is unreachable.
     if !pair.input_mult_adj.is_finite() || !pair.output_mult_adj.is_finite() {
@@ -533,11 +581,12 @@ pub(crate) fn load_model_blocking(
         );
     }
 
+    layers::limit(&mut model, layers);
     let max_block = max_block as usize;
     if let Err(error) = model.set_max_buffer_size(max_block) {
         return LoadOutcome::failed(
             request.kind,
-            &format!("allocating the model buffer: {error:#}"),
+            &format!("allocating the model buffer: {error}"),
         );
     }
     let resampled_capacity =
@@ -554,7 +603,7 @@ pub(crate) fn load_model_blocking(
     let mut resampler = if pair.sample_rate == rate {
         None
     } else {
-        match NamResampler::new_simple(rate, pair.sample_rate) {
+        match NamResampler::new(rate, pair.sample_rate) {
             Ok(resampler) => Some(resampler),
             Err(error) => {
                 return LoadOutcome::failed(
@@ -573,7 +622,7 @@ pub(crate) fn load_model_blocking(
     let resampler_latency_frames = if let Some(resampler) = resampler.as_mut() {
         let measured = crate::audio::align::measure_resampler_delay(resampler, rate);
         resampler.reset();
-        let fallback = resampler.latency_samples(rate);
+        let fallback = resampler.latency_samples();
         crate::audio::align::resampler_latency_or_log(engine, measured, fallback)
     } else {
         0
@@ -582,6 +631,23 @@ pub(crate) fn load_model_blocking(
     if let Err(error) = split_prewarm(&mut model, pair.sample_rate, max_block, engine) {
         return LoadOutcome::failed(request.kind, &error);
     }
+
+    // Before the quality is applied: a model keeps its gain at every quality.
+    // The reset that follows the cost measurement clears what this one leaves.
+    let measured_loudness = if output_mode == OutputMode::Measured {
+        let input_gain = pair.input_mult_adj;
+        let known = &engine.measured_loudness;
+        let loudness = known.get_or(&path, input_gain, layers, || {
+            loudness::measure(&mut model, resampler.as_mut(), input_gain)
+        });
+        if let Some(resampler) = resampler.as_mut() {
+            resampler.reset();
+        }
+        pair.output_mult_adj = loudness.map_or(1.0, |loudness| loudness.gain);
+        loudness.map(|loudness| loudness.db)
+    } else {
+        None
+    };
 
     let breakpoints = model.slimmable_breakpoints();
     let supports_quality = !breakpoints.is_empty()
@@ -592,31 +658,11 @@ pub(crate) fn load_model_blocking(
     let quality_steps = breakpoints.len();
     let quality = request.quality.clamp(0.0, 1.0);
     if supports_quality {
-        model.set_slimmable_size(quality, None);
-        if matches!(model.as_ref(), StaticModel::WavenetDyn(_)) {
-            // WavenetDyn stages the request; the off-RT rebuild applies it.
-            let mut slot = Some(model);
-            // `false` means that no rebuild was needed: the model already has the
-            // widths of the requested quality.  For a model that loaded, the engine's
-            // failure paths cannot be reached (NeuralAmpModeler-rs 4.0.0,
-            // models/slicing.rs, try_slimmable_rebuild_single); the test
-            // `slimmable_wavenet_plays_the_widths_of_the_requested_quality` checks the widths the delivered model plays.
-            let rebuilt = try_slimmable_rebuild_from_pending(
-                &mut slot,
-                Some(max_block),
-                &mut |old| drop(old),
-                &mut || {},
-            );
-            debug_assert!(
-                rebuilt
-                    || slot.as_ref().is_some_and(|model| matches!(
-                        model.as_ref(),
-                        StaticModel::WavenetDyn(w) if w.pending_slim_channel().is_some()
-                    )),
-                "a WavenetDyn that did not rebuild keeps its staged request"
-            );
-            model = slot.expect("model should still be present");
-        }
+        model = match at_quality(model, quality, max_block) {
+            Ok(model) => model,
+            Err(error) => return LoadOutcome::failed(request.kind, &error),
+        };
+        layers::limit(&mut model, layers);
     }
 
     // Off-RT cost estimate used by the UI.  The measurement restores the
@@ -637,33 +683,68 @@ pub(crate) fn load_model_blocking(
     } else {
         (Vec::new(), 0)
     };
-    let os_x2 = match OversampleEngine::new(OversampleFactor::X2, crate::audio::MAX_BLOCK as usize)
-    {
-        Ok(engine) => Box::new(engine),
-        Err(error) => {
-            return LoadOutcome::failed(request.kind, &format!("oversampling 2x: {error}"))
-        }
+    // Aliasing comes from the distortion: a linear model has none.
+    let factor = match request.oversample {
+        1 => OversampleFactor::X2,
+        2 => OversampleFactor::X4,
+        _ => OversampleFactor::Off,
     };
-    let os_x4 = match OversampleEngine::new(OversampleFactor::X4, crate::audio::MAX_BLOCK as usize)
+    let oversampled = if factor == OversampleFactor::Off
+        || resampler.is_some()
+        || matches!(model.as_ref(), StaticModel::Linear(_))
     {
-        Ok(engine) => Box::new(engine),
-        Err(error) => {
-            return LoadOutcome::failed(request.kind, &format!("oversampling 4x: {error}"))
+        None
+    } else {
+        let copy = || {
+            let mut model = layers::load(&path, system, layers, PrewarmPolicy::SkipInitial)?
+                .pair
+                .model_l
+                .take()
+                .ok_or("the model has no channels")?;
+            model
+                .set_max_buffer_size(max_block)
+                .map_err(|error| error.to_string())?;
+            if supports_quality {
+                model = at_quality(model, quality, max_block)?;
+            }
+            layers::limit(&mut model, layers);
+            split_prewarm(&mut model, pair.sample_rate, max_block, engine)?;
+            Ok(*model)
+        };
+        let bank = (0..factor.multiplier())
+            .map(|_| copy())
+            .collect::<Result<Vec<_>, String>>()
+            .and_then(|copies| {
+                SriModelBank::from_models(factor, crate::audio::MAX_BLOCK as usize, copies)
+                    .map_err(|error| error.to_string())
+            });
+        match bank {
+            Ok(bank) => Some(Box::new(bank)),
+            Err(error) => {
+                return LoadOutcome::failed(request.kind, &format!("oversampling: {error}"))
+            }
         }
     };
     let dispatch_profile = crate::nam::model::dispatch_profile(&model);
     let mut facts = build_model_facts(&pair, &path, quality_steps);
     facts.calibrate_input = calibrate_input;
     facts.output_mode = output_mode;
+    facts.measured_loudness = measured_loudness;
+    facts.oversample = request.oversample;
+    facts.layers = layers;
+    facts.layer_count = layer_count;
+    // The heap, and the model itself, which holds the weights of an LSTM.
+    let copies = oversampled.as_ref().map_or(0, |bank| {
+        bank.memory_bytes() + factor.multiplier() * model.memory_footprint()
+    });
+    facts.memory_bytes = (model.memory_footprint() + model.memory_bytes() + copies) as u64;
     facts.interface_dbu = interface_dbu;
     LoadOutcome::Loaded(Box::new(LoadedNam {
         model,
         sample_rate: pair.sample_rate,
         resampler,
         resampler_latency_frames,
-        os_x2,
-        os_x4,
-        os_factor: 0,
+        oversampled,
         resample_carry,
         resample_carry_len,
         path: request.path,
@@ -714,6 +795,140 @@ mod facts_tests {
 
     fn text(value: &FixedText) -> String {
         value.display()
+    }
+
+    fn load_oversampled(name: &str, quality: f32, oversample: u8) -> Box<LoadedNam> {
+        load_with(name, quality, oversample, 0)
+    }
+
+    fn load_with(name: &str, quality: f32, oversample: u8, layers: u8) -> Box<LoadedNam> {
+        let engine = EngineShared::new();
+        engine.loader_running.store(true, Ordering::Release);
+        let request = LoadRequest {
+            path: crate::ipc::ModelPath::from_path(&fixture(name)).expect("path"),
+            quality,
+            kind: crate::nam::LoadKind::User,
+            calibrate_input: true,
+            output_mode: OutputMode::Raw,
+            interface_dbu: 12.0,
+            oversample,
+            layers,
+        };
+        let block = crate::audio::MAX_MODEL_BLOCK;
+        match load_model_blocking(&SystemSnapshot::capture(), &engine, request, 48_000, block) {
+            LoadOutcome::Loaded(loaded) => loaded,
+            LoadOutcome::Failed { message, .. } => panic!("{name}: {}", message.display()),
+        }
+    }
+
+    #[test]
+    fn only_a_model_that_can_alias_is_oversampled() {
+        let resampled =
+            std::env::temp_dir().join(format!("nam-tui-lstm-44100-{}.nam", std::process::id()));
+        let lstm = std::fs::read_to_string(fixture("lstm_small.nam")).expect("model");
+        let at_44100 = lstm.replace("\"sample_rate\": 48000", "\"sample_rate\": 44100");
+        assert_ne!(lstm, at_44100);
+        std::fs::write(&resampled, at_44100).expect("temp model");
+        for (name, asked, plays, latency) in [
+            ("wavenet_small.nam", 0, 0, 0),
+            ("wavenet_small.nam", 1, 1, 12),
+            ("wavenet_small.nam", 2, 2, 18),
+            ("lstm_small.nam", 1, 1, 12),
+            ("linear.nam", 2, 0, 0),
+            (resampled.to_str().expect("path"), 2, 0, 0),
+        ] {
+            let model = load_oversampled(name, 1.0, asked);
+            assert_eq!(model.oversample(), plays, "{name} at {asked}");
+            assert_eq!(model.oversampled.is_some(), plays != 0, "{name} at {asked}");
+            assert_eq!(model.oversample_latency(), latency, "{name} at {asked}");
+            // What was asked for, or the interface would load it again forever.
+            assert_eq!(model.facts.oversample, asked, "{name} at {asked}");
+        }
+        std::fs::remove_file(resampled).expect("cleanup");
+    }
+
+    /// The weights of an LSTM are in the model itself, not on the heap.
+    #[test]
+    fn an_lstm_takes_memory_too() {
+        let [plain, copies] = [0, 1].map(|x| {
+            load_oversampled("lstm_small.nam", 1.0, x)
+                .facts
+                .memory_bytes
+        });
+        assert!(plain > 100, "{plain}");
+        assert!(copies > 3 * plain, "{copies}");
+    }
+
+    /// The quality builds some models again, with all their layers: the number
+    /// asked for must still hold, in the model and in its oversampled copies.
+    #[test]
+    fn the_layers_hold_at_every_quality_and_when_oversampled() {
+        for name in ["slimmable_wavenet.nam", "wavenet_small.nam", "a2.nam"] {
+            let play = |quality: f32, oversample: u8, layers: u8| {
+                let mut model = load_with(name, quality, oversample, layers);
+                assert_eq!(model.facts.layers, layers, "{name}");
+                assert!(model.facts.layer_count >= 2, "{name}");
+                let copies = u64::from([1u8, 3, 5][usize::from(oversample)]);
+                assert!(model.facts.memory_bytes > copies * 10_000, "{name}");
+                let input: Vec<f32> = (0..9_600).map(|n| 0.2 * (n as f32 * 0.03).sin()).collect();
+                let mut output = vec![0.0; input.len()];
+                for (input, output) in input.chunks(480).zip(output.chunks_mut(480)) {
+                    match model.oversampled.as_mut() {
+                        Some(bank) => {
+                            bank.process(input, output, None);
+                        }
+                        None => model.model.process(input, output),
+                    }
+                }
+                output
+            };
+            let distance = |a: &[f32], b: &[f32], lag: usize| {
+                let both = a[4_800..9_500].iter().zip(&b[4_800 + lag..]);
+                both.map(|(a, b)| (a - b).powi(2)).sum::<f32>()
+            };
+            for quality in [0.0, 1.0] {
+                let (one, all) = (play(quality, 0, 1), play(quality, 0, 0));
+                assert_ne!(one, all, "{name} at {quality}");
+                let copies = play(quality, 1, 1);
+                let (same, other) = (distance(&one, &copies, 12), distance(&all, &copies, 12));
+                assert!(
+                    same < 0.01 * other,
+                    "{name} at {quality}: {same} vs {other}"
+                );
+            }
+        }
+    }
+
+    /// Every copy plays at the quality of the request.
+    #[test]
+    fn the_quality_reaches_the_oversampled_copies() {
+        for name in ["slimmable_container.nam", "slimmable_wavenet.nam"] {
+            let play = |quality: f32, oversample: u8| {
+                let mut model = load_oversampled(name, quality, oversample);
+                let input: Vec<f32> = (0..4_800).map(|n| 0.2 * (n as f32 * 0.03).sin()).collect();
+                let mut output = vec![0.0; input.len()];
+                for (input, output) in input.chunks(480).zip(output.chunks_mut(480)) {
+                    match model.oversampled.as_mut() {
+                        Some(bank) => {
+                            bank.process(input, output, None);
+                        }
+                        None => model.model.process(input, output),
+                    }
+                }
+                output
+            };
+            let distance = |a: &[f32], b: &[f32], lag: usize| {
+                a[2_400..4_700]
+                    .iter()
+                    .zip(&b[2_400 + lag..])
+                    .map(|(a, b)| (a - b).powi(2))
+                    .sum::<f32>()
+            };
+            let [low, high] = [0.0, 1.0].map(|quality| play(quality, 0));
+            let copies = play(0.0, 1);
+            let (same, other) = (distance(&low, &copies, 12), distance(&high, &copies, 12));
+            assert!(same < 0.01 * other, "{name}: {same} vs {other}");
+        }
     }
 
     #[test]
@@ -802,9 +1017,11 @@ mod facts_tests {
 
     #[test]
     fn model_gain_switches_choose_each_calibration_multiplier() {
-        const INPUT_ADJ: f32 = f32::from_bits(0x3f80_000c);
-        const OUTPUT_ADJ: f32 = f32::from_bits(0x3f87_95a1);
-        let path = fixture("metadata_control.nam");
+        // The file declares 18.3 dBu at the input, 12.3 dBu at the output and a
+        // loudness of -20.02 dB: with an interface at 12 dBu, no gain is 0 dB,
+        // so a gain left out shows.
+        let gain = |db: f64| 10.0f64.powf(db / 20.0) as f32;
+        let path = fixture("wavenet_small.nam");
         let system = SystemSnapshot::capture();
         for (calibrate_input, output_mode) in [
             (true, OutputMode::Normalized),
@@ -823,6 +1040,8 @@ mod facts_tests {
                 calibrate_input,
                 output_mode,
                 interface_dbu: 12.0,
+                oversample: 0,
+                layers: 0,
             };
             let outcome = load_model_blocking(
                 &system,
@@ -832,36 +1051,38 @@ mod facts_tests {
                 crate::audio::MAX_MODEL_BLOCK,
             );
             let LoadOutcome::Loaded(loaded) = outcome else {
-                panic!("metadata_control.nam did not load");
+                panic!("wavenet_small.nam did not load");
             };
-            let expected_input = if calibrate_input { INPUT_ADJ } else { 1.0 };
+            let expected_input = if calibrate_input {
+                gain(12.0 - 18.3)
+            } else {
+                1.0
+            };
             let expected_output = match output_mode {
-                OutputMode::Normalized => OUTPUT_ADJ,
                 OutputMode::Raw => 1.0,
-                // The file declares 8 dBu at the output, 4 dB under the interface.
-                OutputMode::Calibrated => 10.0f64.powf(-4.0 / 20.0) as f32,
+                OutputMode::Calibrated => gain(12.3 - 12.0),
+                _ => gain(-18.0 + 20.020_729_064_941_406),
             };
             let context = format!("calibrate {calibrate_input}, output {output_mode}");
-            assert_eq!(
-                loaded.input_mult_adj.to_bits(),
-                expected_input.to_bits(),
-                "{context}: input"
-            );
-            assert_eq!(
-                loaded.output_mult_adj.to_bits(),
-                expected_output.to_bits(),
-                "{context}: output"
-            );
+            for (name, actual, expected) in [
+                ("input", loaded.input_mult_adj, expected_input),
+                ("output", loaded.output_mult_adj, expected_output),
+            ] {
+                assert!(
+                    (actual - expected).abs() <= 5.0e-7 * expected,
+                    "{context}: {name} {actual} != {expected}"
+                );
+            }
             assert_eq!(loaded.calibrate_input, calibrate_input, "{context}: flag");
             assert_eq!(loaded.output_mode, output_mode, "{context}: flag");
             assert_eq!(
                 loaded.facts.input_mult_adj.to_bits(),
-                expected_input.to_bits(),
+                loaded.input_mult_adj.to_bits(),
                 "{context}: facts input"
             );
             assert_eq!(
                 loaded.facts.output_mult_adj.to_bits(),
-                expected_output.to_bits(),
+                loaded.output_mult_adj.to_bits(),
                 "{context}: facts output"
             );
             assert_eq!(
@@ -896,6 +1117,8 @@ mod facts_tests {
                 calibrate_input,
                 output_mode: OutputMode::Calibrated,
                 interface_dbu,
+                oversample: 0,
+                layers: 0,
             };
             let max_block = crate::audio::MAX_MODEL_BLOCK;
             let LoadOutcome::Loaded(loaded) =
@@ -923,6 +1146,8 @@ mod facts_tests {
                 calibrate_input,
                 output_mode: OutputMode::Normalized,
                 interface_dbu,
+                oversample: 0,
+                layers: 0,
             };
             match load_model_blocking(
                 &system,
@@ -1254,6 +1479,8 @@ mod loader_thread_tests {
             calibrate_input: true,
             output_mode: OutputMode::Normalized,
             interface_dbu: 12.0,
+            oversample: 0,
+            layers: 0,
         }
     }
 
