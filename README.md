@@ -1,6 +1,6 @@
 # nam-tui
 
-**Minimal TUI for NeuralAmpModeler-rs, straight to ALSA.**
+**Guitar amp modeler in a Linux terminal.**
 *Chasing latency with an army of bots and zero illusions.*
 
 [![CI](https://github.com/Spinrad/nam-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/Spinrad/nam-tui/actions/workflows/ci.yml)
@@ -8,14 +8,19 @@
 [![Stable: 0.3.0](https://img.shields.io/badge/stable-0.3.0-brightgreen.svg)](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0)
 [![Pre-release: 0.4.0-dev.5](https://img.shields.io/badge/pre--release-0.4.0--dev.5-orange.svg)](https://github.com/Spinrad/nam-tui/releases/tag/v0.4.0-dev.5)
 
-nam-tui plays [Neural Amp
-Modeler](https://github.com/sdatkinson/neural-amp-modeler) models in a Linux
-terminal. It runs the
-[NeuralAmpModeler-rs](https://github.com/fabiohl/NeuralAmpModeler-rs) engine on a
-real-time thread and talks to the sound card directly through ALSA (`hw:`), with
-no JACK, PipeWire or PulseAudio in between. The goal is a small, measurable
-guitar processor that exposes the engine's options and the Linux real-time
-settings around it.
+nam-tui plays [NAM](https://github.com/sdatkinson/neural-amp-modeler) captures of
+real amps straight to ALSA, with deep control over the NAM engine and the
+real-time audio side of Linux, plus a few homemade tools.
+
+The engine is [NeuralAmpModeler-rs](https://github.com/fabiohl/NeuralAmpModeler-rs),
+and nearly everything it lets you choose [is a setting here](docs/options.md).
+nam-tui opens the sound card itself (`hw:`), with no JACK, PipeWire or PulseAudio
+in between, and lets you pick the period, the priority and the CPU of its audio
+thread. It also tells you what your kernel gets wrong, whether you asked or not.
+
+The homemade part: our own noise gate, a threshold that sets itself just above
+your noise, amps measured so that they play at the same level, a latency test
+with real cables, a benchmark, and a trace of where the time goes.
 
 nam-tui is a learning project: a way to understand real-time audio, Linux
 scheduling, Neural Amp Modeler and Rust by building a guitar processor that aims
@@ -49,12 +54,15 @@ page](https://github.com/Spinrad/nam-tui/releases).
 
 ## Screenshots
 
+Taken with 0.3.0. The 0.4 betas have more settings, and an explanation for each;
+[every page as text](docs/screenshot.txt) shows the current ones.
+
 ![The Amp page: the model, ALSA settings and counters in the header, levels and DSP load on the left, gains, quality, model calibration and interface level on the right](docs/screenshots/amp.png)
 
 <details>
 <summary>More screenshots</summary>
 
-**DSP**: the noise gates, activation, oversampling and adaptive quality.
+**DSP**: the noise gate, activation, oversampling and adaptive quality.
 
 ![The DSP page](docs/screenshots/dsp.png)
 
@@ -87,9 +95,6 @@ here on a machine set up for it.
 
 ![The file browser](docs/screenshots/browser.png)
 
-Every page is also available as plain text in
-[docs/screenshot.txt](docs/screenshot.txt).
-
 </details>
 
 ## What it does
@@ -109,7 +114,8 @@ Every page is also available as plain text in
   between you and low latency. Spoiler: usually the kernel.
 - [Measures](docs/measure.md) instead of guessing: `--find-settings` finds the
   smallest period your card keeps, `--measure-latency` times the whole path with
-  two cables, `--trace` shows where each block's time goes.
+  two cables, `--bench` times a model without a card, `--trace` shows where
+  each block's time goes.
 - [Renders a WAV file](docs/render.md) through the same chain, without a sound
   card.
 - Works in a desktop terminal and on the Linux console, from 60 × 18, and

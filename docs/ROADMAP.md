@@ -7,8 +7,8 @@ measured, clean and documented, not on a date.
 
 ## Goal
 
-A minimal terminal front end for NeuralAmpModeler-rs that exposes **every**
-engine option and the Linux real-time tuning around it (scheduling, CPU
+A guitar amp modeler in a Linux terminal that exposes **every** option of
+NeuralAmpModeler-rs and the Linux real-time tuning around it (scheduling, CPU
 isolation, IRQ thread priorities), measures what each of them really changes,
 and eventually runs on embedded hardware.
 
