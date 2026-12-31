@@ -1,0 +1,9 @@
+<figure class="wake">
+<figcaption>Three periods of 32 frames, carried by URBs of 12</figcaption>
+<div role="img" aria-label="Eight URBs of 12 frames. The periods end after 32, 64 and 96 frames, but the driver announces them at the end of a URB, after 36, 72 and 96 frames: 750, 750 and 500 microseconds apart.">
+<div class="ends"><span>32</span><span>64</span><span>96</span></div>
+<div class="urbs"><i>12</i><i>12</i><i>12</i><i class="d">12</i><i class="d">12</i><i class="d">12</i><i>12</i><i>12</i></div>
+<div class="gaps"><span>750 µs</span><span>750 µs</span><span>500 µs</span></div>
+</div>
+<p class="note">Above, the frames where each period ends. Below, the time between two wake-ups of the audio thread: a period can only be announced at the end of a URB.</p>
+</figure>

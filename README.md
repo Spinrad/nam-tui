@@ -3,8 +3,8 @@
 Served from this branch by GitHub Pages. nam-tui itself is on the
 [main branch](https://github.com/Spinrad/nam-tui).
 
-- `index.html`, at <https://spinrad.github.io/nam-tui/>, leads to the project on
-  GitHub.
+- `index.html`, `notebook/` and `_posts/`: the home page and the notebook, built by
+  GitHub Pages with Jekyll. A note is a Markdown file in `_posts/`.
 - `listen/`, at <https://spinrad.github.io/nam-tui/listen/>: Inside an amp model.
   One page with no dependency. No model runs in it: its sounds and figures were
   written in advance by `tools/build.py`.

@@ -1,0 +1,20 @@
+title: nam-tui
+description: Guitar amp modeler in a Linux terminal.
+url: https://spinrad.github.io
+baseurl: /nam-tui
+author: Spinrad
+theme: null
+permalink: /notebook/:title/
+plugins:
+  - jekyll-feed
+feed:
+  path: notebook/feed.xml
+  excerpt_only: true
+# The files that were here before Jekyll are served as they are.
+optional_front_matter:
+  enabled: false
+titles_from_headings:
+  enabled: false
+defaults:
+  - scope: { path: "", type: posts }
+    values: { layout: post }

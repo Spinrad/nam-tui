@@ -1,0 +1,16 @@
+---
+layout: default
+title: Notebook
+description: What we measure on nam-tui, how, and what the figures leave out.
+---
+<h1>Notebook</h1>
+<p class="lead">{{ page.description }} <a href="{{ '/notebook/feed.xml' | relative_url }}">Atom feed</a></p>
+<ul class="posts">
+{% for post in site.posts %}
+<li>
+<time datetime="{{ post.date | date_to_xmlschema }}">{{ post.date | date: "%B %-d, %Y" }}</time>
+<div><h2><a href="{{ post.url | relative_url }}">{{ post.title | escape }}</a></h2>
+<p>{{ post.description | escape }}</p></div>
+</li>
+{% endfor %}
+</ul>

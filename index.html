@@ -1,13 +1,38 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>nam-tui</title>
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="refresh" content="0;url=https://github.com/Spinrad/nam-tui">
-<style>:root{color-scheme:light dark}body{font:16px/1.6 system-ui,sans-serif;max-width:40em;margin:15vh auto;padding:0 16px}</style>
-</head>
-<body>
-<p>nam-tui lives on <a href="https://github.com/Spinrad/nam-tui">GitHub</a>. You can also <a href="listen/">look and listen inside an amp model</a>.</p>
-</body>
-</html>
+---
+layout: default
+description: Guitar amp modeler in a Linux terminal. Plays NAM captures straight to ALSA.
+---
+<h1>Guitar amp modeler in a Linux terminal.</h1>
+<p class="lead">Plays NAM captures straight to ALSA, with deep control over the NAM engine and the real-time audio side of Linux, plus a few homemade tools. Chasing latency with an army of bots and zero illusions.</p>
+<figure class="screen">
+<img src="{{ '/assets/amp.png' | relative_url }}" width="1356" height="722" alt="The Amp page of nam-tui: model, ALSA settings and counters at the top, levels and DSP load on the left, settings on the right">
+<figcaption>nam-tui 0.3.0 at 32 frames. This version counts one block too many in <code>Lat</code>.</figcaption>
+</figure>
+<div class="two">
+<section>
+<h2>Notebook</h2>
+{% for post in site.posts limit: 5 %}
+<h3><a href="{{ post.url | relative_url }}">{{ post.title | escape }}</a></h3>
+<p>{{ post.description | escape }}</p>
+<p class="date"><time datetime="{{ post.date | date_to_xmlschema }}">{{ post.date | date: "%B %-d, %Y" }}</time></p>
+{% endfor %}
+</section>
+<section>
+<h2>Get nam-tui</h2>
+<p>An experimental personal project for Linux on x86_64, tested on one sound card so far, a Behringer UMC202HD.</p>
+<ul>
+<li><a href="https://github.com/Spinrad/nam-tui/blob/main/docs/install.md">Install</a></li>
+<li><a href="https://github.com/Spinrad/nam-tui/releases">Releases</a></li>
+<li><a href="https://github.com/Spinrad/nam-tui/blob/main/docs/usage.md">User guide</a></li>
+<li><a href="https://github.com/Spinrad/nam-tui/blob/main/docs/measure.md">Measure your own setup</a></li>
+<li><a href="https://github.com/Spinrad/nam-tui#documentation">All the documentation</a></li>
+</ul>
+</section>
+</div>
+<section class="inside">
+<a class="crop" href="{{ '/listen/' | relative_url }}"><img src="{{ '/listen/preview.png' | relative_url }}" width="1200" height="630" alt="The network of an amp model, drawn as columns of lights"></a>
+<div>
+<h2><a href="{{ '/listen/' | relative_url }}">Inside an amp model</a></h2>
+<p>How a WaveNet turns a guitar into an amp. Three amps to play, and every layer of the network to see and hear.</p>
+</div>
+</section>

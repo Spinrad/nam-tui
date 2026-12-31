@@ -1,0 +1,19 @@
+---
+layout: default
+---
+<article>
+<header>
+<h1>{{ page.title | escape }}</h1>
+<p class="lead">{{ page.description | escape }}</p>
+<p class="date"><time datetime="{{ page.date | date_to_xmlschema }}">{{ page.date | date: "%B %-d, %Y" }}</time></p>
+</header>
+<div class="cols">
+<div class="text">
+{{ content }}
+</div>
+{% if page.conditions %}<aside aria-label="Test conditions">
+<h2>Test conditions</h2>
+<dl>{% for c in page.conditions %}<dt>{{ c[0] }}</dt><dd>{{ c[1] }}</dd>{% endfor %}</dl>
+</aside>{% endif %}
+</div>
+</article>
