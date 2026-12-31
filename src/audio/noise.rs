@@ -24,9 +24,9 @@ const MARGIN_DB: f32 = 2.0;
 /// 0.1 dB per squared dB, because it reads its reduction in dB as a power.  The
 /// expander is given the same: a soft note opens both.
 const NAM_MARGIN_DB: f32 = 15.0;
-/// The closing level of ECO, which compares whole blocks: the shortest ones go
-/// higher than what the detector of NAM-TUI hears.
-const ECO_MARGIN_DB: f32 = 4.0 + ECO_HYSTERESIS_DB;
+/// The closing level of ECO and CLASSIC, which compare whole blocks: the
+/// shortest ones go higher than what the detector of NAM-TUI hears.
+const BLOCK_MARGIN_DB: f32 = 4.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NoiseReading {
@@ -46,17 +46,21 @@ pub struct Thresholds {
     pub nam_tui: f32,
     pub expander: f32,
     pub eco: f32,
+    pub classic: f32,
 }
 
 impl NoiseReading {
-    /// The thresholds that keep this noise shut.
-    pub fn thresholds_db(&self, hysteresis_db: f32) -> Thresholds {
+    /// The thresholds that keep this noise shut, with the hysteresis of each of
+    /// the two gates that let you set it.
+    pub fn thresholds_db(&self, hysteresis_db: f32, classic_hysteresis_db: f32) -> Thresholds {
+        let blocks = power_db(self.loudest_raw) + BLOCK_MARGIN_DB;
         let soft = half_db_up(power_db(self.mean) + NAM_MARGIN_DB);
         Thresholds {
             nam_rs: soft,
             nam_tui: half_db_up(power_db(self.loudest) + MARGIN_DB + hysteresis_db),
             expander: soft,
-            eco: half_db_up(power_db(self.loudest_raw) + ECO_MARGIN_DB),
+            eco: half_db_up(blocks + ECO_HYSTERESIS_DB),
+            classic: half_db_up(blocks + classic_hysteresis_db),
         }
     }
 }

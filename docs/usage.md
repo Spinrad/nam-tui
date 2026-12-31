@@ -78,29 +78,36 @@ in the [glossary](glossary.md).
 
 Settings are saved in `~/.config/nam-tui/settings.json` and presets in
 `~/.config/nam-tui/presets/` (or under `$XDG_CONFIG_HOME`). What you change in
-the interface is saved when you quit (on the Audio page, press `a` first, or the
-change is lost); options given on the command line apply to that session only,
-except the device. To start again from the defaults, quit nam-tui, then delete
-`settings.json`.
+the interface is saved when you quit, or when its window closes (on the Audio
+page, press `a` first, or the change is lost); options given on the command line
+apply to that session only, except the device. To start again from the defaults,
+quit nam-tui, then delete `settings.json`.
+
+If nam-tui cannot read `settings.json`, after a mistake in it or because a later
+version wrote it, it says so and starts from the defaults. Your file is not
+lost: when you quit, it becomes `settings.json.bad`, next to the new one.
 
 If the saved model or IR is missing at start-up (on a drive that is not mounted,
 for example), nam-tui says so and starts with the first model of its folders, in
 name order, and no IR. Your settings keep the missing file until you choose
-another one. An IR that only moved is found again, as long as it is in your IR
-folders: nam-tui recognizes the file by its content, even under a new name, and
-says so. With settings saved before 0.4.0-dev.4, it goes by the name, if only one
-file has it.
+another one. A model or an IR that only moved is found again, as long as it is
+in your folders, those of `--models-dir` and `--ir-dir` included: nam-tui
+recognizes the file by its content, and says so. An IR may even have a new name;
+a model must keep its own, and another one under that name is not taken for it.
+If the settings do not hold the content, as for an IR before 0.4.0-dev.4,
+nam-tui goes by the name, if only one file has it.
 
 A preset holds all these settings: the model, the IR, the sound settings, but
 also the card, the period, the buffer and the real-time settings. Only Interface
 level, DC filter and Limiter stay as you set them: they go with what you plug
 nam-tui into, not with a sound. Loading a preset changes the sound at once; the
 card, the input channel, the latency and the real-time settings wait until you
-press `a`. If the model file of a preset is gone, nam-tui looks for one with the
-same name in the model folders; if there is none, it says so and the current
-model keeps playing. An IR that moved is found again as at start-up. If that
-model or the IR is missing, the cabinet you hear stays when the preset would
-leave you with an amp and no cabinet.
+press `a`. If you ask for another model or preset while a model loads, it loads
+next; only the last one you asked for counts. A model or an IR that moved is
+found again as at start-up; if the model is not, nam-tui says so and the current
+one keeps playing. If that model or the IR is missing, the cabinet you hear
+stays when the preset would leave you with an amp and no cabinet. A preset saved
+before 0.4.0-dev.5 leaves Quality change, Warm-up and IR engine as you set them.
 
 ## Interface
 
@@ -112,6 +119,11 @@ while you play: `Lat` (estimated latency), `Xruns`, `Loads` and `Audio alloc`.
 `Clip` is in the Signal panel on a wide terminal (100 × 28 or more) and in the
 header below that size; under 78 columns, `Clip` and `Audio alloc` are left out.
 The help (`?`) explains each pair of numbers.
+
+On the Amp, DSP, Cabinet and Audio pages, the two lines under the settings say
+what the selected one does, and its default: ours, then that of the engine
+(`NAM-RS`) when it has the same setting. On a small terminal, the
+settings take their room.
 
 | Key | Action |
 |---|---|
@@ -172,7 +184,11 @@ the engine, with the same sound to the bit. A standard model from before A2 gets
 seven times smaller. Most A2 files hardly change: they hold several sizes of the
 model, and the format keeps the weights of those as text. The `.nam` file stays,
 and nothing is ever replaced. `nam-tui --convert-namb amp.nam` does it without
-the interface. Other programs may not read `.namb` files, so keep the originals.
+the interface. With `--namb-layout`, it writes the weights in one of the two
+other orders of the format: `lstm`, for an LSTM model, or `wavenet`, for a standard
+model from before A2. The sound is the same to the bit, checked before the file
+is written, and we measured no faster load; a model of another kind is refused.
+Other programs may not read `.namb` files, so keep the originals.
 
 The model selector shows the declared metadata of the highlighted file before
 you load it, when the terminal has room for it (from 39 rows). Text that comes
@@ -184,13 +200,15 @@ field cannot scramble your terminal.
 - **DSP page**: the [noise gate](#the-noise-gate); Standard or Fast activations
   (Standard uses the exact activation functions, Fast cheaper approximations);
   2× or 4× [oversampling](glossary.md), which makes high notes cleaner under
-  heavy distortion, for two or four times the CPU; and, for slimmable models,
+  heavy distortion, for two or four times the CPU; the
+  [resampler](#the-resampler) of the models that need one; and, for slimmable models,
   the quality: you set the ceiling, and adaptive compute can go lower when the
   CPU cannot keep up, unless you lock it. Below them come
-  [Layers](#layers), and the [DC filter and the limiter](#dc-filter-and-limiter).
+  [Quality change](#quality-change), [Warm-up](#warm-up), [Layers](#layers), and
+  the [DC filter and the limiter](#dc-filter-and-limiter).
 - **Cabinet page**: a `.wav` impulse response, and
-  [what sets its level](#the-level-of-an-ir), with Normalize, and
-  [its cuts](#the-cuts-of-an-ir).
+  [what sets its level](#the-level-of-an-ir), with Normalize,
+  [its cuts](#the-cuts-of-an-ir), and [what runs it](#the-engine-of-an-ir).
   A cabinet captured as a 48 kHz `.nam` or `.namb` file works too, always at the
   level of its file. It adds the CPU load of a second model, except a `Linear`
   one, which is an IR and costs no more. The IR list shows every `.nam` file of
@@ -228,6 +246,71 @@ goes from 20 to 500 Hz, High cut from 1 to 20 kHz, and the sound falls by 12 dB
 per octave past them. With `Shift`, the arrows move by 1 and by 100 Hz; `Enter`
 turns a cut off. A cut only takes away: Normalize sets the level before it. They
 are part of a preset, and stay when you change the IR.
+
+### The engine of an IR
+
+IR engine, on the Cabinet page, chooses how a `.wav` IR is computed. The sound is
+the same with all of them: only the CPU and the latency change. They all come
+from NeuralAmpModeler-rs.
+
+- `NAM-TUI`, the default: the first 128 samples of the IR are computed one by one,
+  the rest in parts of 128. That split is ours. It adds no latency, and costs
+  little, even with a long IR.
+- `AUTO (NAM-RS)`: the split that the engine chooses by itself, in two
+  to four large parts. It adds no latency either. With a long IR, it takes more CPU than
+  ours, and one block now and then takes much more than the others.
+- `DIRECT (NAM-RS)`: no parts at all. No latency, and the same work in every
+  block, but that work grows with the length of the IR.
+- `BLOCKS OF 32`, `64`, `128` or `256 (NAM-RS)`: the whole IR in parts of that
+  many samples. The sound comes out that much later: 0.7 ms for 32, 5.3 ms for
+  256. The larger the block, the less CPU it takes on average, but blocks larger
+  than your period put all their work in one period out of several. The bypass and
+  `Lat` follow.
+
+### The resampler
+
+nam-tui runs at 48 kHz. A model captured at another rate runs at its own, with a
+conversion on the way in and another on the way out. Resampler, on the DSP page,
+chooses the filter that does it; for a model at 48 kHz, it changes nothing.
+
+- `MINIMUM PHASE`, the default, comes out as early as it can: 7 samples later for
+  a model at 44.1 kHz, 0.15 ms. It moves the highest frequencies a little against
+  the others.
+- `LINEAR PHASE` delays every frequency by the same time, at a price: 67 samples
+  for the same model, 1.4 ms, and a very short ringing before each attack as well
+  as after it. The engine's documentation meant it for recordings more than for
+  playing: `--render-wav` uses it too, from the settings or the preset.
+
+The bypass and `Lat` follow. A change loads the model again, with a crossfade.
+
+### Quality change
+
+Most A2 files hold several sizes of the same amp, and Quality chooses between
+them. Quality change, on the DSP page, says how to go from one to another, for
+you and for adaptive quality:
+
+- `RELOAD`, the default: one second after the last change, nam-tui loads the
+  model again at its new size, away from the audio, then fades to it in 10 ms.
+- `LIVE`: at once. The other size is already in memory: the engine gets it ready
+  a little in each block, then fades to it in 32 ms. With an A2, all of it takes
+  about a sixth of a second, and both sizes run until then. When the CPU cannot
+  keep up, adaptive quality acts one second sooner, but starts by asking a little
+  more of it: compare the two at your period.
+
+A model made of a single network, cut to size by the engine, is always loaded
+again. With `LIVE`, loading takes a little longer: nam-tui measures the cost of
+every size, to show that of the one you hear. If you turn it on later, that cost
+is missing until the next load.
+
+### Warm-up
+
+A model remembers what it just heard, over a tenth of a second or more. Before
+you hear it, nam-tui lets it settle on silence: that is Warm-up, on by default.
+When it is off, a model starts from an empty memory. It loads a little sooner,
+which can help on a slow machine, but may start with a thump, even in silence: on
+one of our test models, it is as loud as the interface can play. Turn your
+speakers down before you try it. It applies to the next models that load, then to
+their `LIVE` changes, and to `--render-wav`.
 
 ### Layers
 
@@ -291,11 +374,11 @@ above your noise. If a knock or a note that dies away gets in, nothing changes,
 and nam-tui says so; a note held at the same level passes for noise. Do it again
 when you change guitar, pickup or the gain of the interface.
 
-Gate type chooses between four gates, each with its own threshold. Three come
+Gate type chooses between five gates, each with its own threshold. Four come
 from NeuralAmpModeler-rs, and are applied after the amp:
 
-- `NAM-RS`, the default. (The name is only short for the engine: the `nam-rs`
-  crate is another project.) It turns the sound down more and more as the guitar
+- `NAM-RS (DEFAULT)`, the gate of a new installation. (The name is only short for
+  [the engine](glossary.md); the `nam-rs` crate is another project.) It turns the sound down more and more as the guitar
   falls below the threshold. Soft on notes that die away.
 - `EXPANDER (NAM-RS)` turns the noise down and never off, so the holes between
   phrases stay natural. Ratio, from 1.5 to 20, says by how much: at 2, what is
@@ -306,8 +389,16 @@ from NeuralAmpModeler-rs, and are applied after the amp:
   battery. The slowest block is the same while you play, so it does not let you
   choose a shorter period. It fades out in 12 ms, 45 ms after the guitar falls
   6 dB below the threshold.
+- `CLASSIC (NAM-RS)` is the engine's first gate. It cuts and stops the amp model
+  like `ECO`, with its times to set. Hysteresis, from 0 to 40 dB, is how far below
+  the threshold the guitar falls before it closes; Hold, from 0 to 500 ms, how
+  long it then waits; Fade, from 1 to 500 ms, how long it takes to open and to
+  close. At first they are those of the engine: 10 dB, 43 ms and 5 ms.
 
-For these three, Gate hears says what the threshold is compared with. `GUITAR`
+`ECO` and `CLASSIC` look at the level of a whole period, so they act at the start
+of one.
+
+For these four, Gate hears says what the threshold is compared with. `GUITAR`
 is the sound of the interface; with `GUITAR + INPUT`, it comes after the Input
 gain: 6 dB more there, and the gate opens for notes 6 dB softer.
 
@@ -453,13 +544,19 @@ To choose the period, and to see what your system does to the audio, see
 the settings of the interface and their names in `settings.json`.
 
 `--check`, `--list-devices`, `--bench`, `--trace-report`, `--trace-export`,
-`--render-wav`, `--headless`, `--find-settings` and `--measure-latency` exclude
-each other. `--headless` runs the same session as the interface, with the same
+`--render-wav`, `--convert-namb`, `--headless`, `--find-settings` and
+`--measure-latency` exclude each other. `--headless` runs the same session as the interface, with the same
 options, and prints a summary when it stops; it does not save settings.
 `--trace` cannot be combined with `--metrics`, `--metrics-json` or any of these
 modes but `--headless`. `--rt-cpu` is refused with Hardening `OFF` and with
 `--no-rt`. Options apply to the session only; only the device is saved. nam-tui
 exits with 0 on success and 1 on an error or a failed check.
+
+`--engine-log LEVEL` shows what NeuralAmpModeler-rs itself reports: how it reads a
+model or an IR, what it builds, what it obtains from the kernel. The levels are
+`error`, `warn`, `info` and `debug`, each with those before it. The lines start
+with `NAM-RS`. They go to the log of the interface (`l`), and to stderr in the
+other modes. The audio thread never writes any while it processes the sound.
 
 ## Good to know
 
@@ -480,8 +577,8 @@ exits with 0 on success and 1 on an error or a failed check.
 - With `NO_COLOR`, the selected row is shown in reverse video.
 - Without a model loaded, the sound passes through, but the input meter and
   the input clip counter stay at zero.
-- The amp model runs even in silence, except with the `ECO` gate.
+- The amp model runs even in silence, except with the `ECO` and `CLASSIC` gates.
 - The log (`l`) keeps the last 64 messages of the session, those of the
-  start-up and of the audio engine included.
+  start-up and of the audio engine included, or 512 with `--engine-log`.
 - On the Linux console, the kernel's built-in font lacks `—` and `…` and shows
   `?` instead; the usual console fonts (`console-setup`) have them.

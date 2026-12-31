@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::audio::gate::GateState;
 use crate::ipc::{Consumer, ModelPath, Producer};
+use crate::nam::model::LiveChange;
 use crate::nam::{LoadKind, LoadOutcome, LoadRequest, LoadedNam};
 use crate::shared::EngineShared;
 use crate::telemetry::{ModelState, ADAPTIVE_STATE_OFF};
@@ -118,6 +119,9 @@ pub(crate) fn publish_facts(
     telemetry
         .model_layers
         .store(facts.layers, Ordering::Relaxed);
+    telemetry
+        .model_linear_resampler
+        .store(facts.linear_resampler, Ordering::Relaxed);
     telemetry
         .model_layer_count
         .store(facts.layer_count, Ordering::Relaxed);
@@ -350,10 +354,14 @@ impl QualityGovernor {
 pub struct ModelManager<'a> {
     slot: ModelSlot<'a, 8>,
     load_in_progress: bool,
+    /// The last model the user asked for during a load: the next one to load.
+    next_user_model: Option<ModelPath>,
     quality_change_at: Option<Instant>,
     observed_quality: f32,
     quality_disabled: bool,
     quality_notice_shown: bool,
+    /// Frames before a change made while the model plays is over.
+    quality_settles_in: usize,
     loader_warning: bool,
     adaptive: AdaptiveCompute,
     governor: QualityGovernor,
@@ -376,10 +384,12 @@ impl<'a> ModelManager<'a> {
         let mut manager = Self {
             slot: ModelSlot::new(model_retired),
             load_in_progress: false,
+            next_user_model: None,
             quality_change_at: None,
             observed_quality: initial_quality,
             quality_disabled: false,
             quality_notice_shown: false,
+            quality_settles_in: 0,
             loader_warning: false,
             adaptive: {
                 let mut adaptive = AdaptiveCompute::new(engine.controls.adaptive_mode());
@@ -518,8 +528,18 @@ impl<'a> ModelManager<'a> {
             .unwrap_or(0)
     }
 
+    /// Loads the model the user asks for, or, during another load, once it is
+    /// over.  Only the last one asked for waits.
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn request_user_load(&mut self, engine: &EngineShared, path: ModelPath) {
+        if self.load_in_progress && engine.loader_alive.load(Ordering::Acquire) {
+            self.next_user_model = Some(path);
+            engine
+                .telemetry
+                .model_message
+                .write("another model is loading: this one is next".as_bytes());
+            return;
+        }
         if self.request(engine, path, engine.controls.quality(), LoadKind::User) {
             self.quality_disabled = false;
             self.quality_notice_shown = false;
@@ -572,6 +592,7 @@ impl<'a> ModelManager<'a> {
             .telemetry
             .notice
             .write("loader thread stopped: models unavailable".as_bytes());
+        self.next_user_model = None;
         if self.load_in_progress {
             self.load_in_progress = false;
             engine
@@ -607,6 +628,7 @@ impl<'a> ModelManager<'a> {
                 self.slot.install(loaded);
                 self.load_in_progress = false;
                 self.quality_change_at = None;
+                self.quality_settles_in = 0;
                 if kind != Some(LoadKind::GainSwitches) {
                     self.quality_disabled = false;
                     self.quality_notice_shown = false;
@@ -646,6 +668,9 @@ impl<'a> ModelManager<'a> {
                 engine.telemetry.model_message.write(message.as_bytes());
             }
         }
+        if let Some(path) = self.next_user_model.take() {
+            self.request_user_load(engine, path);
+        }
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -671,12 +696,18 @@ impl<'a> ModelManager<'a> {
             return;
         };
 
+        // A block without the amp says nothing of what the amp costs, nor does one
+        // where two of its sizes run.
+        let amp_ran = engine.telemetry.gate_state() != GateState::AmpStopped;
+        let one_size = self.quality_settles_in == 0;
+        if amp_ran {
+            self.quality_settles_in = self.quality_settles_in.saturating_sub(block_frames);
+        }
+
         // The FSM only runs on models that actually expose quality control.
         if supports && mode != AdaptiveComputeMode::Off {
             let budget_us = (block_frames as u64).saturating_mul(1_000_000) / 48_000; // The >= mutation is equivalent: AdaptiveCompute::update returns immediately when budget_us is zero, so passing zero changes nothing.
-                                                                                      // A block without the amp says nothing of what the amp costs.
-            let amp_ran = engine.telemetry.gate_state() != GateState::AmpStopped;
-            if budget_us > 0 && amp_ran {
+            if budget_us > 0 && amp_ran && one_size {
                 let latency_us = engine.telemetry.last_process_ns.load(Ordering::Relaxed) / 1_000;
                 self.adaptive
                     .update(latency_us, budget_us, 48_000, self.rt_status);
@@ -734,10 +765,14 @@ impl<'a> ModelManager<'a> {
             return;
         }
 
-        if self.load_in_progress
-            || self.quality_disabled
-            || (effective - applied).abs() <= QUALITY_EPSILON
-        {
+        if self.load_in_progress || (effective - applied).abs() <= QUALITY_EPSILON {
+            self.quality_change_at = None;
+            return;
+        }
+        if engine.controls.quality_live() && self.change_quality_live(engine, effective, now) {
+            return;
+        }
+        if self.quality_disabled {
             self.quality_change_at = None;
             return;
         }
@@ -762,6 +797,35 @@ impl<'a> ModelManager<'a> {
         if !self.request(engine, path, effective, LoadKind::Quality) {
             self.quality_change_at = Some(now);
         }
+    }
+
+    /// Changes the size of the playing model without loading it again, if it
+    /// holds several.  There is nothing to wait for: the last change wins.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    fn change_quality_live(&mut self, engine: &EngineShared, quality: f32, now: Instant) -> bool {
+        let Some(model) = self.slot.current.as_deref_mut() else {
+            return false;
+        };
+        let change = model.change_quality(quality, self.rt_status);
+        if change == LiveChange::NeedsLoad {
+            return false;
+        }
+        engine
+            .telemetry
+            .applied_quality
+            .store(quality.to_bits(), Ordering::Relaxed);
+        engine.telemetry.set_model_cost_ns(model.cost_ns_per_sample);
+        self.observed_quality = quality;
+        self.quality_change_at = None;
+        if change == LiveChange::SameSize {
+            return true;
+        }
+        self.quality_settles_in = model.quality_change_frames(48_000);
+        // As after a load for the quality.
+        self.adaptive.reset(self.rt_status);
+        self.governor
+            .on_model_installed(quality, Some(LoadKind::Quality), now);
+        true
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -825,6 +889,7 @@ impl<'a> ModelManager<'a> {
             interface_dbu,
             oversample: engine.controls.oversample(),
             layers: engine.controls.layers(),
+            choices: engine.controls.load_choices(),
         };
         if self.model_requests.push(request).is_err() {
             engine
@@ -1025,6 +1090,7 @@ impl ModelManager<'_> {
 mod tests {
     use super::*;
     use crate::ipc::{Consumer, Producer, SpscQueue};
+    use crate::nam::LoadChoices;
     use crate::nam::OutputMode;
     use crate::shared::{lock, EngineShared};
     use neural_amp_modeler_rs::prelude::*;
@@ -1505,9 +1571,13 @@ mod tests {
         engine.controls.set_interface_dbu(18.5);
         engine.controls.set_oversample(2);
         engine.controls.set_layers(7);
+        engine.controls.set_linear_resampler(true);
+        engine.controls.set_warm_up(false);
+        engine.controls.set_quality_live(true);
         manager.reload_playing_model(&engine);
         let request = requests_rx.pop().expect("a reload request");
         assert_eq!((request.oversample, request.layers), (2, 7));
+        assert_eq!(request.choices, engine.controls.load_choices());
         assert_eq!(request.kind, LoadKind::GainSwitches);
         assert_eq!(request.interface_dbu.to_bits(), 18.5f32.to_bits());
     }
@@ -1548,6 +1618,7 @@ mod tests {
         facts.interface_dbu = 18.5;
         facts.oversample = 2;
         (facts.layers, facts.layer_count) = (7, 23);
+        facts.linear_resampler = true;
         facts.memory_bytes = 1_234;
         publish_facts(&engine.telemetry, &facts);
         let measured = &engine.telemetry.model_measured_loudness;
@@ -1555,6 +1626,7 @@ mod tests {
         assert_eq!(engine.telemetry.model_oversample.load(Ordering::Relaxed), 2);
         let telemetry = &engine.telemetry;
         assert_eq!(telemetry.model_layers.load(Ordering::Relaxed), 7);
+        assert!(telemetry.model_linear_resampler.load(Ordering::Relaxed));
         assert_eq!(telemetry.model_layer_count.load(Ordering::Relaxed), 23);
         assert_eq!(telemetry.model_memory_bytes.load(Ordering::Relaxed), 1_234);
         assert_eq!(
@@ -2142,6 +2214,82 @@ mod tests {
         assert!(requests_rx.pop().is_some());
         manager.reload_playing_model(&engine);
         assert!(requests_rx.pop().is_none(), "a load is already in progress");
+    }
+
+    /// Two presets in a row: the second one is not lost, whatever becomes of the
+    /// first, and it loads with the settings in force by then.
+    #[test]
+    fn the_last_model_asked_for_during_a_load_is_the_next_one() {
+        let path = |name: &str| ModelPath::from_path(Path::new(name)).expect("path");
+        for fails in [false, true] {
+            let engine = EngineShared::new();
+            engine.loader_alive.store(true, Ordering::Release);
+            let mut queues = TestQueues::new();
+            let rt_status = RtStatusFlags::new();
+            let mut manager = manager_with(
+                &engine,
+                &mut queues.requests_tx,
+                &mut queues.outcomes_rx,
+                &mut queues.retired_tx,
+                &rt_status,
+                None,
+            );
+            let mut asked = || {
+                let request = queues.requests_rx.pop()?;
+                Some(request.path.to_path_buf())
+            };
+            manager.request_user_load(&engine, path("/tmp/a.nam"));
+            assert_eq!(asked(), Some("/tmp/a.nam".into()));
+            manager.request_user_load(&engine, path("/tmp/b.nam"));
+            manager.request_user_load(&engine, path("/tmp/c.nam"));
+            manager.poll(&engine, 128);
+            assert_eq!(asked(), None);
+
+            let outcome = |name| match fails {
+                false => LoadOutcome::Loaded(synthetic_model(name)),
+                true => LoadOutcome::failed(LoadKind::User, "broken"),
+            };
+            assert!(queues.outcomes_tx.push(outcome("/tmp/a.nam")).is_ok());
+            engine.controls.set_oversample(2);
+            manager.poll(&engine, 128);
+            assert_eq!(engine.telemetry.model_state(), ModelState::Loading);
+            assert!(manager.is_changing());
+            let request = queues.requests_rx.pop().expect("the last one");
+            assert_eq!(request.path.to_path_buf(), Path::new("/tmp/c.nam"));
+            assert_eq!(request.oversample, 2);
+
+            // Nothing waits any more.
+            assert!(queues.outcomes_tx.push(outcome("/tmp/c.nam")).is_ok());
+            manager.poll(&engine, 128);
+            assert!(queues.requests_rx.pop().is_none());
+        }
+    }
+
+    #[test]
+    fn a_model_does_not_wait_for_a_loader_that_stopped() {
+        let path = |name: &str| ModelPath::from_path(Path::new(name)).expect("path");
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            None,
+        );
+        manager.request_user_load(&engine, path("/tmp/a.nam"));
+        manager.request_user_load(&engine, path("/tmp/b.nam"));
+        engine.loader_alive.store(false, Ordering::Release);
+        manager.poll(&engine, 128);
+        assert!(manager.next_user_model.is_none());
+        let message = || engine.telemetry.model_message.read();
+        assert_eq!(message(), "failed: loader thread stopped");
+        manager.request_user_load(&engine, path("/tmp/c.nam"));
+        assert!(manager.next_user_model.is_none());
+        assert_eq!(message(), "failed: loader thread stopped");
     }
 
     #[test]
@@ -2982,6 +3130,130 @@ mod tests {
         assert_ne!(manager.adaptive.state(), AdaptiveState::Full);
     }
 
+    fn loaded_a2(engine: &EngineShared) -> Box<LoadedNam> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/models/a2.nam");
+        engine.loader_running.store(true, Ordering::Release);
+        let request = LoadRequest {
+            path: ModelPath::from_path(Path::new(path)).expect("path"),
+            quality: 1.0,
+            kind: LoadKind::User,
+            calibrate_input: false,
+            output_mode: OutputMode::Raw,
+            interface_dbu: 12.0,
+            oversample: 0,
+            layers: 0,
+            choices: LoadChoices {
+                live_quality: true,
+                ..Default::default()
+            },
+        };
+        let system = neural_amp_modeler_rs::prelude::SystemSnapshot::capture();
+        let block = crate::audio::MAX_MODEL_BLOCK;
+        match crate::nam::loader::load_model_blocking(&system, engine, request, 48_000, block) {
+            LoadOutcome::Loaded(loaded) => loaded,
+            LoadOutcome::Failed { message, .. } => panic!("{}", message.display()),
+        }
+    }
+
+    /// At once and without a load, even with the loader gone; a model that has
+    /// to be built again still goes through the loader, after the wait.
+    #[test]
+    fn a_live_quality_change_needs_no_loader() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let model = loaded_a2(&engine);
+        let costs = [model.size_costs[0].1, model.size_costs[1].1];
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            Some(model),
+        );
+        manager.quality_disabled = true;
+        engine.controls.set_quality(0.2);
+        manager.poll_quality(&engine, 128);
+        let applied = || f32::from_bits(engine.telemetry.applied_quality.load(Ordering::Relaxed));
+        let playing = |manager: &ModelManager<'_>| manager.current().expect("a model").quality;
+        assert_eq!(playing(&manager), 1.0, "RELOAD waits for the loader");
+
+        engine.controls.set_quality_live(true);
+        manager.poll_quality(&engine, 128);
+        assert_eq!((playing(&manager), applied()), (0.2, 0.2));
+        assert_eq!(engine.telemetry.model_cost_ns(), costs[0]);
+        engine.controls.set_quality(0.9);
+        manager.poll_quality(&engine, 128);
+        assert_eq!((playing(&manager), applied()), (0.9, 0.9));
+        assert_eq!(engine.telemetry.model_cost_ns(), costs[1]);
+        assert!(manager.quality_change_at.is_none() && !manager.load_in_progress);
+        // The end of the change counts down without adaptive quality too; a
+        // step within the same size does not start another one.
+        let left = manager.quality_settles_in;
+        engine.controls.set_quality(0.8);
+        manager.poll_quality(&engine, 128);
+        assert_eq!((playing(&manager), applied()), (0.8, 0.8));
+        assert_eq!(manager.quality_settles_in, left - 128);
+
+        // `synthetic_model` is a single network.
+        let mut other = synthetic_model("/tmp/one-network.nam");
+        other.supports_quality = true;
+        manager.quality_disabled = false;
+        manager.slot.install(other);
+        engine.controls.set_quality(0.5);
+        manager.poll_quality(&engine, 128);
+        assert!(manager.quality_change_at.is_some(), "it waits");
+        assert_eq!(playing(&manager), 1.0);
+        drop(manager);
+        assert!(queues.requests_rx.pop().is_none());
+    }
+
+    /// Two sizes run during the change: what it costs says nothing of the new
+    /// one, and must not send the quality lower still.
+    #[test]
+    fn adaptive_quality_waits_for_the_end_of_a_live_change() {
+        let engine = EngineShared::new();
+        engine.loader_alive.store(true, Ordering::Release);
+        let mut queues = TestQueues::new();
+        let rt_status = RtStatusFlags::new();
+        let model = loaded_a2(&engine);
+        let frames = model.quality_change_frames(48_000);
+        let mut manager = manager_with(
+            &engine,
+            &mut queues.requests_tx,
+            &mut queues.outcomes_rx,
+            &mut queues.retired_tx,
+            &rt_status,
+            Some(model),
+        );
+        engine.controls.set_quality_live(true);
+        engine
+            .controls
+            .set_adaptive_mode(AdaptiveComputeMode::Aggressive);
+        let overload = &engine.telemetry.last_process_ns;
+        overload.store(4_000_000, Ordering::Relaxed);
+        let mut blocks = 0;
+        while manager.current().expect("a model").quality == 1.0 {
+            manager.poll_quality(&engine, 128);
+            blocks += 1;
+            assert!(blocks < 10, "the change comes with the overload");
+        }
+        assert_eq!(manager.quality_settles_in, frames);
+        for _ in 0..frames.div_ceil(128) {
+            assert_eq!(manager.adaptive.state(), AdaptiveState::Full);
+            manager.poll_quality(&engine, 128);
+        }
+        assert_eq!(manager.quality_settles_in, 0);
+        assert_eq!(manager.adaptive.state(), AdaptiveState::Full);
+        let listens = (0..10).any(|_| {
+            manager.poll_quality(&engine, 128);
+            manager.adaptive.state() != AdaptiveState::Full
+        });
+        assert!(listens, "then it listens again");
+    }
+
     #[test]
     fn poll_quality_degrades_the_model_after_three_overload_polls() {
         let engine = EngineShared::new();
@@ -3463,6 +3735,7 @@ mod tests {
         let rt_status = RtStatusFlags::new();
         let path = ModelPath::from_path(Path::new("/tmp/queue-full.nam")).expect("path");
         let request = LoadRequest {
+            choices: Default::default(),
             path,
             quality: 1.0,
             kind: LoadKind::User,

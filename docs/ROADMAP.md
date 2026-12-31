@@ -181,8 +181,8 @@ which have their own part below:
   the settings file, the help and NeuralAmpModeler-rs, with the reason for each
   engine option left out (done: [every option](options.md)).
 - **NeuralAmpModeler-rs 5.0**, published on 28 December 2026 (done). The switch
-  comes alone, with its sound compared with that of 4.0. What it brings comes
-  after, one piece at a time.
+  came alone, with its sound compared with that of 4.0. What it brings came
+  after, one piece at a time (done, except stereo).
 - A warning when a model does not declare its sample rate, and 48 kHz is
   assumed (done).
 
@@ -266,12 +266,12 @@ what to know](troubleshooting.md#known-issues).
   level it was trained at), guitar (an optional trim per guitar), preset.
   Interface calibration with a loopback cable, guided guitar level measurement.
   Saved settings stay exactly what you hear today.
-- **The noise gate, redone** (done): the three of the engine, or ours, before or
+- **The noise gate, redone** (done): the four of the engine, or ours, before or
   after the amp, and a threshold that sets itself above your noise.
 - **A library of models and IRs**: give it folders, nam-tui reads what each
   file declares and measures what it can (cost, response peak, calibration),
-  then lets you search and filter. The files stay the truth. An IR that has moved
-  is found again (done).
+  then lets you search and filter. The files stay the truth. A model or an IR
+  that has moved is found again (done).
 - **Packs of free IRs, from the library**: choose a pack published under an open
   license, such as [the one our tests use](usage.md#first-start), and nam-tui
   downloads it, with its license.
@@ -294,10 +294,10 @@ what to know](troubleshooting.md#known-issues).
 - **One layer of commands**: today, an action belongs to a page and a line of
   the interface. MIDI, a pedal, scripts, the Measure page and the stage mode
   need the same actions without the page.
-- **Gapless preset changes**: the gains, the gate and the model change together,
-  and when several presets are asked for in a row, the last one wins. Like the
-  Measure page, they need the interface to start and stop the audio engine
-  itself, so they come together.
+- **Gapless preset changes**: the gains, the gate and the model change together.
+  When several presets are asked for in a row, the last one wins (that part is
+  done). Like the Measure page, they need the interface to start and stop the
+  audio engine itself, so they come together.
 - **Presets at the same volume**, so that changing one does not change how loud
   you are.
 - **Recording**: the dry guitar, the processed sound, or both at once, as WAV

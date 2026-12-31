@@ -101,7 +101,10 @@ impl App {
             Some(cabinet::Row::Normalize) => self.step_cab_normalize(true),
             Some(cabinet::Row::LowCut) => self.set_ir_cuts(IrCuts { low_hz: 0, ..cuts }),
             Some(cabinet::Row::HighCut) => self.set_ir_cuts(IrCuts { high_hz: 0, ..cuts }),
-            Some(cabinet::Row::Remove) => self.clear_cab(),
+            Some(cabinet::Row::Engine) => self.step_ir_engine(true),
+            Some(cabinet::Row::Remove) => {
+                self.clear_cab();
+            }
             None => {}
         }
     }
@@ -115,6 +118,7 @@ impl App {
             Some(cabinet::Row::Normalize) => self.step_cab_normalize(up),
             Some(cabinet::Row::LowCut) => self.set_ir_cuts(cuts.step_low(up, fine)),
             Some(cabinet::Row::HighCut) => self.set_ir_cuts(cuts.step_high(up, fine)),
+            Some(cabinet::Row::Engine) => self.step_ir_engine(up),
             Some(cabinet::Row::Remove) | None => {}
         }
     }

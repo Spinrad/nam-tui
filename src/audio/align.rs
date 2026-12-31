@@ -25,8 +25,11 @@ pub const IR_ALIGN_TAPS: usize = 1_024;
 pub const IR_ALIGN_WINDOW: RangeInclusive<i32> = 0..=512;
 /// Minimum absolute correlation accepted for an IR.
 pub const IR_ALIGN_MIN_CORRELATION: f64 = 0.3;
-/// Search window for the resampler round trip.
+/// Shortest search window for the resampler round trip.  With linear phase, or
+/// a model at a low rate, the delay may be longer than that.
 pub const RESAMPLER_ALIGN_WINDOW: RangeInclusive<i32> = 0..=64;
+/// Room left after the delay that the resampler announces.
+const RESAMPLER_ALIGN_MARGIN: i32 = 32;
 /// Minimum absolute correlation accepted for the resampler.
 pub const RESAMPLER_ALIGN_MIN_CORRELATION: f64 = 0.9;
 
@@ -257,10 +260,12 @@ pub fn measure_resampler_delay(
     let output = through_resampler(resampler, &reference, |input, output| {
         output.copy_from_slice(input);
     })?;
+    let announced = resampler.latency_samples() as i32 + RESAMPLER_ALIGN_MARGIN;
+    let longest = announced.max(*RESAMPLER_ALIGN_WINDOW.end());
     let (lag, _) = band_lag_detail(
         &reference,
         &output,
-        RESAMPLER_ALIGN_WINDOW,
+        *RESAMPLER_ALIGN_WINDOW.start()..=longest,
         ALIGN_SKIP,
         RESAMPLER_ALIGN_MIN_CORRELATION,
     )?;
@@ -335,7 +340,7 @@ pub fn ir_align_or_log(engine: &EngineShared, result: Result<u32, BandLagError>)
     }
 }
 
-/// Runs on the loader thread. Logs and returns the nam-rs figure when the
+/// Runs on the loader thread. Logs and returns the NeuralAmpModeler-rs figure when the
 /// measurement failed.
 pub fn resampler_latency_or_log(
     engine: &EngineShared,
@@ -633,6 +638,19 @@ mod tests {
             measure_resampler_delay(&mut resampler, 48_000).ok(),
             Some(7)
         );
+    }
+
+    /// A linear phase has the delay it announces, even where that is longer than
+    /// the shortest window: 32 samples on the way in and as many, at the rate of
+    /// the model, on the way out.
+    #[test]
+    fn a_linear_resampler_measures_what_it_announces() {
+        for (rate, expected) in [(22_050, 102), (44_100, 67), (96_000, 48)] {
+            let mut resampler = NamResampler::new_linear(48_000, rate).expect("resampler");
+            assert_eq!(resampler.latency_samples(), expected, "{rate} Hz");
+            let measured = measure_resampler_delay(&mut resampler, 48_000);
+            assert_eq!(measured, Ok(expected), "{rate} Hz");
+        }
     }
 
     #[test]

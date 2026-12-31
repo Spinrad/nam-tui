@@ -39,13 +39,13 @@ The settings come from `settings.json`, or from the preset given with
 the one given with `--model`, else the preset's, else the saved one, else the
 first one found in the model folders, in name order. Without `--ir`, the IR is
 the preset's, or none if the preset has none; without a preset, the saved one.
-It is used if the cabinet is on. Gains, gate, oversampling, quality and its
-lock, activations, IR normalization and bypass are those of the settings or of
-the preset. So are the [layers](usage.md#layers), unless `--layers` is given. The
+It is used if the cabinet is on. Gains, gate, oversampling, resampler, warm-up,
+quality and its lock, activations, bypass, and the normalization, the cuts and the engine
+of the IR are those of the settings or of the preset. So are the [layers](usage.md#layers), unless `--layers` is given. The
 interface level, the DC filter and the limiter are those of the settings, never
-those of the preset. `--rate 48000` is accepted, as it changes nothing; any other
-option is refused, since it would have no effect, and `settings.json` is never
-written.
+those of the preset. `--rate 48000` is accepted, as it changes nothing, and so is
+`--engine-log`; any other option is refused, since it would have no effect, and
+`settings.json` is never written.
 
 ## What comes out
 

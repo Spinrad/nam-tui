@@ -221,10 +221,26 @@ pub(crate) const CLI_OPTIONS: &[CliOption] = &[
         "PATH",
         &["Write a --trace file as Perfetto JSON to stdout"],
     ),
+    also_renders(
+        "--engine-log",
+        "LEVEL",
+        &[
+            "Show what NeuralAmpModeler-rs reports: error, warn, info",
+            "or debug; in the Log of the interface, or on stderr",
+        ],
+    ),
     live(
         "--convert-namb",
         "PATH",
         &["Write the .nam model PATH as a .namb file next to it"],
+    ),
+    live(
+        "--namb-layout",
+        "NAME",
+        &[
+            "Order of the weights in that file: original (default),",
+            "lstm or wavenet, each for one kind of model",
+        ],
     ),
     live(
         "--bench",
@@ -311,6 +327,8 @@ mod tests {
                 "--transfer" => "mmap",
                 "--hardening" => "auto",
                 "--cpu-sleep" => "deep",
+                "--engine-log" => "info",
+                "--namb-layout" => "original",
                 _ => "1",
             };
             let values = option.value.split_whitespace().map(|_| word);

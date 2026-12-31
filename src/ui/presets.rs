@@ -4,6 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::cli::Config;
 use crate::ipc::{AudioCommand, ModelPath};
+use crate::irs::IrShape;
 use crate::settings::Settings;
 use crate::ui::file_browser::BrowserKind;
 use crate::ui::{display_name, App};
@@ -91,6 +92,18 @@ impl App {
             ..Config::default()
         };
         settings.apply_to_config(&mut config);
+        config.model = settings.find_model(&self.models_dirs);
+        let ir = settings.find_ir(&self.ir_dirs);
+        for (kind, saved, found) in [
+            ("model", &settings.model, &config.model),
+            ("IR", &settings.ir, &ir),
+        ] {
+            if let (Some(saved), Some(found)) = (saved, found) {
+                if saved != found {
+                    self.log_moved(kind, saved, found);
+                }
+            }
+        }
         self.period = config.period;
         self.buffer = config.buffer;
         self.periods = (self.buffer / self.period.max(1)).clamp(2, 8);
@@ -126,8 +139,12 @@ impl App {
         if missing_model.is_some() && had_cabinet && !has_cabinet {
             // The amp stays: so does its cabinet.
             cabinet_kept = true;
-        } else if let Some(ir) = settings.find_ir(&self.ir_dirs).or(settings.ir.clone()) {
-            if self.load_ir_path(ir, settings.ir_shape()) {
+        } else if let Some(ir) = ir.or(settings.ir.clone()) {
+            let shape = IrShape {
+                engine: settings.ir_engine().unwrap_or(self.cab_shape.engine),
+                ..settings.ir_shape()
+            };
+            if self.load_ir_path(ir, shape) {
                 // Loading an IR turns the cabinet on; the preset decides.
                 self.engine.controls.set_cab_enabled(settings.cab_enabled);
             } else {
@@ -136,13 +153,11 @@ impl App {
                     // Any cabinet is closer to the preset than the bare amp.
                     cabinet_kept = true;
                 } else {
-                    self.engine.controls.set_cab_enabled(settings.cab_enabled);
-                    self.clear_cab();
+                    self.leave_without_cabinet(settings.cab_enabled);
                 }
             }
         } else {
-            self.engine.controls.set_cab_enabled(settings.cab_enabled);
-            self.clear_cab();
+            self.leave_without_cabinet(settings.cab_enabled);
         }
         let mut status = format!("Preset loaded: {name}");
         if let Some(model) = missing_model {
@@ -158,5 +173,12 @@ impl App {
         }
         status.push_str(" (press a to apply the audio settings)");
         self.status = status;
+    }
+
+    /// What a preset without an IR asks for.  If the engine cannot take the IR
+    /// away, as while it waits for its card, turning it off sounds the same.
+    fn leave_without_cabinet(&mut self, enabled: bool) {
+        let cleared = self.clear_cab();
+        self.engine.controls.set_cab_enabled(enabled && cleared);
     }
 }

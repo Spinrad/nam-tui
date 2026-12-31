@@ -11,7 +11,7 @@ Rules for coding agents (and humans) working on nam-tui. Read them before changi
 
 ## NeuralAmpModeler-rs
 
-- The engine is NeuralAmpModeler-rs, pinned to an exact version in `Cargo.toml`. Never patch, vendor or fork it. Upgrades are separate, deliberate commits.
+- The engine is NeuralAmpModeler-rs, pinned to an exact version in `Cargo.toml`. Never patch, vendor or fork it. Upgrades are separate, deliberate commits. Call it NeuralAmpModeler-rs in the docs, the comments and the messages. `NAM-RS`, its short name, is only for the labels and the help of the interface. Never write `nam-rs`, another crate; the values already saved in the settings keep it.
 - Layers are skipped only when the user asks for it (Layers, `--layers`), through `src/nam/layers.rs`; all of them play by default. Nothing else calls `set_effective_layers`, adaptive quality included.
 - Do not change the model resampler carry logic without a test that proves the change.
 

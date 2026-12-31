@@ -1,16 +1,16 @@
 //! Model messages shared by the off-RT loader and the audio thread.
 
+use neural_amp_modeler_rs::common::spsc::RtStatusFlags;
 use neural_amp_modeler_rs::dsp::oversample::{OversampleFactor, SriModelBank};
 use neural_amp_modeler_rs::dsp::resampler::NamResampler;
-use neural_amp_modeler_rs::models::StaticModel;
+use neural_amp_modeler_rs::models::{NamModel, StaticModel};
 
 use crate::ipc::ModelPath;
 use crate::nam::OutputMode;
 
-#[cfg(test)]
-use neural_amp_modeler_rs::models::NamModel;
-
 pub const MESSAGE_MAX: usize = 256;
+/// The fade of the engine from one size of a model to another.
+const QUALITY_FADE_MS: usize = 32;
 
 #[derive(Clone, Copy)]
 pub struct FixedText {
@@ -61,6 +61,27 @@ pub enum LoadKind {
     GainSwitches,
 }
 
+/// How the engine builds a model, apart from what the user hears change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadChoices {
+    /// Resample with linear phase a model that is not at the session rate.
+    pub linear_resampler: bool,
+    /// Let the model settle on silence before it is heard.
+    pub warm_up: bool,
+    /// Measure what each size of the model costs, to change while it plays.
+    pub live_quality: bool,
+}
+
+impl Default for LoadChoices {
+    fn default() -> Self {
+        Self {
+            linear_resampler: false,
+            warm_up: true,
+            live_quality: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct LoadRequest {
     pub path: ModelPath,
@@ -73,6 +94,7 @@ pub struct LoadRequest {
     pub oversample: u8,
     /// How many layers of the model play, 0 being all of them.
     pub layers: u8,
+    pub choices: LoadChoices,
 }
 
 impl LoadedNam {
@@ -103,6 +125,67 @@ impl LoadedNam {
         } else {
             self.oversample_latency()
         }
+    }
+}
+
+/// The size that plays at this quality, among those of
+/// [`LoadedNam::size_costs`].
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+pub(super) fn size_at(size_costs: &[(f64, f32)], quality: f32) -> Option<usize> {
+    size_costs
+        .iter()
+        .position(|(end, _)| f64::from(quality) < *end)
+}
+
+/// What a change of quality did to the model that plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveChange {
+    /// It is on its way to another size.
+    Started,
+    /// The same size plays at both qualities.
+    SameSize,
+    /// It has to be built again for that.
+    NeedsLoad,
+}
+
+impl LoadedNam {
+    /// Goes to another size on the audio thread.  The engine gets the new size
+    /// ready a little in each block, then fades to it.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn change_quality(&mut self, quality: f32, rt_status: &RtStatusFlags) -> LiveChange {
+        if !matches!(self.model.as_ref(), StaticModel::Container(_)) {
+            return LiveChange::NeedsLoad;
+        }
+        let size = size_at(&self.size_costs, quality);
+        let same_size = size == size_at(&self.size_costs, self.quality);
+        self.quality = quality;
+        if same_size {
+            return LiveChange::SameSize;
+        }
+        match self.oversampled.as_mut() {
+            Some(bank) => bank.set_slimmable_size(quality, Some(rt_status)),
+            None => self.model.set_slimmable_size(quality, Some(rt_status)),
+        }
+        self.cost_ns_per_sample = size.map_or(0.0, |size| self.size_costs[size].1);
+        LiveChange::Started
+    }
+
+    /// Host frames that such a change takes at most, during which two sizes of
+    /// the model run.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn quality_change_frames(&self, host_rate: u32) -> usize {
+        let settling = match self.model.as_ref() {
+            StaticModel::Container(container) if self.model.prewarm_on_reset() => container
+                .submodels()
+                .iter()
+                .map(|(_, size)| size.prewarm_samples())
+                .max()
+                .unwrap_or(0),
+            _ => 0,
+        };
+        let rate = self.sample_rate.max(1) as usize;
+        let fade = rate * QUALITY_FADE_MS / 1_000;
+        (settling + fade) * host_rate as usize / rate
     }
 }
 
@@ -138,6 +221,7 @@ impl LoadedNam {
             dispatch_profile: "specialized",
             supports_quality: false,
             cost_ns_per_sample: 0.0,
+            size_costs: Vec::new(),
             facts: ModelFacts::empty(),
         }
     }
@@ -304,7 +388,7 @@ pub struct ModelFacts {
     pub training_delay_warnings: TrainingDelayWarnings,
     pub file_name: FixedText,
     pub format: FixedText,
-    /// True when the file declares no sample rate: nam-rs assumes 48 kHz.
+    /// True when the file declares no sample rate: NeuralAmpModeler-rs assumes 48 kHz.
     pub rate_assumed: bool,
     /// Number of breakpoints (quality transition points).
     pub quality_steps: u8,
@@ -324,6 +408,9 @@ pub struct ModelFacts {
     pub oversample: u8,
     /// The layers asked for at load, 0 being all of them.
     pub layers: u8,
+    /// The resampler asked for at load.  A model at the session rate plays
+    /// without any.
+    pub linear_resampler: bool,
     /// How many layers the whole model has, 0 when it cannot play fewer.
     pub layer_count: u8,
     /// What the model takes, with its oversampled copies.
@@ -360,6 +447,7 @@ impl ModelFacts {
             measured_loudness: None,
             oversample: 0,
             layers: 0,
+            linear_resampler: false,
             layer_count: 0,
             memory_bytes: 0,
             interface_dbu: crate::nam::DEFAULT_INTERFACE_DBU,
@@ -399,6 +487,9 @@ pub struct LoadedNam {
     pub supports_quality: bool,
     /// Measured steady-state inference cost, in nanoseconds per sample.
     pub cost_ns_per_sample: f32,
+    /// The cost of each size of a model that holds several, with the quality it
+    /// ends below; 0 when it was not measured.
+    pub size_costs: Vec<(f64, f32)>,
     /// Facts built by the loader and published to the UI.
     pub facts: ModelFacts,
 }

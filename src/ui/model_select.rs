@@ -38,7 +38,7 @@ impl App {
             self.status = "No model to convert.".to_string();
             return;
         };
-        match convert::to_namb(&path) {
+        match convert::to_namb(&path, convert::WeightsLayout::Original) {
             Ok(converted) => {
                 self.reload_models(false);
                 let name = converted.path.file_name().unwrap_or_default();

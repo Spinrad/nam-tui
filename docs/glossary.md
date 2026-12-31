@@ -15,6 +15,10 @@ through a hardware device (`hw:`), without JACK, PipeWire or PulseAudio.
 recordings of an amplifier or a pedal. The result, a `.nam` file, is a model,
 also called a capture. nam-tui plays models; it does not train them.
 
+**NeuralAmpModeler-rs, NAM-RS.** The engine: the library that reads a model and
+plays it. `NAM-RS` is its short name on the screen, where room is scarce. It has
+nothing to do with the `nam-rs` crate, another project.
+
 **Full rig.** A model of an amplifier and its cabinet together. It needs no
 IR.
 

@@ -200,14 +200,21 @@ fn the_thresholds_leave_a_margin_above_the_noise() {
         loudest_raw: 1.0e-5,
         steady: true,
     };
-    let thresholds = |soft, nam_tui, eco| Thresholds {
+    let thresholds = |soft, nam_tui, eco, classic| Thresholds {
         nam_rs: soft,
         nam_tui,
         expander: soft,
         eco,
+        classic,
     };
-    assert_eq!(reading.thresholds_db(6.0), thresholds(-55.0, -52.0, -40.0));
-    assert_eq!(reading.thresholds_db(10.0), thresholds(-55.0, -48.0, -40.0));
+    assert_eq!(
+        reading.thresholds_db(6.0, 10.0),
+        thresholds(-55.0, -52.0, -40.0, -36.0)
+    );
+    assert_eq!(
+        reading.thresholds_db(10.0, 6.0),
+        thresholds(-55.0, -48.0, -40.0, -40.0)
+    );
     // Half dB steps, always up.
     let reading = NoiseReading {
         mean: 1.1e-7,
@@ -215,16 +222,20 @@ fn the_thresholds_leave_a_margin_above_the_noise() {
         loudest_raw: 1.02e-5,
         ..reading
     };
-    assert_eq!(reading.thresholds_db(6.0), thresholds(-54.5, -51.5, -39.5));
+    assert_eq!(
+        reading.thresholds_db(6.0, 10.0),
+        thresholds(-54.5, -51.5, -39.5, -35.5)
+    );
 }
 
 #[test]
 fn a_silent_or_broken_input_still_gives_numbers() {
     let reading = measure(&vec![0.0; frames(1_500)]).expect("reading");
     assert!(reading.steady);
-    let thresholds = reading.thresholds_db(6.0);
+    let thresholds = reading.thresholds_db(6.0, 10.0);
     assert_eq!((thresholds.nam_rs, thresholds.nam_tui), (-105.0, -112.0));
     assert_eq!((thresholds.expander, thresholds.eco), (-105.0, -110.0));
+    assert_eq!(thresholds.classic, -106.0);
     for sample in [f32::NAN, f32::INFINITY] {
         let mut input = tone(1_000.0, -60.0, 1_500);
         input[frames(700)] = sample;
@@ -247,13 +258,17 @@ fn measured_thresholds_shut_the_noise_and_let_soft_notes_in() {
             };
             let noise = pickup(-75.0, hum, 1_500, 11);
             let reading = measure_by(&noise, &gate_settings, 64).expect("reading");
-            let thresholds = reading.thresholds_db(gate_settings.hysteresis_db);
+            let thresholds = reading.thresholds_db(
+                gate_settings.hysteresis_db,
+                gate_settings.classic_hysteresis_db,
+            );
             gate_settings.nam_threshold_db = thresholds.nam_rs;
             gate_settings.threshold_db = thresholds.nam_tui;
             gate_settings.expander_threshold_db = thresholds.expander;
             // So that its reduction shows on the state.
             gate_settings.expander_ratio = 20.0;
             gate_settings.eco_threshold_db = thresholds.eco;
+            gate_settings.classic_threshold_db = thresholds.classic;
 
             let alone = Around {
                 input_gain: 1.0,
@@ -268,8 +283,9 @@ fn measured_thresholds_shut_the_noise_and_let_soft_notes_in() {
             };
             let context = format!("{kind:?}, hum {hum}, low cut {low_cut_hz}");
             let after = pickup(-75.0, hum, 20_000, 77);
-            // ECO opens when it is switched on, and goes back in 60 ms.
-            let start = if kind == GateKind::Eco { frames(60) } else { 0 };
+            // These two open when they are switched on, and go back in 60 ms.
+            let opens = matches!(kind, GateKind::Eco | GateKind::Classic);
+            let start = if opens { frames(60) } else { 0 };
             state(&after[..start]);
             assert!(
                 state(&after[start..])

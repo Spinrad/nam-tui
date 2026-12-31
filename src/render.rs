@@ -25,7 +25,9 @@ use crate::audio::{MAX_BLOCK, MAX_MODEL_BLOCK};
 use crate::error::{AppError, Result};
 use crate::ipc::{ModelPath, SpscQueue};
 use crate::nam::loader::load_model_blocking;
-use crate::nam::{LoadKind, LoadOutcome, LoadRequest, LoadedNam, ModelManager, OutputMode};
+use crate::nam::{
+    LoadChoices, LoadKind, LoadOutcome, LoadRequest, LoadedNam, ModelManager, OutputMode,
+};
 use crate::shared::EngineShared;
 use crate::wav;
 
@@ -43,6 +45,7 @@ pub struct RenderOptions {
     pub ir_shape: crate::irs::IrShape,
     pub oversample: u8,
     pub layers: u8,
+    pub choices: LoadChoices,
     pub input_db: f32,
     pub output_db: f32,
     pub quality: f32,
@@ -169,6 +172,7 @@ pub fn render_wav(options: &RenderOptions) -> Result<RenderReport> {
         interface_dbu: options.interface_dbu,
         oversample: controls.oversample(),
         layers: options.layers,
+        choices: options.choices,
     };
     let loaded = match load_model_blocking(&system, &engine, request, RATE, MAX_MODEL_BLOCK) {
         LoadOutcome::Loaded(loaded) => loaded,
@@ -329,6 +333,7 @@ mod tests {
             ir_shape: crate::irs::IrNormalize::Off.into(),
             oversample: 0,
             layers: 0,
+            choices: LoadChoices::default(),
             input_db: 0.0,
             output_db: 0.0,
             quality: 1.0,

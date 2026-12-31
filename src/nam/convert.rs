@@ -7,11 +7,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use neural_amp_modeler_rs::common::diagnostics::SystemSnapshot;
+use neural_amp_modeler_rs::loader::nam_json::parse_nam_json;
 use neural_amp_modeler_rs::loader::nam_json::NamMetadata;
-use neural_amp_modeler_rs::loader::nam_json::{parse_nam_json, WeightsLayout};
+pub use neural_amp_modeler_rs::loader::nam_json::WeightsLayout;
 use neural_amp_modeler_rs::loader::namb::{parse_namb, NambHeader};
 use neural_amp_modeler_rs::loader::namb_encoder::encode_namb;
 use neural_amp_modeler_rs::loader::{ChannelMode, ModelLoader, PrewarmPolicy};
+use neural_amp_modeler_rs::models::NamModel;
 
 /// The version of the format with a checksum.
 const VERSION: u16 = 2;
@@ -89,21 +91,55 @@ impl Fillers {
     }
 }
 
+/// The order of the weights, by the name the command line gives it.
+pub fn layout_from_name(name: &str) -> Option<WeightsLayout> {
+    match name {
+        "original" => Some(WeightsLayout::Original),
+        "lstm" => Some(WeightsLayout::GateMajorLstm),
+        "wavenet" => Some(WeightsLayout::Interleaved4WaveNet),
+        _ => None,
+    }
+}
+
+/// What the model gives for a tenth of a second of a rising tone, bit for bit.
+fn sound(bytes: &[u8], name: &str) -> Result<Vec<u32>, String> {
+    let mut pair = ModelLoader::from_bytes_named(bytes, name)
+        .channel_mode(ChannelMode::Mono)
+        .load(&SystemSnapshot::capture())
+        .map_err(|error| error.to_string())?;
+    let model = pair.model_l.as_mut().ok_or("the engine built no model")?;
+    let input: Vec<f32> = (0..4_800)
+        .map(|n| n as f32 / 4_800.0 * (n as f32 * 0.07).sin())
+        .collect();
+    let mut output = vec![0.0f32; input.len()];
+    for (input, output) in input.chunks(64).zip(output.chunks_mut(64)) {
+        model.process(input, output);
+    }
+    Ok(output.iter().map(|sample| sample.to_bits()).collect())
+}
+
 /// Writes `amp.namb` next to `amp.nam`.  The new file is read again and built
 /// before anything is written, and never replaces another one.
-pub fn to_namb(source: &Path) -> Result<Converted, String> {
+///
+/// The other orders of the weights only fit some architectures, and the engine
+/// refuses the others.
+pub fn to_namb(source: &Path, layout: WeightsLayout) -> Result<Converted, String> {
     if is_namb(source) {
         return Err("it is a .namb file already".to_string());
     }
     let json = std::fs::read_to_string(source).map_err(|error| error.to_string())?;
     let model = parse_nam_json(&json).map_err(|error| error.to_string())?;
-    // The other layouts only fit some architectures, and load no faster.
-    let bytes =
-        encode_namb(&model, VERSION, WeightsLayout::Original).map_err(|error| error.to_string())?;
+    let bytes = encode_namb(&model, VERSION, layout).map_err(|error| error.to_string())?;
     let again = parse_namb(&bytes).map_err(|error| error.to_string())?;
     let bits = |weights: &[f32]| weights.iter().map(|weight| weight.to_bits()).collect();
     let (before, after): (Vec<u32>, Vec<u32>) = (bits(&model.weights), bits(&again.weights));
-    if before != after || model.architecture != again.architecture {
+    // In another order, only the sound tells.
+    let same = if layout == WeightsLayout::Original {
+        before == after
+    } else {
+        sound(json.as_bytes(), "original.nam")? == sound(&bytes, "converted.namb")?
+    };
+    if !same || model.architecture != again.architecture {
         return Err("the .namb file does not hold the same model".to_string());
     }
     ModelLoader::from_bytes_named(&bytes, "converted.namb")
@@ -136,7 +172,7 @@ mod tests {
 
     use std::sync::atomic::Ordering;
 
-    use neural_amp_modeler_rs::models::{NamModel, StaticModel};
+    use neural_amp_modeler_rs::models::StaticModel;
 
     use crate::ipc::ModelPath;
     use crate::nam::loader::load_model_blocking;
@@ -188,12 +224,67 @@ mod tests {
             "metadata_absent.nam",
         ] {
             let source = copy(name, &folder);
-            let converted = to_namb(&source).expect(name);
+            let converted = to_namb(&source, WeightsLayout::Original).expect(name);
             assert_eq!(converted.path, source.with_extension("namb"));
             let written = std::fs::read(&converted.path).expect("file");
             assert_eq!(converted.bytes_after, written.len());
             assert_eq!(play(&source), play(&converted.path), "{name}");
         }
+        std::fs::remove_dir_all(folder).expect("cleanup");
+    }
+
+    /// The two other orders keep the sound too, and move the weights.
+    #[test]
+    fn the_other_layouts_are_the_same_model() {
+        let folder = folder("layouts");
+        for (name, layout) in [("lstm_small.nam", "lstm"), ("wavenet_small.nam", "wavenet")] {
+            let source = copy(name, &folder);
+            let layout = layout_from_name(layout).expect("a layout");
+            let path = to_namb(&source, layout).expect(name).path;
+            assert_eq!(play(&source), play(&path), "{name}");
+            let bytes = std::fs::read(&path).expect("file");
+            let header = NambHeader::from_slice(&bytes).expect("header");
+            assert_eq!(header.get_layout(), layout, "{name}");
+            let weights = |bytes: &[u8]| parse_namb(bytes).expect("model").weights;
+            std::fs::remove_file(&path).expect("first file");
+            to_namb(&source, WeightsLayout::Original).expect(name);
+            let original = std::fs::read(&path).expect("file");
+            assert_ne!(weights(&bytes), weights(&original), "{name}");
+        }
+        std::fs::remove_dir_all(folder).expect("cleanup");
+    }
+
+    /// The comparison made before a file is written tells two models apart.
+    #[test]
+    fn two_models_do_not_have_the_same_sound() {
+        let folder = folder("sound");
+        let heard = ["lstm_small.nam", "wavenet_small.nam"].map(|name| {
+            let bytes = std::fs::read(copy(name, &folder)).expect("file");
+            sound(&bytes, name).expect(name)
+        });
+        assert_eq!(heard.each_ref().map(Vec::len), [4_800; 2]);
+        assert_ne!(heard[0], heard[1]);
+        std::fs::remove_dir_all(folder).expect("cleanup");
+    }
+
+    /// Each one is for one kind of model: nothing is written for the others.
+    #[test]
+    fn a_layout_for_another_model_is_refused() {
+        let folder = folder("refused");
+        for (name, layout) in [
+            ("wavenet_small.nam", WeightsLayout::GateMajorLstm),
+            ("a2.nam", WeightsLayout::GateMajorLstm),
+            ("lstm_small.nam", WeightsLayout::Interleaved4WaveNet),
+            ("a2.nam", WeightsLayout::Interleaved4WaveNet),
+        ] {
+            let source = copy(name, &folder);
+            let error = to_namb(&source, layout).expect_err(name);
+            assert!(error.contains("Layout"), "{name}: {error}");
+            assert!(!source.with_extension("namb").exists(), "{name}");
+        }
+        assert_eq!(layout_from_name("LSTM"), None);
+        let original = layout_from_name("original");
+        assert_eq!(original, Some(WeightsLayout::Original));
         std::fs::remove_dir_all(folder).expect("cleanup");
     }
 
@@ -205,7 +296,7 @@ mod tests {
         let folder = folder("undeclared");
         for name in ["a2.nam", "metadata_absent.nam", "metadata_full.nam"] {
             let source = copy(name, &folder);
-            let namb = to_namb(&source).expect(name).path;
+            let namb = to_namb(&source, WeightsLayout::Original).expect(name).path;
             let facts = |path: &Path| {
                 [
                     (OutputMode::Normalized, 18.0),
@@ -216,6 +307,7 @@ mod tests {
                     let engine = EngineShared::new();
                     engine.loader_running.store(true, Ordering::Release);
                     let request = LoadRequest {
+                        choices: Default::default(),
                         path: ModelPath::from_path(path).expect("path"),
                         quality: 1.0,
                         kind: LoadKind::User,
@@ -248,9 +340,12 @@ mod tests {
     #[test]
     fn only_the_values_the_engine_fills_in_are_forgotten() {
         let folder = folder("fillers");
-        let namb = to_namb(&copy("metadata_absent.nam", &folder))
-            .expect("file")
-            .path;
+        let namb = to_namb(
+            &copy("metadata_absent.nam", &folder),
+            WeightsLayout::Original,
+        )
+        .expect("file")
+        .path;
         let bytes = std::fs::read(&namb).expect("file");
         let found = Fillers::find(&bytes).expect("a header and JSON");
         assert!(found.input_level && found.output_level && found.metadata);
@@ -269,19 +364,19 @@ mod tests {
 
     #[test]
     fn nothing_is_replaced_and_a_bad_file_writes_nothing() {
-        let folder = folder("refused");
+        let folder = folder("replaced");
         let source = copy("linear.nam", &folder);
         let target = source.with_extension("namb");
         std::fs::write(&target, "mine").expect("file");
-        let error = to_namb(&source).expect_err("the file is there");
+        let error = to_namb(&source, WeightsLayout::Original).expect_err("the file is there");
         assert!(error.contains("linear.namb"), "{error}");
         assert_eq!(std::fs::read(&target).expect("file"), b"mine");
-        let error = to_namb(&target).expect_err("converted already");
+        let error = to_namb(&target, WeightsLayout::Original).expect_err("converted already");
         assert_eq!(error, "it is a .namb file already");
 
         let broken = folder.join("broken.nam");
         std::fs::write(&broken, "{").expect("file");
-        assert!(to_namb(&broken).is_err());
+        assert!(to_namb(&broken, WeightsLayout::Original).is_err());
         assert!(!broken.with_extension("namb").exists());
         std::fs::remove_dir_all(folder).expect("cleanup");
     }

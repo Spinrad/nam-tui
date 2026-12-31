@@ -112,20 +112,26 @@ pub fn absolute_model_path(path: &Path) -> Result<PathBuf> {
     Ok(absolute)
 }
 
+/// Finds a model again after its file has moved, under the same name.  Its
+/// content decides; without a hash, the name must be the only one, as for an IR.
+pub fn find_moved(dirs: &[PathBuf], name: &str, hash: Option<&str>) -> Option<PathBuf> {
+    let mut named = scan_models(dirs)
+        .into_iter()
+        .map(|entry| entry.path)
+        .filter(|path| {
+            let file = path.file_name().map(|file| file.to_string_lossy());
+            file.is_some_and(|file| file.eq_ignore_ascii_case(name))
+        });
+    match hash {
+        Some(hash) => named.find(|path| crate::settings::file_hash(path).as_deref() == Some(hash)),
+        None => named.next().filter(|_| named.next().is_none()),
+    }
+}
+
 /// Recursively scans the given roots for `.nam` files.
 ///
 /// Missing or unreadable roots are ignored.  Symbolic links to directories are
 /// not followed, and the scan is bounded to keep the UI responsive.
-pub fn find_all_by_basename(roots: &[PathBuf], basename: &str) -> Vec<PathBuf> {
-    scan_models(roots)
-        .into_iter()
-        .filter_map(|entry| {
-            let name = entry.path.file_name()?.to_string_lossy();
-            name.eq_ignore_ascii_case(basename).then_some(entry.path)
-        })
-        .collect()
-}
-
 pub fn scan_models(roots: &[PathBuf]) -> Vec<ModelEntry> {
     let mut entries = Vec::new();
     let mut seen = HashSet::new();

@@ -3,7 +3,8 @@
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
-use neural_amp_modeler_rs::dsp::cabsim::adapter::CabSimPairError;
+use neural_amp_modeler_rs::dsp::cabsim::adapter::{CabSimAdapter, CabSimPairError};
+use neural_amp_modeler_rs::dsp::cabsim::conv::ConvEngine;
 use neural_amp_modeler_rs::dsp::cabsim::level_policy::IrLevelPolicy;
 use neural_amp_modeler_rs::dsp::cabsim::loader::CabSimLoadedIr;
 use neural_amp_modeler_rs::loader::nam_json::LinearImplementation;
@@ -15,10 +16,12 @@ use neural_amp_modeler_rs::prelude::SystemSnapshot;
 use crate::audio::align::{ir_align_or_log, measure_ir_delay};
 use crate::audio::{MAX_BLOCK, MAX_MODEL_BLOCK};
 use crate::ipc::{Consumer, ModelPath, Producer};
-use crate::irs::{IrNormalize, IrShape};
+use crate::irs::{IrEngine, IrNormalize, IrShape};
 use crate::models::is_nam_file;
 use crate::nam::loader::load_model_blocking;
-use crate::nam::{LoadKind, LoadOutcome, LoadRequest, OutputMode, DEFAULT_INTERFACE_DBU};
+use crate::nam::{
+    LoadChoices, LoadKind, LoadOutcome, LoadRequest, OutputMode, DEFAULT_INTERFACE_DBU,
+};
 use crate::shared::EngineShared;
 
 /// 10 ms at 48 kHz, applied per sample.
@@ -39,7 +42,8 @@ const CAB_PARTITION: usize = 128;
 const CAB_WARMUP_MAX: usize = 8192;
 
 /// Loads, aligns and builds one cabinet off the real-time thread, from a `.wav`
-/// IR or a `.nam` model.  The interface and the offline renderer share this
+/// IR or a `.nam` model, with the latency that the dry signal has to follow:
+/// the start of the IR, and what its engine adds.  The interface and the offline renderer share this
 /// exact path; the messages are the ones the interface reports in its status
 /// line.
 pub(crate) fn build_cab_convolver(
@@ -63,8 +67,9 @@ pub(crate) fn build_cab_convolver(
     let ir_align_samples = ir_align_or_log(engine, measure_ir_delay(&samples, rate));
     // After the level is set: a cut takes away, and brings nothing else up.
     shape.cuts.apply(&mut samples, rate);
-    let cab = CabConvolver::new(&samples)?;
-    Ok((Box::new(cab), ir_align_samples))
+    let cab = CabConvolver::with_engine(&samples, shape.engine)?;
+    let latency = ir_align_samples + cab.added_latency();
+    Ok((Box::new(cab), latency))
 }
 
 /// Reads a mono `.wav` IR, at `rate` and at the level `normalize` asks for.
@@ -135,6 +140,7 @@ fn build_nam_cab(
         output_mode: OutputMode::Raw,
         oversample: 0,
         layers: 0,
+        choices: LoadChoices::default(),
         interface_dbu: DEFAULT_INTERFACE_DBU,
     };
     // The loader reports its progress in the shared state: give it its own, so
@@ -155,21 +161,32 @@ fn build_nam_cab(
     let StaticModel::Linear(linear) = loaded.model.as_ref() else {
         return Ok((Box::new(CabConvolver::from_model(loaded.model)), 0));
     };
-    // nam-rs keeps the weights reversed.
+    // NeuralAmpModeler-rs keeps the weights reversed.
     let samples: Vec<f32> = linear.weights.iter().rev().copied().collect();
     let ir_align_samples = ir_align_or_log(engine, measure_ir_delay(&samples, rate));
     let cab = CabConvolver::with_bias(&samples, linear.bias)?;
     Ok((Box::new(cab), ir_align_samples))
 }
 
+/// The direct part of a convolution reads the end of the reversed IR, and
+/// NeuralAmpModeler-rs wants it aligned: silence at the end makes up a whole number of cache
+/// lines.
+fn padded(samples: &[f32]) -> Vec<f32> {
+    let mut ir = samples.to_vec();
+    ir.resize(samples.len().next_multiple_of(16), 0.0);
+    ir
+}
+
 enum CabEngine {
     Ir(LinearModel),
+    Blocks(CabSimAdapter),
     Model(Box<StaticModel>),
 }
 
-/// One cabinet, ready to run, without delay: an IR, or a model.
+/// One cabinet, ready to run: an IR, or a model.  It adds no delay, except an
+/// IR on [`ConvEngine`].
 ///
-/// The first [`CAB_PARTITION`] samples of the IR are convolved directly, the
+/// With [`IrEngine::NamTui`], the first [`CAB_PARTITION`] samples of the IR are convolved directly, the
 /// rest by FFT, one partition ahead; an IR of fewer than two partitions runs
 /// entirely in the direct part.  NeuralAmpModeler-rs by itself takes the
 /// largest power of two up to half the IR, which makes the direct part and the
@@ -187,14 +204,24 @@ pub struct CabConvolver {
 impl CabConvolver {
     /// Builds the convolution off the real-time thread.
     pub fn new(samples: &[f32]) -> Result<Self, String> {
-        Self::with_bias(samples, 0.0)
+        Self::with_engine(samples, IrEngine::NamTui)
     }
 
+    fn with_engine(samples: &[f32], engine: IrEngine) -> Result<Self, String> {
+        match engine {
+            IrEngine::NamTui => Self::with_bias(samples, 0.0),
+            IrEngine::Auto => Self::linear(samples, LinearImplementation::Auto),
+            IrEngine::Direct => Self::linear(samples, LinearImplementation::Direct),
+            IrEngine::Blocks32 => Self::in_blocks(samples, 32),
+            IrEngine::Blocks64 => Self::in_blocks(samples, 64),
+            IrEngine::Blocks128 => Self::in_blocks(samples, 128),
+            IrEngine::Blocks256 => Self::in_blocks(samples, 256),
+        }
+    }
+
+    /// Our own way to cut an IR, on the convolution of the engine.
     fn with_bias(samples: &[f32], bias: f32) -> Result<Self, String> {
-        // The direct part reads the end of the reversed IR, and nam-rs wants it
-        // aligned: silence at the end makes up a whole number of cache lines.
-        let mut ir = samples.to_vec();
-        ir.resize(samples.len().next_multiple_of(16), 0.0);
+        let ir = padded(samples);
         let mut model = LinearModel::new(ir.clone(), bias, LinearImplementation::Direct)
             .map_err(|error| format!("IR: {error}"))?;
         if ir.len() >= 2 * CAB_PARTITION {
@@ -203,20 +230,54 @@ impl CabConvolver {
             model.implementation = LinearImplementation::Fft;
             model.mode = LinearMode::Fft(Box::new(state));
         }
+        Self::from_linear(model, samples.len())
+    }
+
+    /// The convolution of the engine, cut as it chooses.
+    fn linear(samples: &[f32], implementation: LinearImplementation) -> Result<Self, String> {
+        let model = LinearModel::new(padded(samples), 0.0, implementation)
+            .map_err(|error| format!("IR: {error}"))?;
+        Self::from_linear(model, samples.len())
+    }
+
+    fn from_linear(model: LinearModel, length: usize) -> Result<Self, String> {
         // An invalid state would play silence without a word.
         if !model.validate_state() {
             return Err("IR: the convolution refused this length".to_string());
         }
+        Ok(Self::ready(CabEngine::Ir(model), length))
+    }
+
+    fn in_blocks(samples: &[f32], block: usize) -> Result<Self, String> {
+        let adapter = ConvEngine::new(samples, block)
+            .and_then(|engine| CabSimAdapter::new(Box::new(engine)))
+            .map_err(|error| format!("IR: {error}"))?;
+        // What it still holds comes out one block late.
+        Ok(Self::ready(
+            CabEngine::Blocks(adapter),
+            samples.len() + block,
+        ))
+    }
+
+    fn ready(engine: CabEngine, memory: usize) -> Self {
         let mut convolver = Self {
-            engine: CabEngine::Ir(model),
-            memory: samples.len(),
+            engine,
+            memory,
             input: vec![0.0; MAX_BLOCK as usize],
         };
-        // The first block makes nam-rs detect the CPU: do it here, not on the
+        // The first block makes NeuralAmpModeler-rs detect the CPU: do it here, not on the
         // audio thread.
         convolver.process_block(&mut [0.0]);
         convolver.reset();
-        Ok(convolver)
+        convolver
+    }
+
+    /// How much later the engine of the cabinet lets the sound out, in samples.
+    fn added_latency(&self) -> u32 {
+        match &self.engine {
+            CabEngine::Blocks(adapter) => adapter.latency_samples() as u32,
+            CabEngine::Ir(_) | CabEngine::Model(_) => 0,
+        }
     }
 
     /// Wraps a model that the loader has already run and settled.
@@ -231,12 +292,17 @@ impl CabConvolver {
     /// Runs one block in place.
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn process_block(&mut self, samples: &mut [f32]) {
+        if let CabEngine::Blocks(adapter) = &mut self.engine {
+            adapter.process_block(samples, None);
+            return;
+        }
         for chunk in samples.chunks_mut(self.input.len()) {
             let input = &mut self.input[..chunk.len()];
             input.copy_from_slice(chunk);
             match &mut self.engine {
                 CabEngine::Ir(model) => NamModel::process(model, input, chunk),
                 CabEngine::Model(model) => model.process(input, chunk),
+                CabEngine::Blocks(_) => {}
             }
         }
     }
@@ -252,8 +318,10 @@ impl CabConvolver {
     /// for the audio thread, and the warm-up replaces it before it is heard.
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn reset(&mut self) {
-        if let CabEngine::Ir(model) = &mut self.engine {
-            model.reset(0, 0);
+        match &mut self.engine {
+            CabEngine::Ir(model) => model.reset(0, 0),
+            CabEngine::Blocks(adapter) => adapter.reset(),
+            CabEngine::Model(_) => {}
         }
     }
 }
@@ -262,7 +330,7 @@ impl CabConvolver {
 /// IR without allocating on the audio thread.
 pub enum CabCommand {
     /// Installs `convolver`.  `ir_align_samples` is the delay of the IR's own
-    /// start, which the dry signal follows.
+    /// start, and that of its engine, which the dry signal follows.
     Set {
         convolver: Box<CabConvolver>,
         ir_align_samples: u32,
@@ -721,6 +789,85 @@ mod tests {
             error,
             "IR loading: missing.wav: No such file or directory (os error 2)"
         );
+    }
+
+    const ENGINES: [(IrEngine, usize); 7] = [
+        (IrEngine::NamTui, 0),
+        (IrEngine::Auto, 0),
+        (IrEngine::Direct, 0),
+        (IrEngine::Blocks32, 32),
+        (IrEngine::Blocks64, 64),
+        (IrEngine::Blocks128, 128),
+        (IrEngine::Blocks256, 256),
+    ];
+
+    /// Against the sum of products, for a short IR and for one that takes
+    /// several parts in every engine, in blocks of any size.
+    #[test]
+    fn every_ir_engine_gives_the_convolution_at_its_latency() {
+        let input = noise(4_000, 7);
+        for length in [60, 1_500] {
+            let decay = |(n, x): (usize, f32)| x * (-(n as f32) * 5.0 / length as f32).exp();
+            let ir: Vec<f32> = noise(length, 3)
+                .into_iter()
+                .enumerate()
+                .map(decay)
+                .collect();
+            let expected: Vec<f64> = (0..input.len())
+                .map(|n| {
+                    let taps = ir.iter().take(n + 1).enumerate();
+                    taps.map(|(k, tap)| f64::from(*tap) * f64::from(input[n - k]))
+                        .sum()
+                })
+                .collect();
+            for (engine, latency) in ENGINES {
+                let mut cab = CabConvolver::with_engine(&ir, engine).expect("convolver");
+                assert_eq!(cab.added_latency() as usize, latency, "{engine:?}");
+                assert_eq!(cab.warmup_frames(), length + latency, "{engine:?}");
+                let mut output = input.clone();
+                let mut rest = output.as_mut_slice();
+                let before = (alloc_audit::allocations(), alloc_audit::deallocations());
+                alloc_audit::enter_audio();
+                // The reset must leave nothing of what was played before.
+                cab.process_block(&mut [0.5; 700]);
+                cab.reset();
+                for size in [1, 32, 100, 128, 1_024].into_iter().cycle() {
+                    let (block, after) = rest.split_at_mut(size.min(rest.len()));
+                    cab.process_block(block);
+                    if after.is_empty() {
+                        break;
+                    }
+                    rest = after;
+                }
+                alloc_audit::leave_audio();
+                let after = (alloc_audit::allocations(), alloc_audit::deallocations());
+                assert_eq!(before, after, "{engine:?}");
+                assert!(output[..latency].iter().all(|x| *x == 0.0), "{engine:?}");
+                for (n, expected) in expected[..input.len() - latency].iter().enumerate() {
+                    let error = (f64::from(output[n + latency]) - expected).abs();
+                    assert!(error < 1.0e-4, "{engine:?}, {length}, {n}: {error}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_latency_of_a_cabinet_counts_its_engine() {
+        let path = std::env::temp_dir().join(format!("nam-tui-ir-{}.wav", std::process::id()));
+        let mut ir = vec![0.0f32; 512];
+        ir[9] = 0.5;
+        crate::wav::write_float32_mono(&path, &ir, 48_000).expect("write IR");
+        for (engine, latency) in ENGINES {
+            let shape = IrShape {
+                engine,
+                ..IrShape::default()
+            };
+            let engine_shared = EngineShared::new();
+            let (_, total) =
+                build_cab_convolver(&path, shape, 48_000, &engine_shared).expect("cabinet");
+            assert_eq!(total as usize, 9 + latency, "{engine:?}");
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     /// The engine reads stereo IRs since 5.0; playing the left channel alone
@@ -1978,7 +2125,7 @@ mod tests {
     }
 
     /// The output is the exact convolution, without any delay, for IRs below,
-    /// at and above the first FFT size, for lengths nam-rs does not align by
+    /// at and above the first FFT size, for lengths NeuralAmpModeler-rs does not align by
     /// itself, and for every block size, larger than the input copy included.
     #[test]
     fn convolver_is_exact_and_adds_no_delay() {

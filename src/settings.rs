@@ -16,7 +16,7 @@ use crate::alsa::pcm::Transfer;
 use crate::audio::gate::{GateKind, GatePosition, GateSettings};
 use crate::audio::output::LimiterKind;
 use crate::cli::Config;
-use crate::irs::{is_cabinet_file, IrCuts, IrNormalize, IrShape};
+use crate::irs::{is_cabinet_file, IrCuts, IrEngine, IrNormalize, IrShape};
 use crate::models;
 use crate::nam::{OutputMode, DEFAULT_INTERFACE_DBU, MAX_INTERFACE_DBU, MIN_INTERFACE_DBU};
 use crate::rt::{CpuSleep, Hardening};
@@ -25,7 +25,7 @@ use neural_amp_modeler_rs::common::params::{AdaptiveComputeMode, SlimOverride};
 
 pub const SETTINGS_VERSION: u32 = 1;
 
-/// A saved interface level outside nam-rs's bounds falls back to its default.
+/// A saved interface level outside NeuralAmpModeler-rs's bounds falls back to its default.
 pub(crate) fn sanitize_interface_dbu(value: f32) -> f32 {
     if value.is_finite() && (MIN_INTERFACE_DBU..=MAX_INTERFACE_DBU).contains(&value) {
         value
@@ -98,6 +98,39 @@ impl From<IrNormalize> for IrNormalizeBy {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SavedIrEngine {
+    Auto,
+    Direct,
+    #[serde(rename = "blocks-32")]
+    Blocks32,
+    #[serde(rename = "blocks-64")]
+    Blocks64,
+    #[serde(rename = "blocks-128")]
+    Blocks128,
+    #[serde(rename = "blocks-256")]
+    Blocks256,
+    /// Any other name too: a file from a later version still loads.
+    #[default]
+    #[serde(other)]
+    NamTui,
+}
+
+impl From<IrEngine> for SavedIrEngine {
+    fn from(engine: IrEngine) -> Self {
+        match engine {
+            IrEngine::NamTui => Self::NamTui,
+            IrEngine::Auto => Self::Auto,
+            IrEngine::Direct => Self::Direct,
+            IrEngine::Blocks32 => Self::Blocks32,
+            IrEngine::Blocks64 => Self::Blocks64,
+            IrEngine::Blocks128 => Self::Blocks128,
+            IrEngine::Blocks256 => Self::Blocks256,
+        }
+    }
+}
+
 /// Any other name, in a file from a later version, is the gate 0.3 had.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -105,6 +138,7 @@ pub enum SavedGateType {
     NamRs,
     Expander,
     Eco,
+    Classic,
     #[default]
     #[serde(other)]
     NamTui,
@@ -117,6 +151,7 @@ impl From<GateKind> for SavedGateType {
             GateKind::NamTui => Self::NamTui,
             GateKind::Expander => Self::Expander,
             GateKind::Eco => Self::Eco,
+            GateKind::Classic => Self::Classic,
         }
     }
 }
@@ -213,6 +248,10 @@ pub struct Settings {
     pub ir_low_cut_hz: u32,
     /// 0 is off.
     pub ir_high_cut_hz: u32,
+    /// Like the next two that may be absent: a preset from before them keeps
+    /// what the user chose since.
+    #[serde(default)]
+    pub ir_engine: Option<SavedIrEngine>,
     pub cab_enabled: bool,
     pub input_db: f32,
     pub output_db: f32,
@@ -249,10 +288,21 @@ pub struct Settings {
     pub gate_expander_threshold_db: f32,
     pub gate_expander_ratio: f32,
     pub gate_eco_threshold_db: f32,
+    pub gate_classic_threshold_db: f32,
+    pub gate_classic_hysteresis_db: f32,
+    pub gate_classic_hold_ms: u32,
+    pub gate_classic_fade_ms: u32,
     /// The gates of the engine hear the guitar after the Input gain.
     pub gate_after_input: bool,
     pub activation_fast: bool,
     pub oversample: u8,
+    /// Linear phase instead of minimum phase.
+    pub resampler_linear: bool,
+    /// Without a load, for a model that holds several sizes.
+    #[serde(default)]
+    pub quality_live: Option<bool>,
+    #[serde(default)]
+    pub warm_up: Option<bool>,
     /// 0 is all of them.
     pub layers: u8,
     pub dc_filter: bool,
@@ -289,6 +339,7 @@ impl Default for Settings {
             ir_normalize_by: config.ir_shape.normalize.into(),
             ir_low_cut_hz: 0,
             ir_high_cut_hz: 0,
+            ir_engine: Some(SavedIrEngine::NamTui),
             cab_enabled: false,
             input_db: 0.0,
             output_db: 0.0,
@@ -314,9 +365,16 @@ impl Default for Settings {
             gate_expander_threshold_db: gate.expander_threshold_db,
             gate_expander_ratio: gate.expander_ratio,
             gate_eco_threshold_db: gate.eco_threshold_db,
+            gate_classic_threshold_db: gate.classic_threshold_db,
+            gate_classic_hysteresis_db: gate.classic_hysteresis_db,
+            gate_classic_hold_ms: gate.classic_hold_ms,
+            gate_classic_fade_ms: gate.classic_fade_ms,
             gate_after_input: gate.after_input,
             activation_fast: false,
             oversample: 0,
+            resampler_linear: false,
+            quality_live: Some(false),
+            warm_up: Some(true),
             layers: 0,
             dc_filter: false,
             limiter: SavedLimiter::Off,
@@ -369,6 +427,27 @@ impl Settings {
             ));
         }
         Ok(Some(settings))
+    }
+
+    /// Puts a file that could not be read aside, before another takes its name:
+    /// a comma too many must not cost every setting.  Returns its new name.
+    pub fn keep_unreadable(root: Option<&Path>) -> Result<Option<PathBuf>, String> {
+        let Some(path) = root.map(|root| root.join("nam-tui/settings.json")) else {
+            return Ok(None);
+        };
+        if !path.exists() {
+            return Ok(None);
+        }
+        let kept = (1..)
+            .map(|number| match number {
+                1 => path.with_extension("json.bad"),
+                _ => path.with_extension(format!("json.bad{number}")),
+            })
+            .find(|kept| kept.symlink_metadata().is_err())
+            .expect("a free name");
+        std::fs::rename(&path, &kept)
+            .map_err(|error| format!("renaming {}: {error}", path.display()))?;
+        Ok(Some(kept))
     }
 
     pub fn presets_dir(root: Option<&Path>) -> Option<PathBuf> {
@@ -566,20 +645,11 @@ impl Settings {
 
     /// Applies only values that are syntactically valid.  CLI arguments are
     /// parsed after this base, so they always win.
+    ///
+    /// A model or an IR whose file is not in its place is left out: see
+    /// [`Self::find_model`] and [`Self::find_ir`], which take the folders of the
+    /// session.
     pub fn apply_to_config(&self, config: &mut Config) {
-        self.apply_to_config_with_default(config, models::default_models_dir());
-    }
-
-    #[cfg(test)]
-    pub(crate) fn apply_to_config_in_home(&self, config: &mut Config, home: &Path) {
-        self.apply_to_config_with_default(config, Some(models::default_models_dir_in(home)));
-    }
-
-    fn apply_to_config_with_default(
-        &self,
-        config: &mut Config,
-        default_models_dir: Option<PathBuf>,
-    ) {
         if let Ok(device) = crate::device_spec::canonical_device(&self.device) {
             config.device = device;
         }
@@ -594,37 +664,35 @@ impl Settings {
         config.rt_hardening = self.hardening();
         config.cpu_sleep = self.cpu_sleep.unwrap_or(config.cpu_sleep);
         config.transfer = self.transfer.unwrap_or(config.transfer);
-        let mut model_roots = if config.models_dirs.is_empty() {
-            default_models_dir.into_iter().collect()
-        } else {
-            config.models_dirs.clone()
+        config.model = self.model_in_place();
+        config.initial_ir = self.ir_in_place();
+        config.ir_shape = IrShape {
+            engine: self.ir_engine().unwrap_or(config.ir_shape.engine),
+            ..self.ir_shape()
         };
-        for root in &self.model_search_paths {
-            if !model_roots.contains(root) {
-                model_roots.push(root.clone());
-            }
-        }
-        let direct = self
-            .model
+        config.interface_dbu = sanitize_interface_dbu(self.interface_dbu);
+    }
+
+    fn model_in_place(&self) -> Option<PathBuf> {
+        self.model
             .as_ref()
             .filter(|path| models::validate_model_path(path).is_ok())
-            .cloned();
-        config.model = direct.or_else(|| {
-            let name = self.model_basename.as_deref()?;
-            let candidates = models::find_all_by_basename(&model_roots, name);
-            if let Some(hash) = &self.model_hash {
-                if let Some(matching) = candidates
-                    .iter()
-                    .find(|path| file_hash(path).as_deref() == Some(hash.as_str()))
-                {
-                    return Some(matching.clone());
+            .cloned()
+    }
+
+    /// The saved model, looked for when its file has moved: in these folders,
+    /// then in those of the session that saved it.
+    pub fn find_model(&self, dirs: &[PathBuf]) -> Option<PathBuf> {
+        self.model_in_place().or_else(|| {
+            let mut dirs = dirs.to_vec();
+            for dir in &self.model_search_paths {
+                if !dirs.contains(dir) {
+                    dirs.push(dir.clone());
                 }
             }
-            candidates.into_iter().next()
-        });
-        config.initial_ir = self.ir_in_place();
-        config.ir_shape = self.ir_shape();
-        config.interface_dbu = sanitize_interface_dbu(self.interface_dbu);
+            let name = self.model_basename.as_deref()?;
+            models::find_moved(&dirs, name, self.model_hash.as_deref())
+        })
     }
 
     fn ir_in_place(&self) -> Option<PathBuf> {
@@ -644,7 +712,21 @@ impl Settings {
         IrShape {
             normalize: self.ir_normalization(),
             cuts: IrCuts::new(self.ir_low_cut_hz, self.ir_high_cut_hz),
+            engine: self.ir_engine().unwrap_or_default(),
         }
+    }
+
+    /// Absent from a file from before it.
+    pub fn ir_engine(&self) -> Option<IrEngine> {
+        self.ir_engine.map(|engine| match engine {
+            SavedIrEngine::NamTui => IrEngine::NamTui,
+            SavedIrEngine::Auto => IrEngine::Auto,
+            SavedIrEngine::Direct => IrEngine::Direct,
+            SavedIrEngine::Blocks32 => IrEngine::Blocks32,
+            SavedIrEngine::Blocks64 => IrEngine::Blocks64,
+            SavedIrEngine::Blocks128 => IrEngine::Blocks128,
+            SavedIrEngine::Blocks256 => IrEngine::Blocks256,
+        })
     }
 
     pub fn hardening(&self) -> Hardening {
@@ -674,6 +756,7 @@ impl Settings {
                 SavedGateType::NamTui => GateKind::NamTui,
                 SavedGateType::Expander => GateKind::Expander,
                 SavedGateType::Eco => GateKind::Eco,
+                SavedGateType::Classic => GateKind::Classic,
             },
             nam_threshold_db: self.gate_nam_threshold_db,
             threshold_db: self.gate_threshold_db,
@@ -692,6 +775,10 @@ impl Settings {
             expander_threshold_db: self.gate_expander_threshold_db,
             expander_ratio: self.gate_expander_ratio,
             eco_threshold_db: self.gate_eco_threshold_db,
+            classic_threshold_db: self.gate_classic_threshold_db,
+            classic_hysteresis_db: self.gate_classic_hysteresis_db,
+            classic_hold_ms: self.gate_classic_hold_ms,
+            classic_fade_ms: self.gate_classic_fade_ms,
             after_input: self.gate_after_input,
         }
     }
@@ -734,6 +821,13 @@ impl Settings {
         controls.set_gate(&self.gate());
         controls.set_activation_fast(self.activation_fast);
         controls.set_oversample(self.oversample);
+        controls.set_linear_resampler(self.resampler_linear);
+        if let Some(live) = self.quality_live {
+            controls.set_quality_live(live);
+        }
+        if let Some(warm_up) = self.warm_up {
+            controls.set_warm_up(warm_up);
+        }
         controls.set_layers(self.layers);
         let mode = if self.adaptive_mode == 0 && self.adaptive {
             AdaptiveComputeMode::Conservative
@@ -864,9 +958,7 @@ mod tests {
             model_search_paths: vec![root.clone()],
             ..Settings::default()
         };
-        let mut config = Config::default();
-        settings.apply_to_config_in_home(&mut config, &root);
-        assert_eq!(config.model.as_deref(), Some(model.as_path()));
+        assert_eq!(settings.find_model(&[]), Some(model));
         std::fs::remove_dir_all(&root).expect("cleanup");
     }
 
@@ -1316,6 +1408,7 @@ mod tests {
             ir_normalize_by: IrNormalizeBy::Peak,
             ir_low_cut_hz: 0,
             ir_high_cut_hz: 0,
+            ir_engine: None,
             cab_enabled: false,
             input_db: 2.0,
             output_db: 1.0,
@@ -1342,9 +1435,16 @@ mod tests {
             gate_expander_threshold_db: -60.0,
             gate_expander_ratio: 2.0,
             gate_eco_threshold_db: -60.0,
+            gate_classic_threshold_db: -60.0,
+            gate_classic_hysteresis_db: 10.0,
+            gate_classic_hold_ms: 43,
+            gate_classic_fade_ms: 5,
             gate_after_input: false,
             activation_fast: false,
             oversample: 2,
+            resampler_linear: false,
+            quality_live: None,
+            warm_up: None,
             layers: 0,
             dc_filter: false,
             limiter: SavedLimiter::Off,
@@ -1377,6 +1477,7 @@ mod tests {
             ir_normalize_by: IrNormalizeBy::Loudness,
             ir_low_cut_hz: 95,
             ir_high_cut_hz: 6_500,
+            ir_engine: Some(SavedIrEngine::Blocks64),
             cab_enabled: true,
             input_db: -3.5,
             output_db: 2.5,
@@ -1402,9 +1503,16 @@ mod tests {
             gate_expander_threshold_db: -48.0,
             gate_expander_ratio: 3.5,
             gate_eco_threshold_db: -66.0,
+            gate_classic_threshold_db: -57.0,
+            gate_classic_hysteresis_db: 8.0,
+            gate_classic_hold_ms: 90,
+            gate_classic_fade_ms: 12,
             gate_after_input: true,
             activation_fast: true,
             oversample: 2,
+            resampler_linear: true,
+            quality_live: Some(true),
+            warm_up: Some(false),
             layers: 7,
             dc_filter: true,
             limiter: SavedLimiter::TruePeak,
@@ -1436,6 +1544,7 @@ mod tests {
         assert_eq!(actual.ir_hash, expected.ir_hash);
         assert_eq!(actual.ir_low_cut_hz, expected.ir_low_cut_hz);
         assert_eq!(actual.ir_high_cut_hz, expected.ir_high_cut_hz);
+        assert_eq!(actual.ir_engine, expected.ir_engine);
         assert_eq!(actual.cab_enabled, expected.cab_enabled);
         assert_eq!(actual.input_db, expected.input_db);
         assert_eq!(actual.output_db, expected.output_db);
@@ -1448,6 +1557,9 @@ mod tests {
         assert_eq!(actual.gate(), expected.gate());
         assert_eq!(actual.activation_fast, expected.activation_fast);
         assert_eq!(actual.oversample, expected.oversample);
+        assert_eq!(actual.resampler_linear, expected.resampler_linear);
+        assert_eq!(actual.quality_live, expected.quality_live);
+        assert_eq!(actual.warm_up, expected.warm_up);
         assert_eq!(actual.layers, expected.layers);
         assert_eq!(actual.dc_filter, expected.dc_filter);
         assert_eq!(actual.limiter, expected.limiter);
@@ -2169,40 +2281,77 @@ mod tests {
         }
     }
 
+    /// The content decides, wherever the file is; another amp of the same name
+    /// is not the one that was saved.
     #[test]
-    fn apply_to_config_matches_the_hash_and_checks_candidate_order() {
+    fn a_model_that_moved_is_known_by_its_content() {
+        // Longer than the buffer the file is read with.
         const HASH: &str = "66915c0872933db504e7578828dd85b7e74a4e0a061f9756793b89c4151bd4b5";
         let dir = TempDir::new("c4");
-        let non_matching = dir.path().join("a/amp.nam");
-        let matching = dir.path().join("z/amp.nam");
-        std::fs::create_dir_all(non_matching.parent().expect("a")).expect("a dir");
-        std::fs::create_dir_all(matching.parent().expect("z")).expect("z dir");
-        std::fs::write(&non_matching, b"x").expect("non matching");
-        std::fs::write(&matching, vec![b'a'; 70_000]).expect("matching");
-
-        assert_eq!(file_hash(&matching).as_deref(), Some(HASH));
-        // 276:31 `*` -> `+` uses a 1088-byte buffer; the read loop still hashes
-        // the whole file, so that mutant is equivalent and cannot be killed.
-        assert_eq!(
-            crate::models::find_all_by_basename(&[dir.path().to_path_buf()], "amp.nam"),
-            vec![non_matching.clone(), matching.clone()]
-        );
-
-        let empty = TempDir::new("c4-empty");
-        let mut config = Config {
-            models_dirs: vec![empty.path().to_path_buf()],
-            ir_dirs: vec![empty.path().to_path_buf()],
-            ..Config::default()
+        let place = |folder: &str, bytes: &[u8]| {
+            let path = dir.path().join(folder).join("amp.nam");
+            std::fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+            std::fs::write(&path, bytes).expect("model");
+            path
         };
-        Settings {
+        let other = place("a", b"x");
+        let mine = place("z", &vec![b'a'; 70_000]);
+        assert_eq!(file_hash(&mine).as_deref(), Some(HASH));
+        let folder = |path: &Path| path.parent().expect("folder").to_path_buf();
+        let (others, all) = ([folder(&other)], [dir.path().to_path_buf()]);
+
+        let saved = |hash: Option<&str>, dirs: &[PathBuf]| Settings {
             model: Some(PathBuf::from("/missing/amp.nam")),
-            model_basename: Some("amp.nam".to_string()),
-            model_hash: Some(HASH.to_string()),
-            model_search_paths: vec![dir.path().to_path_buf()],
+            model_basename: Some("AMP.nam".to_string()),
+            model_hash: hash.map(str::to_string),
+            model_search_paths: dirs.to_vec(),
             ..Settings::default()
+        };
+        // In the folders of this session, then in those of the one that saved it.
+        let found = saved(Some(HASH), &[]).find_model(&all);
+        assert_eq!(found.as_ref(), Some(&mine));
+        let found = saved(Some(HASH), &all).find_model(&others);
+        assert_eq!(found.as_ref(), Some(&mine));
+        assert_eq!(saved(Some(HASH), &[]).find_model(&others), None);
+        // Without a hash, only a name that is alone tells.
+        assert_eq!(saved(None, &[]).find_model(&others), Some(other));
+        assert_eq!(saved(None, &[]).find_model(&all), None);
+        // A file in its place needs no search.
+        let mut here = saved(Some("0"), &[]);
+        here.model = Some(mine.clone());
+        assert_eq!(here.find_model(&[]), Some(mine));
+
+        let mut config = Config::default();
+        saved(Some(HASH), &all).apply_to_config(&mut config);
+        assert_eq!(config.model, None);
+    }
+
+    #[test]
+    fn an_unreadable_file_is_put_aside_under_a_free_name() {
+        let root = TempDir::new("aside");
+        assert_eq!(Settings::keep_unreadable(None), Ok(None));
+        assert_eq!(Settings::keep_unreadable(Some(root.path())), Ok(None));
+        let folder = root.path().join("nam-tui");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let path = folder.join("settings.json");
+        for name in [
+            "settings.json.bad",
+            "settings.json.bad2",
+            "settings.json.bad3",
+        ] {
+            std::fs::write(&path, name).expect("file");
+            let kept = Settings::keep_unreadable(Some(root.path())).expect("kept");
+            assert_eq!(kept, Some(folder.join(name)));
+            assert!(!path.exists());
         }
-        .apply_to_config(&mut config);
-        assert_eq!(config.model.as_deref(), Some(matching.as_path()));
+        for name in [
+            "settings.json.bad",
+            "settings.json.bad2",
+            "settings.json.bad3",
+        ] {
+            let kept = std::fs::read_to_string(folder.join(name)).expect("kept");
+            assert_eq!(kept, name);
+        }
     }
 
     #[test]
@@ -2254,6 +2403,9 @@ mod tests {
             gate_release_ms: 40,
             activation_fast: true,
             oversample: 2,
+            resampler_linear: true,
+            quality_live: Some(true),
+            warm_up: Some(false),
             adaptive_mode: 2,
             adaptive: false,
             slim_override: 2,
@@ -2265,6 +2417,7 @@ mod tests {
         assert_eq!(controls.input_db(), -3.5);
         assert_eq!(controls.output_db(), 2.5);
         assert_eq!(controls.quality(), 0.5);
+        assert!(controls.linear_resampler() && controls.quality_live() && !controls.warm_up());
         assert!(controls.bypass());
         assert!(controls.gate_enabled());
         assert_eq!(controls.gate_threshold_db(), -45.0);
@@ -2345,6 +2498,29 @@ mod tests {
                 expected,
                 "mode {mode}, adaptive {adaptive}"
             );
+        }
+    }
+
+    #[test]
+    fn the_ir_engine_is_read_by_name() {
+        for (saved, engine) in [
+            ("nam-tui", IrEngine::NamTui),
+            ("auto", IrEngine::Auto),
+            ("direct", IrEngine::Direct),
+            ("blocks-32", IrEngine::Blocks32),
+            ("blocks-64", IrEngine::Blocks64),
+            ("blocks-128", IrEngine::Blocks128),
+            ("blocks-256", IrEngine::Blocks256),
+        ] {
+            let json = format!(r#"{{"ir_engine":"{saved}"}}"#);
+            let settings: Settings = serde_json::from_str(&json).expect("settings");
+            assert_eq!(settings.ir_shape().engine, engine);
+            let written = serde_json::to_value(SavedIrEngine::from(engine)).expect("name");
+            assert_eq!(written, saved);
+        }
+        for other in ["{}", r#"{"ir_engine":"from a later version"}"#] {
+            let settings: Settings = serde_json::from_str(other).expect("settings");
+            assert_eq!(settings.ir_shape().engine, IrEngine::NamTui);
         }
     }
 

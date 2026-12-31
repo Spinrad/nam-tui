@@ -377,8 +377,8 @@ impl App {
     /// for.  A file that does not load does not block: the next press
     /// starts from it.
     pub(super) fn step_file(&mut self, kind: BrowserKind, forward: bool) {
-        // The engine drops a model asked for during a load: wait for its end
-        // rather than skip a file.
+        // During a load, the engine only keeps the last model asked for: wait for
+        // its end rather than skip a file.
         if kind == BrowserKind::Model
             && (!self.commands.is_empty()
                 || self.engine.telemetry.model_state() == ModelState::Loading)

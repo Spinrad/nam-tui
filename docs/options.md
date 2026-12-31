@@ -31,21 +31,25 @@ of a new installation. `settings.json` is in `~/.config/nam-tui`, or in
 |---|---|---|
 | Gate |  | `gate_enabled`: `false` |
 | Gate type |  | `gate_type`: `"nam-rs"` |
-| Threshold |  | `gate_nam_threshold_db`: `-60.0`, `gate_threshold_db`: `-60.0`, `gate_expander_threshold_db`: `-60.0`, `gate_eco_threshold_db`: `-60.0` |
+| Threshold |  | `gate_nam_threshold_db`: `-60.0`, `gate_threshold_db`: `-60.0`, `gate_expander_threshold_db`: `-60.0`, `gate_eco_threshold_db`: `-60.0`, `gate_classic_threshold_db`: `-60.0` |
 | Ratio |  | `gate_expander_ratio`: `2.0` |
 | Gate hears |  | `gate_after_input`: `false` |
 | Position |  | `gate_position`: `"before-amp"` |
-| Hysteresis |  | `gate_hysteresis_db`: `6.0` |
+| Hysteresis |  | `gate_hysteresis_db`: `6.0`, `gate_classic_hysteresis_db`: `10.0` |
 | Attack |  | `gate_attack_ms`: `1.0` |
-| Hold |  | `gate_hold_ms`: `30` |
+| Hold |  | `gate_hold_ms`: `30`, `gate_classic_hold_ms`: `43` |
+| Fade |  | `gate_classic_fade_ms`: `5` |
 | Release |  | `gate_release_ms`: `200`, `gate_release_auto`: `true` |
 | Auto max |  | `gate_auto_max_ms`: `400` |
 | Depth |  | `gate_depth_db`: `null` |
 | Detector low cut |  | `gate_low_cut_hz`: `0` |
 | Activation |  | `activation_fast`: `false` |
 | Oversampling |  | `oversample`: `0` |
+| Resampler |  | `resampler_linear`: `false` |
 | Adaptive quality |  | `adaptive_mode`: `0`, `adaptive`: `false` |
 | Quality lock |  | `slim_override`: `0` |
+| Quality change |  | `quality_live`: `false` |
+| Warm-up |  | `warm_up`: `true` |
 | Layers | `--layers` | `layers`: `0` |
 | DC filter |  | `dc_filter`: `false` |
 | Limiter |  | `limiter`: `"off"` |
@@ -59,6 +63,7 @@ of a new installation. `settings.json` is in `~/.config/nam-tui`, or in
 | Normalize |  | `ir_normalize`: `true`, `ir_normalize_by`: `"loudness"` |
 | Low cut |  | `ir_low_cut_hz`: `0` |
 | High cut |  | `ir_high_cut_hz`: `0` |
+| IR engine |  | `ir_engine`: `"nam-tui"` |
 
 ### Audio page
 
@@ -82,7 +87,7 @@ of a new installation. `settings.json` is in `~/.config/nam-tui`, or in
 
 ### Not in the interface
 
-`--models-dir`, `--ir-dir`, `--rt-cpu`: they are not saved, so give them each time.
+`--models-dir`, `--ir-dir`, `--rt-cpu`, `--engine-log`: they are not saved, so give them each time.
 
 ## Command line
 
@@ -137,7 +142,11 @@ session only; only the device is saved.
                       64 MiB of trace: longer is refused at small periods
   --trace-report PATH Print the summary of a --trace file
   --trace-export PATH Write a --trace file as Perfetto JSON to stdout
+  --engine-log LEVEL  Show what NeuralAmpModeler-rs reports: error, warn, info
+                      or debug; in the Log of the interface, or on stderr
   --convert-namb PATH Write the .nam model PATH as a .namb file next to it
+  --namb-layout NAME  Order of the weights in that file: original (default),
+                      lstm or wavenet, each for one kind of model
   --bench             Offline benchmark, no audio device needed
   --bench-json PATH   Write the benchmark result as JSON (implies --bench)
   --bench-cpu N       Run the benchmark on CPU N instead of the audio core
@@ -157,14 +166,7 @@ What NeuralAmpModeler-rs 5.0.0 lets a program choose, and nam-tui does not offer
 
 | In NeuralAmpModeler-rs | Why not |
 |---|---|
-| `GateParams` | An older gate that also stops the model during silence, with its hold and its fade to set. The `ECO` gate of the DSP page does that job, with those of the engine. |
-| `NamResampler::new_linear` | A linear-phase resampler, for models that do not run at 48 kHz. It adds more latency, and rings a little before each attack as well as after. |
-| `ConvEngine`, `CabSimAdapter` | An IR engine for blocks of one fixed size. The adapter takes any size, and adds a block of latency. nam-tui runs its IRs in `LinearModel`, which adds none. |
-| `LinearImplementation::Auto` | Splits an IR in two or three large parts. The cost of a long IR then falls on one block out of many; nam-tui uses parts of 128 samples. |
-| `WeightsLayout` | Two other orders for the weights of a `.namb` file, each for one kind of model. The files that nam-tui writes keep the original order, which fits every model; we timed the others, and they load no faster. |
-| `LoggerConfig` | The log of the engine. nam-tui reports its errors in its own messages; the rest of that log is not shown. |
 | `ChannelMode::DualMono`, stereo IRs | A second model, or a second IR, for a right channel. nam-tui is mono for now: it builds one model, and refuses a stereo IR. |
-| `PrewarmPolicy` | Whether a model is warmed up when it loads. nam-tui always does it, in small steps of its own, so that quitting never waits for it. |
 | `update_weights`, `set_activation_modulation` | Change the weights or the modulation of an A2 model while it plays, for a program that computes them. nam-tui plays the model as it is in the file. |
 | `avx512` | Kernels for recent CPUs, for research. The engine's author measured them slower than the AVX2 ones on every model it tried. If you build nam-tui yourself, a feature of the same name turns them on. |
 | `fft-radix4-planner`, `heap-audit`, `testing`, `pinned`, `on-demand` | Tools for the development of the engine itself. |

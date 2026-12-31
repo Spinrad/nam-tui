@@ -175,6 +175,38 @@ fn trace_report_prints_the_summary_on_stdout() {
     fs::remove_dir_all(root).expect("remove temporary directory");
 }
 
+/// What the engine reports goes to stderr, for the modes without the interface.
+#[test]
+fn the_engine_log_only_shows_when_asked_for() {
+    let root = temporary_directory("engine-log");
+    let input = root.join("input.wav");
+    wav::write_float32_mono(&input, &[0.1; 480], 48_000).expect("write the input");
+    for (level, shown) in [(None, false), (Some("error"), false), (Some("info"), true)] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_nam-tui"));
+        command.arg("--render-wav").arg(&input);
+        command.arg(root.join("output.wav"));
+        command.arg("--model").arg(fixture_model("linear.nam"));
+        if let Some(level) = level {
+            command.args(["--engine-log", level]);
+        }
+        let run = command
+            .env("XDG_CONFIG_HOME", &root)
+            .env("XDG_DATA_HOME", &root)
+            .env("HOME", &root)
+            .output()
+            .expect("run nam-tui");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{level:?}: {stderr}");
+        assert_eq!(
+            stderr.contains("NAM-RS INFO: "),
+            shown,
+            "{level:?}: {stderr}"
+        );
+        assert!(!String::from_utf8_lossy(&run.stdout).contains("NAM-RS"));
+    }
+    fs::remove_dir_all(root).expect("remove temporary directory");
+}
+
 /// A session never starts on the bare amp because its IR does not load.
 #[test]
 fn an_ir_that_does_not_load_stops_before_the_card_opens() {

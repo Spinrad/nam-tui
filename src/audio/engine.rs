@@ -1274,14 +1274,13 @@ fn run_loop<T: Tracer, P: Probe>(
                     .telemetry
                     .playback_timeouts
                     .fetch_add(1, Ordering::Relaxed);
-                duplex
-                    .recover_rt(
-                        buffers.silence.as_slice(),
-                        config.no_rt,
-                        config.rt_priority,
-                        rt_status,
-                    )
-                    .map_err(LoopError::Pcm)?;
+                duplex.recover_session(
+                    engine,
+                    buffers,
+                    config.no_rt,
+                    config.rt_priority,
+                    rt_status,
+                )?;
                 continue;
             }
             Err(error) => {

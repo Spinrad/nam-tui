@@ -12,16 +12,17 @@ use crate::alsa::pcm::Transfer;
 use crate::audio::cab::CabCommand;
 use crate::audio::cab::CabConvolver;
 use crate::audio::gate::{
-    GateKind, GatePosition, GateSettings, MAX_ATTACK_MS, MAX_DEPTH_DB, MAX_HOLD_MS,
+    GateKind, GatePosition, GateSettings, MAX_ATTACK_MS, MAX_DEPTH_DB, MAX_FADE_MS, MAX_HOLD_MS,
     MAX_HYSTERESIS_DB, MAX_LOW_CUT_HZ, MAX_RATIO, MAX_RELEASE_MS, MAX_THRESHOLD_DB, MIN_ATTACK_MS,
-    MIN_AUTO_MAX_MS, MIN_DEPTH_DB, MIN_LOW_CUT_HZ, MIN_RATIO, MIN_RELEASE_MS, MIN_THRESHOLD_DB,
+    MIN_AUTO_MAX_MS, MIN_DEPTH_DB, MIN_FADE_MS, MIN_LOW_CUT_HZ, MIN_RATIO, MIN_RELEASE_MS,
+    MIN_THRESHOLD_DB,
 };
 use crate::audio::output::LimiterKind;
 use crate::audio::trace::TraceStateCell;
 use crate::ipc::{AudioCommand, Consumer, Producer, SpscQueue};
 use crate::nam::{
-    LoadOutcome, LoadRequest, LoadedNam, OutputMode, DEFAULT_INTERFACE_DBU, MAX_INTERFACE_DBU,
-    MIN_INTERFACE_DBU,
+    LoadChoices, LoadOutcome, LoadRequest, LoadedNam, OutputMode, DEFAULT_INTERFACE_DBU,
+    MAX_INTERFACE_DBU, MIN_INTERFACE_DBU,
 };
 use crate::rt::{CpuSleep, Hardening};
 use crate::telemetry::Telemetry;
@@ -68,6 +69,10 @@ pub struct Controls {
     gate_expander_threshold_db: AtomicU32,
     gate_expander_ratio: AtomicU32,
     gate_eco_threshold_db: AtomicU32,
+    gate_classic_threshold_db: AtomicU32,
+    gate_classic_hysteresis_db: AtomicU32,
+    gate_classic_hold_ms: AtomicU32,
+    gate_classic_fade_ms: AtomicU32,
     gate_after_input: AtomicBool,
     /// Number of noise measurements asked for; the audio thread answers the last.
     noise_request: AtomicU32,
@@ -76,6 +81,9 @@ pub struct Controls {
     limiter: AtomicU8,
     oversample: AtomicU8,
     layers: AtomicU8,
+    linear_resampler: AtomicBool,
+    warm_up: AtomicBool,
+    quality_live: AtomicBool,
     adaptive_mode: AtomicU8,
     slim_override: AtomicU8,
     cab_enabled: AtomicBool,
@@ -108,6 +116,10 @@ impl Controls {
             gate_expander_threshold_db: AtomicU32::new(gate.expander_threshold_db.to_bits()),
             gate_expander_ratio: AtomicU32::new(gate.expander_ratio.to_bits()),
             gate_eco_threshold_db: AtomicU32::new(gate.eco_threshold_db.to_bits()),
+            gate_classic_threshold_db: AtomicU32::new(gate.classic_threshold_db.to_bits()),
+            gate_classic_hysteresis_db: AtomicU32::new(gate.classic_hysteresis_db.to_bits()),
+            gate_classic_hold_ms: AtomicU32::new(gate.classic_hold_ms),
+            gate_classic_fade_ms: AtomicU32::new(gate.classic_fade_ms),
             gate_after_input: AtomicBool::new(gate.after_input),
             noise_request: AtomicU32::new(0),
             activation_fast: AtomicBool::new(false),
@@ -115,6 +127,9 @@ impl Controls {
             limiter: AtomicU8::new(0),
             oversample: AtomicU8::new(0),
             layers: AtomicU8::new(0),
+            linear_resampler: AtomicBool::new(false),
+            warm_up: AtomicBool::new(true),
+            quality_live: AtomicBool::new(false),
             adaptive_mode: AtomicU8::new(0),
             slim_override: AtomicU8::new(0),
             cab_enabled: AtomicBool::new(false),
@@ -149,9 +164,9 @@ impl Controls {
     ///
     /// The audio path already multiplies every block by `db_to_linear` of this
     /// value, and a non-finite target counts as settled there, so negative
-    /// infinity gives an exact zero gain without adding work to the loop.  The
-    /// search restores a finite value by rewriting the settings from disk; a
-    /// normal session never calls this.
+    /// infinity gives an exact zero gain without adding work to the loop.  Nothing
+    /// restores it: the program ends with the search.  A normal session never
+    /// calls this.
     pub fn set_output_muted(&self) {
         self.output_db
             .store(f32::NEG_INFINITY.to_bits(), Ordering::Relaxed);
@@ -230,6 +245,10 @@ impl Controls {
             expander_threshold_db: self.gate_expander_threshold_db(),
             expander_ratio: self.gate_expander_ratio(),
             eco_threshold_db: self.gate_eco_threshold_db(),
+            classic_threshold_db: self.gate_classic_threshold_db(),
+            classic_hysteresis_db: self.gate_classic_hysteresis_db(),
+            classic_hold_ms: self.gate_classic_hold_ms(),
+            classic_fade_ms: self.gate_classic_fade_ms(),
             after_input: self.gate_after_input(),
         }
     }
@@ -251,6 +270,10 @@ impl Controls {
         self.set_gate_expander_threshold_db(gate.expander_threshold_db);
         self.set_gate_expander_ratio(gate.expander_ratio);
         self.set_gate_eco_threshold_db(gate.eco_threshold_db);
+        self.set_gate_classic_threshold_db(gate.classic_threshold_db);
+        self.set_gate_classic_hysteresis_db(gate.classic_hysteresis_db);
+        self.set_gate_classic_hold_ms(gate.classic_hold_ms);
+        self.set_gate_classic_fade_ms(gate.classic_fade_ms);
         self.set_gate_after_input(gate.after_input);
     }
 
@@ -326,6 +349,54 @@ impl Controls {
                 Ordering::Relaxed,
             );
         }
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn gate_classic_threshold_db(&self) -> f32 {
+        f32::from_bits(self.gate_classic_threshold_db.load(Ordering::Relaxed))
+    }
+
+    pub fn set_gate_classic_threshold_db(&self, value: f32) {
+        if value.is_finite() {
+            self.gate_classic_threshold_db.store(
+                value.clamp(MIN_THRESHOLD_DB, MAX_THRESHOLD_DB).to_bits(),
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn gate_classic_hysteresis_db(&self) -> f32 {
+        f32::from_bits(self.gate_classic_hysteresis_db.load(Ordering::Relaxed))
+    }
+
+    pub fn set_gate_classic_hysteresis_db(&self, value: f32) {
+        if value.is_finite() {
+            self.gate_classic_hysteresis_db.store(
+                value.clamp(0.0, MAX_HYSTERESIS_DB).to_bits(),
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn gate_classic_hold_ms(&self) -> u32 {
+        self.gate_classic_hold_ms.load(Ordering::Relaxed)
+    }
+
+    pub fn set_gate_classic_hold_ms(&self, value: u32) {
+        self.gate_classic_hold_ms
+            .store(value.min(MAX_HOLD_MS), Ordering::Relaxed);
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn gate_classic_fade_ms(&self) -> u32 {
+        self.gate_classic_fade_ms.load(Ordering::Relaxed)
+    }
+
+    pub fn set_gate_classic_fade_ms(&self, value: u32) {
+        self.gate_classic_fade_ms
+            .store(value.clamp(MIN_FADE_MS, MAX_FADE_MS), Ordering::Relaxed);
     }
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -523,6 +594,44 @@ impl Controls {
         self.layers.load(Ordering::Relaxed)
     }
 
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn linear_resampler(&self) -> bool {
+        self.linear_resampler.load(Ordering::Relaxed)
+    }
+
+    pub fn set_linear_resampler(&self, value: bool) {
+        self.linear_resampler.store(value, Ordering::Relaxed);
+    }
+
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn warm_up(&self) -> bool {
+        self.warm_up.load(Ordering::Relaxed)
+    }
+
+    pub fn set_warm_up(&self, value: bool) {
+        self.warm_up.store(value, Ordering::Relaxed);
+    }
+
+    /// Whether the quality changes while the model plays, without a load.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn quality_live(&self) -> bool {
+        self.quality_live.load(Ordering::Relaxed)
+    }
+
+    pub fn set_quality_live(&self, value: bool) {
+        self.quality_live.store(value, Ordering::Relaxed);
+    }
+
+    /// What the next load is asked for, beside the sound.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn load_choices(&self) -> LoadChoices {
+        LoadChoices {
+            linear_resampler: self.linear_resampler(),
+            warm_up: self.warm_up(),
+            live_quality: self.quality_live(),
+        }
+    }
+
     pub fn set_oversample(&self, value: u8) {
         self.oversample.store(value.min(2), Ordering::Relaxed);
     }
@@ -565,6 +674,10 @@ impl Default for Controls {
         Self::new()
     }
 }
+
+const LOG_LINES: usize = 64;
+/// About fifteen come with each model at `debug`.
+const LOG_LINES_WITH_THE_ENGINE: usize = 512;
 
 pub struct LogRing {
     entries: VecDeque<String>,
@@ -704,10 +817,15 @@ impl EngineShared {
             active_config: Mutex::new(None),
             rollback: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
-            logs: Mutex::new(LogRing::new(64)),
+            logs: Mutex::new(LogRing::new(LOG_LINES)),
             trace_state: Arc::new(TraceStateCell::new()),
             fatal: Mutex::new(None),
         }
+    }
+
+    /// Keeps more lines, so that those of the engine do not push ours out.
+    pub fn make_room_for_the_engine_log(&self) {
+        lock(&self.logs).capacity = LOG_LINES_WITH_THE_ENGINE;
     }
 
     pub fn log(&self, message: impl Into<String>) {
@@ -769,6 +887,10 @@ mod tests {
             expander_threshold_db: -200.0,
             expander_ratio: 0.0,
             eco_threshold_db: -200.0,
+            classic_threshold_db: -200.0,
+            classic_hysteresis_db: -1.0,
+            classic_hold_ms: 0,
+            classic_fade_ms: 0,
             after_input: true,
         });
         let lowest = GateSettings {
@@ -788,6 +910,10 @@ mod tests {
             expander_threshold_db: -100.0,
             expander_ratio: 1.5,
             eco_threshold_db: -100.0,
+            classic_threshold_db: -100.0,
+            classic_hysteresis_db: 0.0,
+            classic_hold_ms: 0,
+            classic_fade_ms: 1,
             after_input: true,
         };
         assert_eq!(controls.gate(), lowest);
@@ -796,6 +922,8 @@ mod tests {
         controls.set_gate_expander_threshold_db(f32::NAN);
         controls.set_gate_expander_ratio(f32::NAN);
         controls.set_gate_eco_threshold_db(f32::NAN);
+        controls.set_gate_classic_threshold_db(f32::NAN);
+        controls.set_gate_classic_hysteresis_db(f32::NAN);
         controls.set_gate_hysteresis_db(f32::NAN);
         controls.set_gate_attack_ms(f32::NAN);
         controls.set_gate_depth_db(Some(f32::NAN));
@@ -817,6 +945,10 @@ mod tests {
             expander_threshold_db: 20.0,
             expander_ratio: 99.0,
             eco_threshold_db: 20.0,
+            classic_threshold_db: 20.0,
+            classic_hysteresis_db: 90.0,
+            classic_hold_ms: 9_000,
+            classic_fade_ms: 9_000,
             after_input: false,
         });
         assert_eq!(
@@ -838,6 +970,10 @@ mod tests {
                 expander_threshold_db: 0.0,
                 expander_ratio: 20.0,
                 eco_threshold_db: 0.0,
+                classic_threshold_db: 0.0,
+                classic_hysteresis_db: 40.0,
+                classic_hold_ms: 500,
+                classic_fade_ms: 500,
                 after_input: false,
             }
         );
@@ -878,6 +1014,23 @@ mod tests {
         controls.set_calibrate_input(true);
         assert!(controls.calibrate_input());
         assert_eq!(controls.output_mode(), OutputMode::Raw);
+    }
+
+    #[test]
+    fn a_load_carries_each_choice() {
+        let controls = Controls::new();
+        let choices = |linear_resampler, warm_up, live_quality| LoadChoices {
+            linear_resampler,
+            warm_up,
+            live_quality,
+        };
+        assert_eq!(controls.load_choices(), choices(false, true, false));
+        controls.set_linear_resampler(true);
+        assert_eq!(controls.load_choices(), choices(true, true, false));
+        controls.set_warm_up(false);
+        assert_eq!(controls.load_choices(), choices(true, false, false));
+        controls.set_quality_live(true);
+        assert_eq!(controls.load_choices(), choices(true, false, true));
     }
 
     #[test]
@@ -945,5 +1098,14 @@ mod tests {
             .entries
             .iter()
             .any(|message| message.as_str() == "message 0"));
+        drop(logs);
+
+        engine.make_room_for_the_engine_log();
+        for index in 65..600 {
+            engine.log(format!("message {index}"));
+        }
+        let logs = lock(&engine.logs);
+        assert_eq!(logs.entries.len(), 512);
+        assert_eq!(logs.entries.front().map(String::as_str), Some("message 88"));
     }
 }

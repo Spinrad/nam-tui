@@ -199,7 +199,7 @@ fn not_pinned_off() -> SystemCheck {
         "rt",
         Status::Info,
         "not pinned (hardening off)",
-        "nam-rs",
+        "NeuralAmpModeler-rs",
         Permission::User,
         Scope::Both,
     )
@@ -218,7 +218,7 @@ pub(crate) fn engine_checks(engine: &EngineShared, no_rt: bool) -> Vec<SystemChe
             )
         };
         return vec![
-            not_running("rt.core", "rt", Scope::Both, "nam-rs"),
+            not_running("rt.core", "rt", Scope::Both, "NeuralAmpModeler-rs"),
             mlockall,
             scheduler,
         ];

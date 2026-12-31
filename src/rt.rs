@@ -197,7 +197,7 @@ fn limit_cpu_sleep<G>(
     match result {
         Ok(guard) => {
             messages.push(format!(
-                "CPU sleep: {} (PM QoS, {latency_us} µs, nam-rs).",
+                "CPU sleep: {} (PM QoS, {latency_us} µs, NeuralAmpModeler-rs).",
                 sleep.label()
             ));
             Some(guard)
@@ -393,7 +393,7 @@ pub fn restore_original_affinity() {
 
 static ORIGINAL_AFFINITY: OnceLock<Vec<usize>> = OnceLock::new();
 
-/// What nam-rs reads of the machine, but with the CPUs it may choose from
+/// What NeuralAmpModeler-rs reads of the machine, but with the CPUs it may choose from
 /// given: Linux would leave out the isolated ones, and after a session, all
 /// but the one that the audio thread was pinned to.
 struct ChoiceOfCpus<'a, S> {
@@ -440,7 +440,7 @@ impl CpuSets {
         }
     }
 
-    /// The CPUs that nam-rs may choose from.
+    /// The CPUs that NeuralAmpModeler-rs may choose from.
     ///
     /// Linux leaves the isolated CPUs out of what a program starts with, so
     /// they are added, unless something else (`taskset`, a service) restricted
@@ -461,7 +461,7 @@ impl CpuSets {
         (self.candidates(None).iter()).any(|cpu| self.isolated.contains(cpu))
     }
 
-    /// nam-rs's choice among `candidates`: an isolated CPU if there is one.
+    /// NeuralAmpModeler-rs's choice among `candidates`: an isolated CPU if there is one.
     fn choose<S: SysfsTopologySource>(
         &self,
         requested: Option<usize>,
@@ -482,7 +482,7 @@ impl CpuSets {
 
     /// Chooses the audio core and moves the audio thread to it with `pin`.
     ///
-    /// The system may refuse an isolated core (a control group): nam-rs then
+    /// The system may refuse an isolated core (a control group): NeuralAmpModeler-rs then
     /// chooses among the CPUs this program started with.
     fn pin_audio_core<S: SysfsTopologySource>(
         &self,
@@ -604,7 +604,7 @@ pub fn prepare(
     let mlock = if memory_lock == MemoryLock::Lock {
         match mlockall_current() {
             Ok(()) => {
-                messages.push("Memory locked (mlockall, nam-rs).".to_string());
+                messages.push("Memory locked (mlockall, NeuralAmpModeler-rs).".to_string());
                 true
             }
             Err(error) => {
@@ -625,7 +625,7 @@ pub fn prepare(
         let thp = disable_thp();
         hardening_steps.record_step(HARDENING_THP, &thp);
         match thp {
-            Ok(()) => messages.push("THP disabled (nam-rs).".to_string()),
+            Ok(()) => messages.push("THP disabled (NeuralAmpModeler-rs).".to_string()),
             Err(error) => messages.push(format!("THP unchanged ({error}).")),
         }
     }
@@ -660,7 +660,9 @@ pub fn prepare(
         housekeeping_cpus = receipt.housekeeping_cpus;
         hardening_steps.record_step(HARDENING_AFFINITY, &affinity);
         match affinity {
-            Ok(()) => messages.push(format!("Audio thread pinned to CPU {cpu} (nam-rs).")),
+            Ok(()) => messages.push(format!(
+                "Audio thread pinned to CPU {cpu} (NeuralAmpModeler-rs)."
+            )),
             Err(error) => messages.push(format!("CPU affinity {cpu} unavailable (error {error}).")),
         }
         if !housekeeping_cpus.is_empty() {
@@ -676,7 +678,9 @@ pub fn prepare(
         // The request is announced before the promotion so the whole report can
         // be logged before the streams start.  A refusal is logged afterwards,
         // while the thread is still in SCHED_OTHER.
-        messages.push("SCHED_FIFO requested through nam-rs (configurable priority).".to_string());
+        messages.push(
+            "SCHED_FIFO requested through NeuralAmpModeler-rs (configurable priority).".to_string(),
+        );
     }
 
     // The loader already sets this; doing it here also covers a --no-rt run
@@ -811,7 +815,7 @@ impl Housekeeping {
         if self.cpus.is_empty() {
             restore_original_affinity();
         } else {
-            // nam-rs logs a refusal, and the thread then stays where it is.
+            // NeuralAmpModeler-rs logs a refusal, and the thread then stays where it is.
             let _ = apply_housekeeping_affinity(&self.cpus);
         }
     }
@@ -1428,7 +1432,7 @@ mod tests {
         );
     }
 
-    /// A machine with two threads per core, as far as nam-rs reads it.
+    /// A machine with two threads per core, as far as NeuralAmpModeler-rs reads it.
     struct SmtMachine {
         cpus: usize,
         isolated: &'static str,
@@ -1740,12 +1744,18 @@ mod tests {
         let (asked, guard, steps, message) = sleep_request(CpuSleep::Light, true);
         assert_eq!((asked, guard), (Some(2), Some(2)));
         assert_eq!((steps.succeeded, steps.failed), (HARDENING_PM_QOS, 0));
-        assert_eq!(message, "CPU sleep: LIGHT (PM QoS, 2 µs, nam-rs).");
+        assert_eq!(
+            message,
+            "CPU sleep: LIGHT (PM QoS, 2 µs, NeuralAmpModeler-rs)."
+        );
 
         let (asked, guard, steps, message) = sleep_request(CpuSleep::None, true);
         assert_eq!((asked, guard), (Some(0), Some(0)));
         assert_eq!((steps.succeeded, steps.failed), (HARDENING_PM_QOS, 0));
-        assert_eq!(message, "CPU sleep: NONE (PM QoS, 0 µs, nam-rs).");
+        assert_eq!(
+            message,
+            "CPU sleep: NONE (PM QoS, 0 µs, NeuralAmpModeler-rs)."
+        );
 
         let (asked, guard, steps, message) = sleep_request(CpuSleep::Deep, true);
         assert_eq!((asked, guard), (None, None));

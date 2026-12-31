@@ -4,6 +4,37 @@ All dates are UTC. Format: Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.4.0-dev.5] - 2026-12-31 "Der Finne" (pre-release)
+
+### Added
+
+- Amp, DSP, Cabinet and Audio pages: the selected line now has an explanation, then its default, next to that of NeuralAmpModeler-rs when it has the same setting.
+
+The rest is what nam-tui still left out of NeuralAmpModeler-rs. Stereo comes later; [the list of every option](docs/options.md) says what else is missing, and why. All of it is off, or on what you had: the sound does not change until you do.
+
+- Cabinet page: IR engine chooses [how a `.wav` IR is computed](docs/usage.md#the-engine-of-an-ir): our way, as before, or one of those of the engine, `AUTO`, `DIRECT`, or `BLOCKS` of 32 to 256 samples. The sound is the same; the CPU and the latency are not.
+- DSP page: Resampler, [`MINIMUM PHASE` or `LINEAR PHASE`](docs/usage.md#the-resampler), for the models that do not run at 48 kHz.
+- DSP page: Quality change, [`RELOAD` or `LIVE`](docs/usage.md#quality-change). With `LIVE`, a model that holds several sizes, like most A2, goes from one to another at once, without loading the file again, for you and for adaptive quality.
+- DSP page: [Warm-up](docs/usage.md#warm-up) can be turned off, to load a model a little sooner and hear it start cold.
+- DSP page: a fifth gate, [`CLASSIC (NAM-RS)`](docs/usage.md#the-noise-gate), the first one of the engine. Like `ECO`, it cuts and stops the amp model while you do not play, but you set its hysteresis, its hold and its fade.
+- `--namb-layout`, with `--convert-namb`, writes [the weights in one of the two other orders](docs/usage.md#the-model-page) of the `.namb` format, for an LSTM model or for a WaveNet one from before A2. The sound is the same to the bit.
+- `--engine-log` shows [what the engine reports](docs/usage.md#command-line-options) when it reads a file, builds a model or sets up the machine: in the log of the interface, or on stderr.
+
+### Changed
+
+- Gate type: `NAM-RS` is now called `NAM-RS (DEFAULT)`. Only the name changes.
+- The engine is called NeuralAmpModeler-rs everywhere; `NAM-RS` is its short name on the screen.
+
+### Fixed
+
+- DSP page: the explanations disappeared with the gate `NAM-TUI`, whose settings fill the page, unless the terminal was tall. They now stay under the list, which scrolls.
+- System page and `--check`: Sound servers says that the servers found are running, and that nam-tui does not use them. It always talks to ALSA directly.
+- A `settings.json` that nam-tui cannot read, for a comma too many or because a later version wrote it, was replaced by the defaults when you quit. It is now kept as `settings.json.bad`, and the interface says that it was not read.
+- Closing the window of nam-tui, losing its connection or shutting the machine down lost every change of the session. The settings are now saved as with `q`.
+- A model or a preset asked for while another model was loading was forgotten, and nam-tui said that it was loaded: you could hear the amp of one preset with the settings of another. It now loads next, and the last one asked for wins.
+- A saved model that moved is found again in the folders of `--models-dir`, at the start and for the presets; the log says where. Another file with the same name is no longer taken for it: its content decides, as for an IR.
+- After a stall of the card, the header could go on showing `SCHED_FIFO` when the audio thread had lost it.
+
 ## [0.4.0-dev.4] - 2026-12-29 "Der Finne" (pre-release)
 
 ### Added
@@ -386,7 +417,7 @@ Pre-release of 0.3 "Finländaren": it works on our machine, it is not finished. 
 ### Added
 
 - System page (after Presets): kernel preemption model, isolation parameters on the kernel command line, CPU governor, SMT, C-states, transparent huge pages, the sound card's interrupts (vectors, affinity, threads), the audio core, real-time limits, memory locking, the audio thread's policy, who holds the card and which sound servers are running. Each line has a status and, where it helps, a recommendation. The page only reads: nam-tui never changes system settings.
-- `--check` prints the same report, including the audio core nam-rs would choose when hardening is on; `--check --json` prints it as JSON.
+- `--check` prints the same report, including the audio core NeuralAmpModeler-rs would choose when hardening is on; `--check --json` prints it as JSON.
 - `--rt-cpu N` chooses the audio core. It requires `--rt-hardening`, and it is refused if the CPU is not available to the process.
 
 ### Changed

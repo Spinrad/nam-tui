@@ -1,5 +1,6 @@
 //! Every option of nam-tui, once: its line in the interface, the command-line
-//! options that set it, where it is saved, and what it drives in nam-rs.
+//! options that set it, where it is saved, and what it drives in
+//! NeuralAmpModeler-rs.
 //!
 //! Nothing here runs in the program.  The tests compare this list with the
 //! real things, so an option added in one place and forgotten in another fails
@@ -22,7 +23,7 @@ struct Opt {
     cli: &'static [&'static str],
     /// Fields of `settings.json`, also used by the presets.
     saved: &'static [&'static str],
-    /// Fields of nam-rs's `ProcessingParams`.
+    /// Fields of NeuralAmpModeler-rs's `ProcessingParams`.
     engine: &'static [&'static str],
 }
 
@@ -55,21 +56,25 @@ const OPTIONS: &[(&str, &[Opt])] = &[
     ("DSP", &[
         opt(&["Gate"], &[], &["gate_enabled"], &[]),
         opt(&["Gate type"], &[], &["gate_type"], &[]),
-        opt(&["Threshold"], &[], &["gate_nam_threshold_db", "gate_threshold_db", "gate_expander_threshold_db", "gate_eco_threshold_db"], &["gate_threshold_db"]),
+        opt(&["Threshold"], &[], &["gate_nam_threshold_db", "gate_threshold_db", "gate_expander_threshold_db", "gate_eco_threshold_db", "gate_classic_threshold_db"], &["gate_threshold_db"]),
         opt(&["Ratio"], &[], &["gate_expander_ratio"], &[]),
         opt(&["Gate hears"], &[], &["gate_after_input"], &[]),
         opt(&["Position"], &[], &["gate_position"], &[]),
-        opt(&["Hysteresis"], &[], &["gate_hysteresis_db"], &[]),
+        opt(&["Hysteresis"], &[], &["gate_hysteresis_db", "gate_classic_hysteresis_db"], &[]),
         opt(&["Attack"], &[], &["gate_attack_ms"], &[]),
-        opt(&["Hold"], &[], &["gate_hold_ms"], &[]),
+        opt(&["Hold"], &[], &["gate_hold_ms", "gate_classic_hold_ms"], &[]),
+        opt(&["Fade"], &[], &["gate_classic_fade_ms"], &[]),
         opt(&["Release"], &[], &["gate_release_ms", "gate_release_auto"], &[]),
         opt(&["Auto max"], &[], &["gate_auto_max_ms"], &[]),
         opt(&["Depth"], &[], &["gate_depth_db"], &[]),
         opt(&["Detector low cut"], &[], &["gate_low_cut_hz"], &[]),
         opt(&["Activation"], &[], &["activation_fast"], &["activation_precision"]),
         opt(&["Oversampling"], &[], &["oversample"], &["oversample"]),
+        opt(&["Resampler"], &[], &["resampler_linear"], &[]),
         opt(&["Adaptive quality"], &[], &["adaptive_mode", "adaptive"], &["adaptive_compute"]),
         opt(&["Quality lock"], &[], &["slim_override"], &["slim_override"]),
+        opt(&["Quality change"], &[], &["quality_live"], &[]),
+        opt(&["Warm-up"], &[], &["warm_up"], &[]),
         opt(&["Layers"], &["--layers"], &["layers"], &[]),
         opt(&["DC filter"], &[], &["dc_filter"], &[]),
         opt(&["Limiter"], &[], &["limiter"], &[]),
@@ -81,6 +86,7 @@ const OPTIONS: &[(&str, &[Opt])] = &[
         opt(&["Normalize"], &[], &["ir_normalize", "ir_normalize_by"], &[]),
         opt(&["Low cut"], &[], &["ir_low_cut_hz"], &[]),
         opt(&["High cut"], &[], &["ir_high_cut_hz"], &[]),
+        opt(&["IR engine"], &[], &["ir_engine"], &[]),
     ]),
     ("Audio", &[
         opt(&["Device"], &["--device"], &["device"], &[]),
@@ -105,7 +111,7 @@ const OPTIONS: &[(&str, &[Opt])] = &[
 ];
 
 /// Options of a session with no line in the interface, and not saved.
-const COMMAND_LINE_ONLY: &[&str] = &["--models-dir", "--ir-dir", "--rt-cpu"];
+const COMMAND_LINE_ONLY: &[&str] = &["--models-dir", "--ir-dir", "--rt-cpu", "--engine-log"];
 
 /// Lines that do something and set nothing.
 const ACTIONS: &[&str] = &["Guitar peak", "Rescan", "Details", "Save as .namb"];
@@ -117,48 +123,20 @@ const COMMANDS: &[&str] = &[
     "--rate", "--list-devices", "--check", "--json", "--headless", "--duration",
     "--find-settings", "--measure-latency", "--metrics", "--metrics-json",
     "--trace", "--trace-seconds", "--trace-report", "--trace-export", "--bench",
-    "--bench-json", "--bench-cpu", "--convert-namb", "--render-wav", "--preset", "--raw-model-gains",
+    "--bench-json", "--bench-cpu", "--convert-namb", "--namb-layout", "--render-wav", "--preset", "--raw-model-gains",
 ];
 
 /// Fields of the settings that are not options.
 const NOT_OPTIONS: &[&str] = &["version"];
 
-/// The nam-rs release `LEFT_ALONE` was written for.
+/// The NeuralAmpModeler-rs release `LEFT_ALONE` was written for.
 const REVIEWED_NAM_RS: &str = "5.0.0";
 
-/// What a host can set in nam-rs and nam-tui does not offer, with the reason.
+/// What a host can set in NeuralAmpModeler-rs and nam-tui does not offer, with the reason.
 const LEFT_ALONE: &[(&str, &str)] = &[
-    (
-        "`GateParams`",
-        "An older gate that also stops the model during silence, with its hold and its fade to set. The `ECO` gate of the DSP page does that job, with those of the engine.",
-    ),
-    (
-        "`NamResampler::new_linear`",
-        "A linear-phase resampler, for models that do not run at 48 kHz. It adds more latency, and rings a little before each attack as well as after.",
-    ),
-    (
-        "`ConvEngine`, `CabSimAdapter`",
-        "An IR engine for blocks of one fixed size. The adapter takes any size, and adds a block of latency. nam-tui runs its IRs in `LinearModel`, which adds none.",
-    ),
-    (
-        "`LinearImplementation::Auto`",
-        "Splits an IR in two or three large parts. The cost of a long IR then falls on one block out of many; nam-tui uses parts of 128 samples.",
-    ),
-    (
-        "`WeightsLayout`",
-        "Two other orders for the weights of a `.namb` file, each for one kind of model. The files that nam-tui writes keep the original order, which fits every model; we timed the others, and they load no faster.",
-    ),
-    (
-        "`LoggerConfig`",
-        "The log of the engine. nam-tui reports its errors in its own messages; the rest of that log is not shown.",
-    ),
     (
         "`ChannelMode::DualMono`, stereo IRs",
         "A second model, or a second IR, for a right channel. nam-tui is mono for now: it builds one model, and refuses a stereo IR.",
-    ),
-    (
-        "`PrewarmPolicy`",
-        "Whether a model is warmed up when it loads. nam-tui always does it, in small steps of its own, so that quitting never waits for it.",
     ),
     (
         "`update_weights`, `set_activation_modulation`",
@@ -241,18 +219,18 @@ fn every_parameter_of_nam_rs_is_listed_or_left_alone() {
     assert_eq!(fields(&params), unique(used.copied()));
 }
 
-/// The options nam-rs does not declare in one place can only be read in its
-/// sources.  This fails when nam-rs changes, so that someone reads them.
+/// The options NeuralAmpModeler-rs does not declare in one place can only be
+/// read in its sources.  This fails when it changes, so that someone reads them.
 #[test]
 fn the_list_was_written_for_this_nam_rs() {
     let lock = include_str!("../Cargo.lock");
     let package = lock
         .split("[[package]]")
         .find(|package| package.contains("name = \"NeuralAmpModeler-rs\""))
-        .expect("nam-rs in Cargo.lock");
+        .expect("NeuralAmpModeler-rs in Cargo.lock");
     assert!(
         package.contains(&format!("version = \"{REVIEWED_NAM_RS}\"")),
-        "nam-rs has changed: look for new options in it, update LEFT_ALONE, then REVIEWED_NAM_RS"
+        "the engine has changed: look for new options in it, update LEFT_ALONE, then REVIEWED_NAM_RS"
     );
 }
 

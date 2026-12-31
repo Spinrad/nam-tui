@@ -24,10 +24,10 @@ pub fn format_cpu_list(cpus: &[usize]) -> String {
     parts.join(",")
 }
 
-/// Longest accepted CPU-list input (64 KiB), matching nam-rs.
+/// Longest accepted CPU-list input (64 KiB), matching NeuralAmpModeler-rs.
 const MAX_CPU_LIST_INPUT_BYTES: usize = 64 * 1024;
 
-/// Largest accepted CPU index, matching `CPU_SETSIZE` in nam-rs.
+/// Largest accepted CPU index, matching `CPU_SETSIZE` in NeuralAmpModeler-rs.
 const MAX_CPU_LIST_ENTRIES: usize = libc::CPU_SETSIZE as usize;
 
 /// Why a CPU list could not be expanded within its budget.
@@ -38,7 +38,7 @@ pub enum CpuListError {
     TooManyCpus,
 }
 
-/// Parses a Linux CPU list such as `0-3,8,10-11` under nam-rs's bounds.
+/// Parses a Linux CPU list such as `0-3,8,10-11` under NeuralAmpModeler-rs's bounds.
 ///
 /// Malformed parts are skipped. A budget violation returns an error and never
 /// a partial expansion.

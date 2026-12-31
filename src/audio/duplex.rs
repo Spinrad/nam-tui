@@ -211,6 +211,25 @@ impl Duplex {
         self.start(silence)
     }
 
+    /// Recovers the streams, then publishes the scheduling that the thread got
+    /// back: it left real time for the recovery, and may not return to it.
+    #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+    pub fn recover_session(
+        &mut self,
+        engine: &EngineShared,
+        buffers: &Buffers,
+        no_rt: bool,
+        rt_priority: i32,
+        rt_status: &RtStatusFlags,
+    ) -> std::result::Result<(), LoopError> {
+        engine.telemetry.set_engine_state(EngineState::Recovering);
+        self.recover_rt(buffers.silence.as_slice(), no_rt, rt_priority, rt_status)
+            .map_err(LoopError::Pcm)?;
+        crate::rt::publish_recovery_scheduling(engine, no_rt, rt_status);
+        engine.telemetry.set_engine_state(EngineState::Running);
+        Ok(())
+    }
+
     /// Reopens both PCMs with real-time scheduling temporarily suspended.
     /// Every recovery path must go through this method.
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
@@ -359,23 +378,13 @@ pub fn handle_stream_error(
                 .playback_xruns
                 .fetch_add(1, Ordering::Relaxed);
         }
-        engine.telemetry.set_engine_state(EngineState::Recovering);
-        duplex
-            .recover_rt(buffers.silence.as_slice(), no_rt, rt_priority, rt_status)
-            .map_err(LoopError::Pcm)?;
-        crate::rt::publish_recovery_scheduling(engine, no_rt, rt_status);
-        engine.telemetry.set_engine_state(EngineState::Running);
+        duplex.recover_session(engine, buffers, no_rt, rt_priority, rt_status)?;
         return Ok(true);
     }
     if error.is_suspended() {
         // Recover directly: resume_playback followed by recover would tear the
         // streams down immediately and make the resume pointless.
-        engine.telemetry.set_engine_state(EngineState::Recovering);
-        duplex
-            .recover_rt(buffers.silence.as_slice(), no_rt, rt_priority, rt_status)
-            .map_err(LoopError::Pcm)?;
-        crate::rt::publish_recovery_scheduling(engine, no_rt, rt_status);
-        engine.telemetry.set_engine_state(EngineState::Running);
+        duplex.recover_session(engine, buffers, no_rt, rt_priority, rt_status)?;
         return Ok(true);
     }
     if error.is_again() {
@@ -455,6 +464,23 @@ mod tests {
             null_duplex(transfer).update_telemetry(&engine);
             assert_eq!(engine.telemetry.transfer_text(), transfer.label());
         }
+    }
+
+    /// The thread may not get real time back: the page must not go on saying so.
+    #[test]
+    fn a_recovery_publishes_the_scheduling_it_got() {
+        let engine = EngineShared::new();
+        let telemetry = &engine.telemetry;
+        let fifo = libc::SCHED_FIFO as u8;
+        telemetry.rt_policy.store(fifo, Ordering::Relaxed);
+        telemetry.set_engine_state(EngineState::Waiting);
+        let buffers = Buffers::new();
+        null_duplex(Transfer::Rw)
+            .recover_session(&engine, &buffers, true, 70, &RtStatusFlags::new())
+            .unwrap_or_else(|_| panic!("recovery"));
+        let policy = telemetry.rt_policy.load(Ordering::Relaxed);
+        assert_eq!(policy, libc::SCHED_OTHER as u8);
+        assert_eq!(telemetry.engine_state(), EngineState::Running);
     }
 
     #[test]

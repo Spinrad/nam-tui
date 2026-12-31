@@ -10,7 +10,7 @@ use crate::audio::gate::{
 };
 use crate::audio::output::LimiterKind;
 use crate::telemetry::EngineState;
-use crate::ui::pages::dsp::{rows, Row};
+use crate::ui::pages::dsp::{quality_change_label, resampler_label, rows, Row};
 use crate::ui::{adaptive_label, os_label, slim_label, App};
 
 /// The attack times the arrows go through, in ms.
@@ -52,8 +52,11 @@ impl App {
                 | Row::Hears
                 | Row::Activation
                 | Row::Oversampling
+                | Row::Resampler
                 | Row::AdaptiveQuality
                 | Row::QualityLock
+                | Row::QualityChange
+                | Row::WarmUp
                 | Row::DcFilter
                 | Row::Limiter,
             ) => self.adjust_dsp(1.0, false),
@@ -90,7 +93,10 @@ impl App {
             return;
         }
         let controls = &self.engine.controls;
-        let thresholds = reading.thresholds_db(controls.gate_hysteresis_db());
+        let thresholds = reading.thresholds_db(
+            controls.gate_hysteresis_db(),
+            controls.gate_classic_hysteresis_db(),
+        );
         // The reading is that of the guitar alone.
         let input = if controls.gate_after_input() {
             controls.input_db()
@@ -101,11 +107,13 @@ impl App {
         controls.set_gate_threshold_db(thresholds.nam_tui);
         controls.set_gate_expander_threshold_db(thresholds.expander + input);
         controls.set_gate_eco_threshold_db(thresholds.eco + input);
+        controls.set_gate_classic_threshold_db(thresholds.classic + input);
         let threshold = match controls.gate_kind() {
             GateKind::NamRs => controls.gate_nam_threshold_db(),
             GateKind::NamTui => controls.gate_threshold_db(),
             GateKind::Expander => controls.gate_expander_threshold_db(),
             GateKind::Eco => controls.gate_eco_threshold_db(),
+            GateKind::Classic => controls.gate_classic_threshold_db(),
         };
         self.status =
             format!("Threshold just above your noise: {threshold:.1} dB, and in every gate.");
@@ -146,6 +154,10 @@ impl App {
                     GateKind::Eco => {
                         controls.set_gate_eco_threshold_db(controls.gate_eco_threshold_db() + step);
                     }
+                    GateKind::Classic => {
+                        let threshold = controls.gate_classic_threshold_db() + step;
+                        controls.set_gate_classic_threshold_db(threshold);
+                    }
                 }
             }
             Row::Position => {
@@ -158,14 +170,28 @@ impl App {
             }
             Row::Hysteresis => {
                 let step = if fine { 0.5 } else { 1.0 } * direction;
-                controls.set_gate_hysteresis_db(controls.gate_hysteresis_db() + step);
+                if controls.gate_kind() == GateKind::Classic {
+                    let hysteresis = controls.gate_classic_hysteresis_db() + step;
+                    controls.set_gate_classic_hysteresis_db(hysteresis);
+                } else {
+                    controls.set_gate_hysteresis_db(controls.gate_hysteresis_db() + step);
+                }
             }
             Row::Attack => {
                 controls.set_gate_attack_ms(next_attack(controls.gate_attack_ms(), up, fine));
             }
             Row::Hold => {
                 let step = if fine { 1 } else { 10 } * direction as i32;
-                controls.set_gate_hold_ms(stepped(controls.gate_hold_ms(), step));
+                if controls.gate_kind() == GateKind::Classic {
+                    controls
+                        .set_gate_classic_hold_ms(stepped(controls.gate_classic_hold_ms(), step));
+                } else {
+                    controls.set_gate_hold_ms(stepped(controls.gate_hold_ms(), step));
+                }
+            }
+            Row::Fade => {
+                let step = if fine { 1 } else { 5 } * direction as i32;
+                controls.set_gate_classic_fade_ms(stepped(controls.gate_classic_fade_ms(), step));
             }
             Row::Release if controls.gate_release_auto() => {
                 self.status = "Release is automatic: press Enter to set a time.".to_string();
@@ -220,6 +246,14 @@ impl App {
                     "The gate hears the guitar alone.".to_string()
                 };
             }
+            row => self.adjust_after_the_gate(row, up),
+        }
+    }
+
+    /// The lines below those of the gate.
+    fn adjust_after_the_gate(&mut self, row: Row, up: bool) {
+        let controls = &self.engine.controls;
+        match row {
             Row::Activation => {
                 let fast = controls.activation_fast();
                 controls.set_activation_fast(!fast);
@@ -229,6 +263,11 @@ impl App {
                 let next = (controls.oversample() + 1) % 3;
                 controls.set_oversample(next);
                 self.status = format!("Oversampling: {}", os_label(next));
+            }
+            Row::Resampler => {
+                let linear = !controls.linear_resampler();
+                controls.set_linear_resampler(linear);
+                self.status = format!("Resampler: {}", resampler_label(linear));
             }
             Row::AdaptiveQuality => {
                 let next = match controls.adaptive_mode() {
@@ -248,6 +287,19 @@ impl App {
                 controls.set_slim_override(next);
                 self.status = format!("Quality lock: {}", slim_label(next));
             }
+            Row::QualityChange => {
+                let live = !controls.quality_live();
+                controls.set_quality_live(live);
+                self.status = format!("Quality change: {}", quality_change_label(live));
+            }
+            Row::WarmUp => {
+                let on = !controls.warm_up();
+                controls.set_warm_up(on);
+                self.status = format!(
+                    "Warm-up: {}, from the next model on",
+                    if on { "on" } else { "off" }
+                );
+            }
             Row::Layers => self.step_layers(up),
             Row::DcFilter => {
                 let enabled = controls.dc_filter();
@@ -261,6 +313,7 @@ impl App {
                 controls.set_limiter(next);
                 self.status = format!("Limiter: {}", next.label());
             }
+            _ => {}
         }
     }
 

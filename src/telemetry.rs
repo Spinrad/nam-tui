@@ -374,6 +374,8 @@ pub struct Telemetry {
     pub model_oversample: AtomicU8,
     /// The layers asked for when the model was loaded, 0 being all of them.
     pub model_layers: AtomicU8,
+    /// The resampler the playing model was loaded for.
+    pub model_linear_resampler: AtomicBool,
     /// How many the whole model has, 0 when it cannot play fewer.
     pub model_layer_count: AtomicU8,
     pub model_memory_bytes: AtomicU64,
@@ -507,6 +509,7 @@ impl Telemetry {
             model_measured_loudness: AtomicU32::new(f32::NAN.to_bits()),
             model_oversample: AtomicU8::new(0),
             model_layers: AtomicU8::new(0),
+            model_linear_resampler: AtomicBool::new(false),
             model_layer_count: AtomicU8::new(0),
             model_memory_bytes: AtomicU64::new(0),
             model_training_esr: AtomicU32::new(f32::NAN.to_bits()),

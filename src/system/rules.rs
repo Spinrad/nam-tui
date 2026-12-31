@@ -525,7 +525,7 @@ pub fn rt_core(
         "rt",
         status,
         value,
-        "nam-rs",
+        "NeuralAmpModeler-rs",
         if status == Status::Hint {
             Some("core.heuristic")
         } else {
@@ -695,7 +695,7 @@ pub fn sound_servers(servers: &[&str]) -> SystemCheck {
         if names.is_empty() {
             "none".to_string()
         } else {
-            names.join(",")
+            format!("{} (running, not used by nam-tui)", names.join(","))
         },
         "/proc/*/comm",
         None,
@@ -1043,7 +1043,10 @@ mod tests {
             sound_holder(&[(11, "pipewire".into())], 10).value,
             "used by pipewire (pid 11)"
         );
-        assert_eq!(sound_servers(&["pipewire", "jack"]).value, "jack,pipewire");
+        assert_eq!(
+            sound_servers(&["pipewire", "jack"]).value,
+            "jack,pipewire (running, not used by nam-tui)"
+        );
     }
 
     #[test]
@@ -1099,7 +1102,7 @@ mod tests {
         assert_eq!(
             crate::system::strings::text("recommendation", "core.heuristic"),
             Some(
-                "No isolated core was found, so nam-rs chose a core with a heuristic. Isolating a core with isolcpus= and nohz_full=, or choosing one with --rt-cpu, gives steadier timing."
+                "No isolated core was found, so NeuralAmpModeler-rs chose a core with a heuristic. Isolating a core with isolcpus= and nohz_full=, or choosing one with --rt-cpu, gives steadier timing."
             )
         );
     }

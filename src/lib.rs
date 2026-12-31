@@ -14,6 +14,7 @@ mod check;
 mod cli;
 mod cli_options;
 mod device_spec;
+mod engine_log;
 mod error;
 mod find_settings;
 mod headless;
@@ -57,6 +58,7 @@ pub use cli::{
     detect_help_or_version, detect_standalone, help_text, parse_from_with_base,
     validate_cpu_sleep_flag, validate_rt_cpu_flags, CliOverrides, Config, Mode, ParseOutcome,
 };
+pub use engine_log::{start as start_engine_log, EngineLog};
 pub use error::{AppError, Result};
 pub use find_settings::{
     check_command_line_ir, load_ir, prepare_controls as prepare_find_settings_controls,
@@ -87,5 +89,5 @@ pub use shared::{
 pub use system::collect::SysRoot;
 pub use telemetry::{EngineState, Percentiles, SharedText, Telemetry};
 pub use text::clean_text;
-pub use ui::{run as run_ui, UiSession};
+pub use ui::{quit_on_signals, run as run_ui, UiSession};
 pub use version::display;

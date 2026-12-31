@@ -171,18 +171,67 @@ impl Biquad {
     }
 }
 
+/// What runs a `.wav` IR.  All give the same sound; they differ in latency and
+/// in how the work spreads over the blocks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IrEngine {
+    /// Ours: `LinearModel`, with parts of 128 samples.  No latency.
+    #[default]
+    NamTui,
+    /// `LinearModel` with the parts it chooses, a quarter to half of the IR.
+    /// No latency.  `LinearImplementation::Fft` is the same thing.
+    Auto,
+    /// `LinearModel` without any FFT.  No latency.
+    Direct,
+    /// `ConvEngine`, in parts of that many samples, which it adds as latency.
+    Blocks32,
+    Blocks64,
+    Blocks128,
+    Blocks256,
+}
+
+impl IrEngine {
+    const CYCLE: [Self; 7] = [
+        Self::NamTui,
+        Self::Auto,
+        Self::Direct,
+        Self::Blocks32,
+        Self::Blocks64,
+        Self::Blocks128,
+        Self::Blocks256,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NamTui => "NAM-TUI",
+            Self::Auto => "AUTO (NAM-RS)",
+            Self::Direct => "DIRECT (NAM-RS)",
+            Self::Blocks32 => "BLOCKS OF 32 (NAM-RS)",
+            Self::Blocks64 => "BLOCKS OF 64 (NAM-RS)",
+            Self::Blocks128 => "BLOCKS OF 128 (NAM-RS)",
+            Self::Blocks256 => "BLOCKS OF 256 (NAM-RS)",
+        }
+    }
+
+    pub fn step(self, forward: bool) -> Self {
+        let len = Self::CYCLE.len();
+        Self::CYCLE[(self as usize + if forward { 1 } else { len - 1 }) % len]
+    }
+}
+
 /// Everything that changes a `.wav` IR when it loads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IrShape {
     pub normalize: IrNormalize,
     pub cuts: IrCuts,
+    pub engine: IrEngine,
 }
 
 impl From<IrNormalize> for IrShape {
     fn from(normalize: IrNormalize) -> Self {
         Self {
             normalize,
-            cuts: IrCuts::default(),
+            ..Self::default()
         }
     }
 }
@@ -298,6 +347,31 @@ mod tests {
             assert_eq!(pair[1].step(false), pair[0]);
         }
         assert_eq!(IrNormalize::Off.step(false), seen[5]);
+    }
+
+    #[test]
+    fn ir_engines_follow_each_other_both_ways() {
+        let mut seen = vec![IrEngine::default()];
+        for _ in 0..6 {
+            seen.push(seen[seen.len() - 1].step(true));
+        }
+        assert_eq!(
+            seen.iter().map(|engine| engine.label()).collect::<Vec<_>>(),
+            [
+                "NAM-TUI",
+                "AUTO (NAM-RS)",
+                "DIRECT (NAM-RS)",
+                "BLOCKS OF 32 (NAM-RS)",
+                "BLOCKS OF 64 (NAM-RS)",
+                "BLOCKS OF 128 (NAM-RS)",
+                "BLOCKS OF 256 (NAM-RS)",
+            ]
+        );
+        assert_eq!(seen[6].step(true), IrEngine::NamTui);
+        for pair in seen.windows(2) {
+            assert_eq!(pair[1].step(false), pair[0]);
+        }
+        assert_eq!(IrEngine::NamTui.step(false), seen[6]);
     }
 
     /// The level of `hz` in an IR, in dB.

@@ -9,7 +9,7 @@ use crate::audio::output::LimiterKind;
 use crate::cli::Config;
 use crate::error::{AppError, Result};
 use crate::nam::manager::quality_lock_ceiling;
-use crate::nam::OutputMode;
+use crate::nam::{LoadChoices, OutputMode};
 use crate::render::{render_wav, RenderOptions, RenderReport};
 use crate::settings::Settings;
 use crate::ui::calibration_text;
@@ -18,36 +18,6 @@ use crate::wav;
 const RATE: u32 = 48_000;
 const NO_MODEL: &str =
     "--render-wav: no model; give --model, or save one in the settings or a preset";
-
-/// Resolves one saved model the way `Settings::apply_to_config` does: a
-/// usable direct path wins, otherwise the basename is looked up in the search
-/// folders, preferring the saved hash.
-fn resolve_settings_model(settings: &Settings, model_dirs: &[PathBuf]) -> Option<PathBuf> {
-    if let Some(path) = settings
-        .model
-        .as_ref()
-        .filter(|path| crate::models::validate_model_path(path).is_ok())
-    {
-        return Some(path.clone());
-    }
-    let name = settings.model_basename.as_deref()?;
-    let mut roots = model_dirs.to_vec();
-    for root in &settings.model_search_paths {
-        if !roots.contains(root) {
-            roots.push(root.clone());
-        }
-    }
-    let candidates = crate::models::find_all_by_basename(&roots, name);
-    if let Some(hash) = &settings.model_hash {
-        if let Some(matching) = candidates
-            .iter()
-            .find(|path| crate::settings::file_hash(path).as_deref() == Some(hash.as_str()))
-        {
-            return Some(matching.clone());
-        }
-    }
-    candidates.into_iter().next()
-}
 
 #[derive(Debug)]
 struct PreparedRender {
@@ -102,8 +72,8 @@ fn prepare_render(
         config.model.clone()
     } else {
         preset
-            .and_then(|preset| resolve_settings_model(preset, &model_dirs))
-            .or_else(|| resolve_settings_model(settings, &model_dirs))
+            .and_then(|preset| preset.find_model(&model_dirs))
+            .or_else(|| settings.find_model(&model_dirs))
     }
     .or_else(|| crate::models::first_available_model(&model_dirs))
     .ok_or_else(|| AppError::cli(NO_MODEL))?;
@@ -137,6 +107,12 @@ fn prepare_render(
             config.layers
         } else {
             effective.layers
+        },
+        choices: LoadChoices {
+            linear_resampler: effective.resampler_linear,
+            warm_up: effective.warm_up.or(settings.warm_up).unwrap_or(true),
+            // Nothing changes while the file is played.
+            live_quality: false,
         },
         input_db: effective.input_db,
         output_db: effective.output_db,
@@ -272,6 +248,7 @@ fn print_summary(prepared: &PreparedRender, report: &RenderReport) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::irs::IrEngine;
 
     use std::ffi::OsString;
 
@@ -315,23 +292,6 @@ mod tests {
         settings.apply_to_config(&mut base);
         if let Some(preset) = preset {
             base = render_base(settings, preset);
-        }
-        match parse_from_with_base(args.into_iter().map(OsString::from), base).expect("parse") {
-            ParseOutcome::Run(config) => config,
-            other => panic!("unexpected parse outcome: {other:?}"),
-        }
-    }
-
-    fn parsed_in_home(
-        settings: &Settings,
-        preset: Option<&Settings>,
-        args: Vec<String>,
-        home: &Path,
-    ) -> Config {
-        let mut base = Config::default();
-        settings.apply_to_config_in_home(&mut base, home);
-        if let Some(preset) = preset {
-            preset.apply_to_config_in_home(&mut base, home);
         }
         match parse_from_with_base(args.into_iter().map(OsString::from), base).expect("parse") {
             ParseOutcome::Run(config) => config,
@@ -707,11 +667,10 @@ mod tests {
             ..Settings::default()
         };
         let fallback_text = fallback.to_string_lossy().into_owned();
-        let config = parsed_in_home(
+        let config = parsed(
             &settings,
             None,
             render_args(&["--models-dir", &fallback_text]),
-            &root,
         );
         let prepared = prepare_render(&settings, None, &config).expect("saved basename");
         assert_eq!(prepared.options.model, saved);
@@ -736,7 +695,7 @@ mod tests {
             model_search_paths: vec![first_dir, second_dir],
             ..Settings::default()
         };
-        let config = parsed_in_home(&settings, None, render_args(&[]), &root);
+        let config = parsed(&settings, None, render_args(&[]));
         let prepared = prepare_render(&settings, None, &config).expect("hashed model");
         assert_eq!(prepared.options.model, expected);
         std::fs::remove_dir_all(root).expect("cleanup");
@@ -988,6 +947,42 @@ mod tests {
                 .expect("prepared")
                 .options;
             assert_eq!((options.dc_filter, options.limiter), expected);
+        }
+    }
+
+    /// A preset from before Warm-up and IR engine leaves them to the settings.
+    #[test]
+    fn the_ways_of_the_engine_come_from_the_sound() {
+        let settings = Settings {
+            model: Some(fixture("a2.nam")),
+            warm_up: Some(false),
+            ir_engine: Some(IrEngine::Direct.into()),
+            ..Settings::default()
+        };
+        let newer = Settings {
+            resampler_linear: true,
+            warm_up: Some(true),
+            ir_engine: Some(IrEngine::Blocks32.into()),
+            ..settings.clone()
+        };
+        let older = Settings {
+            warm_up: None,
+            ir_engine: None,
+            ..newer.clone()
+        };
+        for (preset, expected) in [
+            (None, (false, false, IrEngine::Direct)),
+            (Some(&newer), (true, true, IrEngine::Blocks32)),
+            (Some(&older), (true, false, IrEngine::Direct)),
+        ] {
+            let config = parsed(&settings, preset, render_args(&[]));
+            let prepared = prepare_render(&settings, preset, &config).expect("prepared");
+            let choices = prepared.options.choices;
+            let engine = prepared.options.ir_shape.engine;
+            assert_eq!(
+                (choices.linear_resampler, choices.warm_up, engine),
+                expected
+            );
         }
     }
 

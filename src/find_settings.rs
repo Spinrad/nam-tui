@@ -629,10 +629,10 @@ pub fn save_period_and_periods(
 /// Puts the controls in the state the search needs before the audio thread
 /// starts: no adaptive governor, no dry bypass, no cabinet for the first
 /// scenario, and an exact silent output.  Nobody plays during the search, and
-/// the gate that stops the amp would hide what it costs: that of the engine
-/// takes its place.
+/// a gate that stops the amp would hide what it costs: that of the engine takes
+/// its place.
 pub fn prepare_controls(controls: &Controls) {
-    if controls.gate_kind() == GateKind::Eco {
+    if matches!(controls.gate_kind(), GateKind::Eco | GateKind::Classic) {
         controls.set_gate_kind(GateKind::NamRs);
     }
     controls.set_adaptive_mode(AdaptiveComputeMode::Off);
@@ -2747,9 +2747,11 @@ mod tests {
         controls.set_output_db(3.0);
         prepare_controls(&controls);
         assert_eq!(controls.gate_kind(), GateKind::NamTui);
-        controls.set_gate_kind(GateKind::Eco);
-        prepare_controls(&controls);
-        assert_eq!(controls.gate_kind(), GateKind::NamRs);
+        for kind in [GateKind::Eco, GateKind::Classic] {
+            controls.set_gate_kind(kind);
+            prepare_controls(&controls);
+            assert_eq!(controls.gate_kind(), GateKind::NamRs);
+        }
         assert_eq!(controls.adaptive_mode(), AdaptiveComputeMode::Off);
         assert!(!controls.bypass());
         assert!(!controls.cab_enabled());

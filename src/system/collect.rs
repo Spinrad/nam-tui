@@ -1890,18 +1890,27 @@ mod tests {
         write_process(&temp, 102, "bash");
         let check = servers_check(&temp);
         assert_eq!(check.status, Status::Info, "pipewire family: status");
-        assert_eq!(check.value, "pipewire", "pipewire family: value");
+        assert_eq!(
+            check.value, "pipewire (running, not used by nam-tui)",
+            "pipewire family: value"
+        );
 
         let temp = TempRoot::new();
         write_process(&temp, 200, "pulseaudio");
         let check = servers_check(&temp);
-        assert_eq!(check.value, "pulseaudio", "pulseaudio: value");
+        assert_eq!(
+            check.value, "pulseaudio (running, not used by nam-tui)",
+            "pulseaudio: value"
+        );
 
         let temp = TempRoot::new();
         write_process(&temp, 300, "jackd");
         write_process(&temp, 301, "jackdbus");
         let check = servers_check(&temp);
-        assert_eq!(check.value, "jack", "jack family: value");
+        assert_eq!(
+            check.value, "jack (running, not used by nam-tui)",
+            "jack family: value"
+        );
     }
 
     fn seed_card_with_irq(temp: &TempRoot, affinity: &str) -> PathBuf {

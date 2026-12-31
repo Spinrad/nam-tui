@@ -327,7 +327,10 @@ mod tests {
         std::fs::create_dir_all(&folder).expect("folder");
         let copy = folder.join("a2.nam");
         std::fs::copy(fixture("a2.nam"), &copy).expect("copy");
-        let namb = crate::nam::convert::to_namb(&copy).expect("converted").path;
+        let namb =
+            crate::nam::convert::to_namb(&copy, crate::nam::convert::WeightsLayout::Original)
+                .expect("converted")
+                .path;
         assert_eq!(play(&mut loaded(&copy, 9).0), play(&mut loaded(&namb, 9).0));
         std::fs::remove_dir_all(folder).expect("cleanup");
     }

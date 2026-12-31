@@ -34,8 +34,8 @@ What shaped nam-tui:
 - `StaticModel::set_slimmable_size()` changes the quality of a `Container`. Up to
   4.0, it reset the selected sub-model at once, which must not happen on the
   audio thread, so nam-tui reloads the model outside real time to apply a new
-  quality. Since 5.0, it can prepare the sub-model a little at each block;
-  nam-tui does not use that yet.
+  quality. Since 5.0, it can prepare the sub-model a little at each block, which
+  is what nam-tui does with Quality change on `LIVE`.
 - Models whose native rate is not 48 kHz are resampled with `NamResampler`
   (8 kHz to 176.4 kHz); rates outside that range are rejected explicitly.
 

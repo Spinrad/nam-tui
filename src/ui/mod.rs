@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::widgets::{Block, Borders, Padding, Paragraph, Tabs};
@@ -48,6 +48,7 @@ mod devices;
 mod draw;
 mod dsp;
 mod file_browser;
+mod hangup;
 mod model_preview;
 mod model_select;
 mod pages;
@@ -58,11 +59,14 @@ mod test_support;
 mod theme;
 mod widgets;
 
+pub use hangup::quit_on_signals;
+use hangup::{quitting, Keyboard};
 pub(crate) use pages::model::calibration_text;
 #[cfg(test)]
 pub(crate) use tests::page_lines;
 
 pub(crate) const REFRESH: Duration = Duration::from_millis(66);
+const KEY_WAIT: Duration = Duration::from_millis(16);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
@@ -154,6 +158,7 @@ struct LoadControls {
     interface_dbu_bits: u32,
     oversample: u8,
     layers: u8,
+    linear_resampler: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -185,16 +190,19 @@ pub fn run(
     );
     let mut last_draw = refresh_origin(Instant::now());
     let result = (|| -> io::Result<()> {
+        let mut keyboard = Keyboard::new()?;
         loop {
-            while event::poll(Duration::from_millis(16))? {
-                if let Event::Key(key) = event::read()? {
+            let mut wait = KEY_WAIT;
+            while let Some(event) = keyboard.next(wait)? {
+                if let Event::Key(key) = event {
                     app.handle_key(key);
                 }
                 if app.quit {
                     break;
                 }
+                wait = Duration::ZERO;
             }
-            if app.quit {
+            if app.quit || keyboard.must_quit() {
                 break;
             }
             if last_draw.elapsed() >= REFRESH {
@@ -204,6 +212,7 @@ pub fn run(
         }
         Ok(())
     })();
+    quitting();
     let settings = app.current_settings();
     let _ = app.commands.push(AudioCommand::Quit);
     app.engine.shutdown.store(true, Ordering::Release);
@@ -341,6 +350,9 @@ fn display_name(path: &Path) -> String {
     let name = path.file_name().unwrap_or(path.as_os_str());
     clean_text(&name.to_string_lossy(), usize::MAX)
 }
+
+/// The least height of the DSP page that shows the help under the list.
+const HELP_ROOM: usize = 8;
 
 impl App {
     fn new(
@@ -494,48 +506,75 @@ impl App {
     /// Says which saved model or IR this session starts without, and marks
     /// them so that the settings keep them.
     fn note_missing_at_start(&mut self) {
-        let mut kinds = Vec::new();
-        let mut names = Vec::new();
+        let mut missing = Vec::new();
+        let mut moved = Vec::new();
         if let Some(path) = &self.stored_settings.model {
-            if !self.cli_overrides.model && self.config.model.is_none() {
-                self.missing_at_start.model = true;
-                self.missing_at_start.fallback_model = lock(&self.engine.desired_model).clone();
-                kinds.push("model");
-                names.push(display_name(path));
-                self.engine
-                    .log(format!("Saved model not found: {}", path.display()));
+            if !self.cli_overrides.model {
+                match &self.config.model {
+                    Some(found) if found != path => moved.push(("model", path, found)),
+                    Some(_) => {}
+                    None => {
+                        self.missing_at_start.model = true;
+                        self.missing_at_start.fallback_model =
+                            lock(&self.engine.desired_model).clone();
+                        missing.push(("model", path));
+                    }
+                }
             }
         }
         if let Some(path) = &self.stored_settings.ir {
             self.missing_at_start.ir = self.cab_path.is_none();
-            if let Some(found) = &self.config.initial_ir {
-                if found != path && !self.cli_overrides.ir {
-                    self.engine.log(format!(
-                        "Saved IR has moved: {} is now {}",
-                        path.display(),
-                        found.display()
-                    ));
-                    self.status = format!("Saved IR has moved: found {}.", display_name(found));
+            match &self.config.initial_ir {
+                Some(found) if found != path && !self.cli_overrides.ir => {
+                    moved.push(("IR", path, found));
                 }
-            } else {
-                kinds.push("IR");
-                names.push(display_name(path));
-                self.engine
-                    .log(format!("Saved IR not found: {}", path.display()));
+                Some(_) => {}
+                None => missing.push(("IR", path)),
             }
         }
-        if !kinds.is_empty() {
+        for (kind, path, found) in &moved {
+            self.log_moved(kind, path, found);
+        }
+        for (kind, path) in &missing {
+            self.engine
+                .log(format!("Saved {kind} not found: {}", path.display()));
+        }
+        let list = |items: Vec<String>, separator| items.join(separator);
+        if !missing.is_empty() {
+            let kinds = missing.iter().map(|(kind, _)| kind.to_string()).collect();
+            let names = missing.iter().map(|(_, path)| display_name(path)).collect();
             self.status = format!(
                 "Saved {} not found: {}; the {} kept.",
-                kinds.join(" and "),
-                names.join(", "),
-                if kinds.len() == 1 {
+                list(kinds, " and "),
+                list(names, ", "),
+                if missing.len() == 1 {
                     "setting is"
                 } else {
                     "settings are"
                 }
             );
+        } else if !moved.is_empty() {
+            let kinds = moved.iter().map(|(kind, ..)| kind.to_string()).collect();
+            let names = moved.iter().map(|(.., found)| display_name(found));
+            self.status = format!(
+                "Saved {} {} moved: found {}.",
+                list(kinds, " and "),
+                if moved.len() == 1 { "has" } else { "have" },
+                list(names.collect(), ", "),
+            );
         }
+        if let Some(error) = &self.config.settings_ignored {
+            self.engine.log(format!("Settings ignored: {error}"));
+            self.status =
+                "Settings unreadable: these are the defaults. Your file is kept (l: log)."
+                    .to_string();
+        }
+    }
+
+    fn log_moved(&self, kind: &str, path: &Path, found: &Path) {
+        let (path, found) = (path.display(), found.display());
+        self.engine
+            .log(format!("Saved {kind} has moved: {path} is now {found}"));
     }
 
     /// Logs a card that came back, once, from the reconnect counter.
@@ -608,6 +647,7 @@ impl App {
             interface_dbu_bits: self.engine.controls.interface_dbu().to_bits(),
             oversample: self.engine.controls.oversample(),
             layers: self.engine.controls.layers(),
+            linear_resampler: self.engine.controls.linear_resampler(),
         };
         // A small model can load between two refreshes, so the counter tells
         // what `Loading` may not show.  It is read before the state.
@@ -648,6 +688,11 @@ impl App {
                 .model_oversample
                 .load(Ordering::Relaxed),
             layers: self.engine.telemetry.model_layers.load(Ordering::Relaxed),
+            linear_resampler: self
+                .engine
+                .telemetry
+                .model_linear_resampler
+                .load(Ordering::Relaxed),
         };
         let declared =
             |level: &AtomicU32| f32::from_bits(level.load(Ordering::Relaxed)).is_finite();
@@ -661,7 +706,10 @@ impl App {
             || (controls.output_mode == OutputMode::Calibrated
                 && declared(&telemetry.model_output_dbu));
         let level_changed = level_used && controls.interface_dbu_bits != applied.interface_dbu_bits;
-        if !switches_changed && !level_changed {
+        // Nor does the resampler, to a model that needs none.
+        let resampler_changed =
+            controls.linear_resampler != applied.linear_resampler && self.model_is_resampled();
+        if !switches_changed && !level_changed && !resampler_changed {
             self.model_gain_reload_request = None;
             return;
         }
@@ -685,6 +733,12 @@ impl App {
                 saw_loading: false,
             });
         }
+    }
+
+    /// Whether the playing model runs at another rate than the session.
+    pub(crate) fn model_is_resampled(&self) -> bool {
+        let rate = &self.engine.telemetry.model_sample_rate;
+        !matches!(rate.load(Ordering::Relaxed), 0 | 48_000)
     }
 
     /// The settings the session is playing.  Command-line values are part of
@@ -766,6 +820,7 @@ impl App {
             ir_normalize_by: self.cab_shape.normalize.into(),
             ir_low_cut_hz: self.cab_shape.cuts.low_hz,
             ir_high_cut_hz: self.cab_shape.cuts.high_hz,
+            ir_engine: Some(self.cab_shape.engine.into()),
             cab_enabled: controls.cab_enabled(),
             input_db: controls.input_db(),
             output_db: controls.output_db(),
@@ -792,9 +847,16 @@ impl App {
             gate_expander_threshold_db: gate.expander_threshold_db,
             gate_expander_ratio: gate.expander_ratio,
             gate_eco_threshold_db: gate.eco_threshold_db,
+            gate_classic_threshold_db: gate.classic_threshold_db,
+            gate_classic_hysteresis_db: gate.classic_hysteresis_db,
+            gate_classic_hold_ms: gate.classic_hold_ms,
+            gate_classic_fade_ms: gate.classic_fade_ms,
             gate_after_input: gate.after_input,
             activation_fast: controls.activation_fast(),
             oversample: controls.oversample(),
+            resampler_linear: controls.linear_resampler(),
+            quality_live: Some(controls.quality_live()),
+            warm_up: Some(controls.warm_up()),
             layers: controls.layers(),
             dc_filter: controls.dc_filter(),
             limiter: controls.limiter().into(),
@@ -1389,10 +1451,11 @@ impl App {
         }
         let audio_page = self.page == Page::Audio;
         let (list_area, info_area) = if audio_page {
-            // Every setting first, then what the session got, in what is left.
+            // Every setting first, then its help and what the session got, in
+            // what is left.
             let lines = self.page_len() as u16;
-            let left = inner.height.saturating_sub(lines).min(7);
-            if left >= 5 {
+            let left = inner.height.saturating_sub(lines).min(9);
+            if left >= 2 {
                 let chunks = Layout::vertical([Constraint::Min(lines), Constraint::Length(left)])
                     .split(inner);
                 (chunks[0], Some(chunks[1]))
@@ -1401,10 +1464,18 @@ impl App {
             }
         } else {
             let model_page = self.page == Page::Model;
-            let info_height = if model_page { 7 } else { 4 };
+            // The gate with every setting fills the page: the help stays, under a
+            // list that scrolls.
+            let short = self.page == Page::Dsp
+                && (HELP_ROOM..4 + self.page_len()).contains(&usize::from(inner.height));
+            let info_height = match (model_page, short) {
+                (true, _) => 7,
+                (false, true) => 2,
+                (false, false) => 4,
+            };
             let minimum = match self.page {
                 Page::Model => 7 + self.page_len(),
-                Page::Dsp => 4 + self.page_len(),
+                Page::Dsp => HELP_ROOM,
                 _ => 9,
             };
             if usize::from(inner.height) < minimum {
@@ -1436,7 +1507,24 @@ impl App {
             Page::Amp => pages::amp::info(self, &data),
             Page::Dsp => pages::dsp::info(self, &data),
             Page::Cabinet => pages::cabinet::info(self, area),
-            Page::Audio => pages::audio::info_wrapped(self, &data, info_area.width as usize),
+            Page::Audio => {
+                let selected = self.selected_control.min(pages::audio::ROWS.len() - 1);
+                let help = pages::audio::help(self, pages::audio::ROWS[selected]);
+                let session = pages::audio::info_wrapped(self, &data, info_area.width as usize);
+                // With little room, the help goes first; then what the session got
+                // takes all it needs, and the help what is left.
+                let room = usize::from(info_area.height);
+                let (help_lines, session_lines) = if room < 5 {
+                    (help.len(), 0)
+                } else {
+                    (room.saturating_sub(session.len()), session.len())
+                };
+                help.into_iter()
+                    .take(help_lines)
+                    .map(ratatui::text::Line::from)
+                    .chain(session.into_iter().take(session_lines))
+                    .collect()
+            }
             Page::Model => pages::model::info(self, info_area, &data),
             Page::Presets => pages::presets::info(self),
             _ => Vec::new(),

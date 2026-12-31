@@ -36,9 +36,9 @@ compiler.
 ## Model loading
 
 - `LoadRequest` (path, quality, kind of load, the two gain switches, the
-  interface level, the oversampling factor and the number of layers) is a `Copy`
-  message sent from the audio thread to the loader through a single
-  `Producer`/`Consumer` pair.
+  interface level, the oversampling factor, the number of layers, the phase of the
+  resampler and the warm-up) is a `Copy` message sent from the audio thread to the
+  loader through a single `Producer`/`Consumer` pair.
 - The loader calls the engine's `ModelLoader` with a `SystemSnapshot` captured
   once, `ChannelMode::Mono` and the initial prewarm deferred
   (`PrewarmPolicy::SkipInitial`).
@@ -56,7 +56,11 @@ compiler.
   4096-frame block, which covers the largest block (1024 frames) resampled for a
   model at 176,400 Hz.
 - Prewarm runs in steps of 1024 samples, with progress published to the UI. The
-  model cost is then measured with `measure_cost_ns_per_sample`.
+  model cost is then measured with `measure_cost_ns_per_sample`, at the size that
+  plays, or at every size of a `Container` when Quality change is `LIVE`. Without
+  Warm-up, the model is reset last with `set_prewarm_on_reset(false)`, and starts
+  cold. The load still settles it once or twice on the way: the engine does it
+  after measuring the cost, and the loudness needs it.
 - For slimmable models, the requested quality is applied with
   `set_slimmable_size_immediate(quality)` **outside real time**; `WavenetDyn`
   models are then rebuilt with `try_slimmable_rebuild_from_pending` before
@@ -69,6 +73,9 @@ compiler.
   for the Model page.
 - If a load fails, the current model, if any, keeps playing; otherwise the
   model state becomes "failed".
+- One model loads at a time. The last one the user asks for meanwhile waits in
+  the `ModelManager`, and is requested at the end of the load, with the settings
+  in force by then.
 
 ### Model and IR ownership
 
@@ -127,7 +134,7 @@ streams start. Each cycle:
    gate sits before the amp.
 7. Apply the input gain: `input × 10^(input_dB / 20) × input_mult_adj`.
 8. Run `StaticModel::process()`, with oversampling or resampling when active,
-   unless the `ECO` gate leaves nothing of it.
+   unless the `ECO` or `CLASSIC` gate leaves nothing of it.
 9. Apply `output_mult_adj` and the output gain `10^(output_dB / 20)`.
 10. Apply the gate's gains if it sits after the amp.
 11. Apply the cabinet IR, then the DC filter.
@@ -181,13 +188,13 @@ period. Nothing is applied until `a` is pressed.
 
 ## Gate and activation precision
 
-`src/audio/gate.rs` holds four gates. They listen to the dry mono input, before
+`src/audio/gate.rs` holds five gates. They listen to the dry mono input, before
 the user gain, and give one gain per sample, so the period changes nothing,
-except for `ECO`. The gate is off by default.
+except for `ECO` and `CLASSIC`. The gate is off by default.
 
 - `NAM-RS` is the engine's `MusicalNoiseGate`, with the times it was built with.
   Its gains go to the output of the amp, in front of the cabinet, like those of
-  the next two.
+  the next three.
 - `EXPANDER` and `ECO` are two modes of the engine's `UnifiedNoiseGate`. The
   gains of the expander are delayed by the latency of the amp model. `ECO`
   compares the mean level of whole blocks. When every gain of a block is zero, no
@@ -197,6 +204,11 @@ except for `ECO`. The gate is off by default.
   says nothing of the cost of the model, so adaptive quality ignores it. The
   gain of the engine jumps when a note comes during its fade-out; nam-tui spreads
   that jump over half a millisecond.
+- `CLASSIC` is the engine's `DynamicHysteresis`, with the `GateParams` made from
+  the settings. Like the pipeline of the engine, it compares the mean square of
+  each block with two thresholds, and the model stops once it is closed, under
+  the same conditions as with `ECO`. Its ramps are straight lines that start from
+  the current gain, so a note during the fade does not make it jump.
 - `NAM-TUI` compares the mean square of the input, over a time constant of 1 ms,
   with an open threshold and a close threshold (open threshold minus the
   hysteresis). It opens in a straight line, over the attack, and closes at a
@@ -218,8 +230,8 @@ counts as steady when its ten windows of 100 ms stay within 3 dB of each other.
 `NAM-RS` gets a threshold 15 dB above the mean level, which takes 45 dB off it
 (its reduction is 0.2 dB per squared dB), and the expander the same one;
 `NAM-TUI` gets a close threshold 2 dB above the loudest level its own detector
-reached, and `ECO` 4 dB, without the low cut: the level of a short block moves
-more.
+reached, and `ECO` and `CLASSIC` 4 dB, without the low cut: the level of a short
+block moves more.
 
 Switching a gate on, off, to the other type or to the other position fades over
 10 ms, because that of the engine starts closed and stops at once. The next gate
@@ -241,8 +253,10 @@ The host runs at 48 kHz. A model with a different native rate is reset at its
 native rate, and host→model and model→host `NamResampler`s are built outside
 real time. The audio path calls `process_input_mono`, runs the model, then
 `process_output_mono`, with a preallocated carry buffer for the samples that
-were not consumed. The resampler latency is added to the bypass delay
-compensation. A resampled model is not oversampled.
+were not consumed. Resampler chooses between the two filters of the engine,
+minimum or linear phase (`NamResampler::new_linear`). The latency is measured
+when the model loads, with noise in the guitar band, and added to the bypass
+delay compensation. A resampled model is not oversampled.
 
 ## Cabinet IR
 
@@ -258,8 +272,12 @@ or the energy of the IR, would let the presence of a cabinet decide its level. A
 by FFT, one partition ahead, so the convolution adds no latency. An IR shorter
 than 256 samples is convolved directly from end to end. Left alone, the engine
 takes the largest power of two up to half the IR as its partition, which makes a
-long IR expensive; nam-tui sets it to 128 through the model's public fields. The
-audio `CabSlot` receives the convolver through an SPSC queue and applies it in
+long IR expensive; nam-tui sets it to 128 through the model's public fields. IR
+engine runs a `.wav` IR in another way: `LinearModel` as the engine splits it, or
+not split at all, or `ConvEngine` behind `CabSimAdapter`, which adds the latency
+of one of its blocks. The size of those blocks does not follow the period, which
+can change while the IR stays loaded: the adapter takes any period. The audio
+`CabSlot` receives the convolver through an SPSC queue and applies it in
 place after the model and the output gain, then retires the previous one to the
 loader.
 
@@ -277,8 +295,9 @@ the fade, up to the 8192 samples of the warm-up. An LSTM declares more (half a
 second); on our test model, nothing of the old sound is left by then.
 
 The delay of the IR's own start, measured when it loads, before the cuts (see
-below), is added to the dry-path delay to keep the bypass aligned. A cabinet that runs as a model
-counts no delay, like the amp model.
+below), and the block that `ConvEngine` adds go into the dry-path delay, to keep
+the bypass aligned. A cabinet that runs as a model counts no delay, like the amp
+model.
 Replacing an IR crossfades over 10 ms; removing it crossfades to the dry signal.
 A new IR, or an IR switched back on, first runs at zero weight for its own
 length (for a model, the memory it declares), up to 8192 samples (about 170 ms),
@@ -430,7 +449,11 @@ non-atomic shared access.
 
 The engine and the loader also append their messages to a log ring
 (`EngineShared::log`, `src/shared.rs`), never from the real-time loop; the Log
-view (`l`) shows the last 64, oldest first.
+view (`l`) shows the last 64, oldest first. NeuralAmpModeler-rs has a log of its
+own, that nothing listens to unless `--engine-log` is given: `src/engine_log.rs`
+then sends its lines there, or to stderr without the interface. The engine only
+writes to it when it reads a file, builds a model or an IR, or sets up a thread,
+never while it processes a block.
 
 ## Real-time setup
 
@@ -466,10 +489,8 @@ picker) goes through `device_spec`, which turns short forms into
 `hw:<n>,<dev>` or `hw:CARD=<id>,DEV=<dev>`; files only ever hold `hw:` forms.
 A card is saved only after a session using it has run.
 
-After an xrun or a suspend, the thread's real policy is read back and
-published; if `SCHED_FIFO` could not be restored, a notice says so. After a
-playback timeout, the streams are recovered but the policy is not read back
-yet.
+After an xrun, a suspend or a playback timeout, the thread's real policy is read
+back and published; if `SCHED_FIFO` could not be restored, a notice says so.
 
 THP, PM QoS and affinity settings are opt-in. THP and affinity change nam-tui
 only; PM QoS affects the whole machine while it is held.
@@ -610,6 +631,14 @@ The quality target is an atomic value between 0 and 1 set by the UI.
   path. The loader reloads the model and applies the quality outside real time
   (see Model loading). The current model keeps playing until the new one is
   installed, then the two are crossfaded over 10 ms and the old one is retired.
+- With Quality change on `LIVE`, a `Container` changes size on the audio thread,
+  without the wait and without the loader: `set_slimmable_size`, given the
+  real-time status, neither allocates nor resets. The engine feeds silence to the
+  new size, one block of it per block played, then crossfades over 32 ms. The
+  manager publishes the cost measured for that size when the model loaded. Until
+  the change is over, adaptive quality does not listen to the load, which is that
+  of two sizes. A `WavenetDyn` is a single network that has to be built again: it
+  goes through the loader either way.
 - Models without slimmable support show "fixed", and no reload is
   started.
 - The engine's `AdaptiveCompute` state machine runs in the manager:
@@ -629,14 +658,15 @@ The quality target is an atomic value between 0 and 1 set by the UI.
   slider or mode change made by the user clears the history, the quality
   reload that follows a drop does not. The remaining delay is published in
   the telemetry.
-- The state machine is reset to `Full` after a quality reload is installed.
+- The state machine is reset to `Full` after a quality reload is installed, or a
+  live change made.
 - **Quality lock** (`SlimOverride`): `Auto`, `ForceFull` (1.0), `ForceLite`
   (0.25). It applies even when adaptation is `Off`.
 - The telemetry exposes the state machine, the user ceiling and the effective
   quality.
 - A failed quality reload disables quality reloads until the next model chosen
   by the user.
-- No quality transition runs on the audio thread.
+- Except with `LIVE`, no quality transition runs on the audio thread.
 
 ## ALSA negotiation
 
@@ -765,6 +795,7 @@ telemetry shows it.
 - `src/text.rs`: cleaning text read from files before it is displayed.
 - `src/shared.rs`: state shared between threads, including the log ring.
 - `src/error.rs`, `src/version.rs`: error types, version and codename.
+- `src/engine_log.rs`: `--engine-log`, what the engine reports.
 - `src/panic_hook.rs`: what a panic does to the terminal, thread by thread.
 - `src/check.rs`: `--check`.
 - `src/system/`: the System page and the `--check` report: collectors, parsers,
@@ -784,6 +815,8 @@ telemetry shows it.
 - `src/audio/{gate,dsp,cab,convert,buffers}.rs`: gate, gain smoothing and
   bypass, cabinet slot and IR builder, sample conversion, preallocated
   buffers.
+- `src/audio/noise.rs`: the noise measured to set the thresholds of the gates.
+- `src/audio/output.rs`: the DC filter and the limiter.
 - `src/alsa/`: libasound bindings, device listing, PCM negotiation.
 - `src/alsa_error_shim.c`: the C shim for ALSA's error callback, compiled by
   `build.rs`.
@@ -791,6 +824,8 @@ telemetry shows it.
   for `--render-wav`, directly.
 - `src/nam/loudness.rs`, `src/nam/loudness_input.wav`: the loudness of a model,
   measured when it loads, and the noise it takes.
+- `src/nam/layers.rs`: a WaveNet model cut to its first layers.
+- `src/nam/convert.rs`: reading and writing `.namb` files.
 - `src/nam/output_mode.rs`: the output modes, the engine's and ours.
 - `src/nam/model.rs`: model messages shared by the loader and the audio thread.
 - `src/nam/manager.rs`: model ownership, retirement queues, quality.
@@ -807,6 +842,9 @@ telemetry shows it.
   selector.
 - `src/ui/file_browser.rs`: the file browser of the model and IR lists
   (`Ctrl-O`).
+- `src/ui/hangup.rs`: a window that closes and the signals that end a program,
+  so that the interface leaves as with `q`. crossterm reads a closed terminal for
+  ever, so it is asked for keys only while the terminal is there.
 - `src/ui/actions.rs`: activating and adjusting the controls of each page.
 - `src/ui/{audio_controls,devices,system,cabinet,model_select,presets}.rs`:
   actions grouped by topic.

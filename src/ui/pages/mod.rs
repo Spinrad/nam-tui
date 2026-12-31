@@ -17,6 +17,19 @@ use crate::nam::model::{DeclaredFacts, FixedText, TrainingDelay, TrainingDelayWa
 use crate::nam::OutputMode;
 use crate::ui::App;
 
+/// What the selected line does, then what it is on a new installation.  The two
+/// fit on one line each at 100 columns.
+pub(crate) type Help = [String; 2];
+
+/// Our default, and that of NeuralAmpModeler-rs if it has the same setting.
+fn defaults(ours: &str, engine: Option<&str>) -> String {
+    match engine {
+        None => format!("Default: {ours}"),
+        Some(engine) if engine == ours => format!("Default: {ours}, as in NAM-RS"),
+        Some(engine) => format!("Default: {ours}  •  in NAM-RS: {engine}"),
+    }
+}
+
 fn optional_f32(bits: u32) -> Option<f32> {
     let value = f32::from_bits(bits);
     value.is_finite().then_some(value)
@@ -68,7 +81,6 @@ pub(super) struct PageData {
     pub(super) rt_tid: i64,
     pub(super) rt_sched_err: i32,
     pub(super) rt_affinity_err: i32,
-    pub(super) quality: bool,
     pub(super) audio_dirty: &'static str,
 }
 
@@ -179,11 +191,6 @@ impl PageData {
         } else {
             "—".to_string()
         };
-        let quality = app
-            .engine
-            .telemetry
-            .quality_supported
-            .load(Ordering::Relaxed);
         let audio_dirty = if app.audio_dirty { "  [press a]" } else { "" };
         Self {
             cost_block,
@@ -209,7 +216,6 @@ impl PageData {
             rt_tid,
             rt_sched_err,
             rt_affinity_err,
-            quality,
             audio_dirty,
         }
     }

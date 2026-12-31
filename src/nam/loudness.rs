@@ -190,6 +190,7 @@ mod tests {
     ) -> LoadedNam {
         engine.loader_running.store(true, Ordering::Release);
         let request = LoadRequest {
+            choices: Default::default(),
             path: ModelPath::from_path(&fixture(name)).expect("path"),
             quality,
             kind: LoadKind::User,

@@ -1632,6 +1632,7 @@ mod block_processor_tests {
                 .join("tests/fixtures/models")
                 .join(model);
             let options = RenderOptions {
+                choices: Default::default(),
                 model: model_path,
                 input: input_path.clone(),
                 period: block,
@@ -2115,7 +2116,7 @@ mod transitions_tests {
         Box::new(LoadedNam::for_test(model, RATE, Some(4096), path).with_topology("offset"))
     }
 
-    fn gate_places() -> [(GateSettings, bool); 5] {
+    fn gate_places() -> [(GateSettings, bool); 6] {
         let ours = GateSettings {
             enabled: true,
             kind: GateKind::NamTui,
@@ -2123,6 +2124,7 @@ mod transitions_tests {
             nam_threshold_db: -40.0,
             expander_threshold_db: -40.0,
             eco_threshold_db: -40.0,
+            classic_threshold_db: -40.0,
             ..GateSettings::default()
         };
         let after = GateSettings {
@@ -2141,12 +2143,17 @@ mod transitions_tests {
             kind: GateKind::Eco,
             ..ours
         };
+        let classic = GateSettings {
+            kind: GateKind::Classic,
+            ..ours
+        };
         [
             (ours, true),
             (after, false),
             (engine, false),
             (expander, false),
             (eco, false),
+            (classic, false),
         ]
     }
 
@@ -2154,7 +2161,7 @@ mod transitions_tests {
     /// amp too.  The bypass is what comes before the amp.
     #[test]
     fn the_gate_applies_before_or_after_the_amp() {
-        // The expander never closes, and ECO starts open.
+        // The expander never closes, and the last two start open.
         for (gate, before) in gate_places().into_iter().take(3) {
             for bypass in [false, true] {
                 let mut states = Vec::new();
@@ -2207,7 +2214,7 @@ mod transitions_tests {
             );
             assert_eq!(states[19], GateState::Open);
             let closed = match gate.kind {
-                GateKind::Eco => GateState::AmpStopped,
+                GateKind::Eco | GateKind::Classic => GateState::AmpStopped,
                 _ => GateState::Closed,
             };
             assert_eq!(states[99], closed);
@@ -2291,7 +2298,7 @@ mod transitions_tests {
                     depth_db: (index >= 80).then_some(-20.0),
                     threshold_db: -40.0 - (index % 5) as f32,
                     nam_threshold_db: -40.0 - (index % 5) as f32,
-                    ..places[index / 10 % 5].0
+                    ..places[index / 10 % 6].0
                 });
             },
             sine,

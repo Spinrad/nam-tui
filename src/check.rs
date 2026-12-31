@@ -429,7 +429,7 @@ fn not_pinned_check(hardening: Hardening) -> SystemCheck {
         "rt",
         Status::Info,
         value,
-        "nam-rs",
+        "NeuralAmpModeler-rs",
         Permission::User,
         Scope::Both,
     )

@@ -10,7 +10,7 @@ use crate::nam::OutputMode;
 use crate::telemetry::ModelState;
 use crate::ui::{control_item, meter_bar, theme, App};
 
-use super::PageData;
+use super::{defaults, Help, PageData};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Row {
@@ -160,21 +160,71 @@ fn output_mode_text(app: &App) -> String {
     )
 }
 
-pub(crate) fn info(app: &App, data: &PageData) -> Vec<Line<'static>> {
-    vec![
-        Line::from(format!(
-            "Before the model: {:+.1} dB  •  Enter resets the peak",
-            input_gain_db(app)
-        )),
-        Line::from(format!("Model cost: {}", data.cost_block)),
-        Line::from(format!(
-            "Quality: {}",
-            if data.quality {
-                "adjustable (reload)"
+/// The help of a line of the page.
+pub(crate) fn help(app: &App, row: Row) -> Help {
+    let controls = &app.engine.controls;
+    let supported = &app.engine.telemetry.quality_supported;
+    let (what, ours, engine) = match row {
+        Row::Input => (
+            "The level into the amp: more of it, more distortion.",
+            "+0.0 dB",
+            Some("+0.0 dB"),
+        ),
+        Row::Output => (
+            "The level after the amp. The tone stays the same.",
+            "+0.0 dB",
+            Some("+0.0 dB"),
+        ),
+        Row::Quality => (
+            if supported.load(Ordering::Relaxed) {
+                "Smaller sizes of the model take less CPU."
             } else {
-                "not adjustable"
-            }
-        )),
-        Line::from("Gain, pad or INST/LINE moved? Set Interface level again."),
+                "This model has one size: Quality changes nothing."
+            },
+            "1.00",
+            None,
+        ),
+        Row::Bypass => (
+            "The guitar without the amp. Also with b.",
+            "OFF",
+            Some("OFF"),
+        ),
+        Row::CalibrateInput => (
+            "Gives the model the level it was captured at, if known.",
+            "ON",
+            Some("OFF"),
+        ),
+        Row::OutputMode => (
+            match controls.output_mode() {
+                OutputMode::Raw => "RAW: the model as it comes, loud or not.",
+                OutputMode::Calibrated => "CALIBRATED: as loud as the real amp was, if known.",
+                OutputMode::Normalized => "As loud as the others, as written in the file.",
+                OutputMode::Measured => "As loud as the others, as nam-tui measures it.",
+            },
+            "NORMALIZED (NAM-TUI)",
+            Some("NORMALIZED"),
+        ),
+        Row::InterfaceLevel => (
+            "The most your interface takes. Gain or pad moved? Redo it.",
+            "12.0 dBu",
+            Some("12.0 dBu"),
+        ),
+        Row::GuitarPeak => {
+            return [
+                "The loudest your guitar has been. Enter resets it.".to_string(),
+                "OVER: turn Input down, the model distorts by itself.".to_string(),
+            ]
+        }
+    };
+    [what.to_string(), defaults(ours, engine)]
+}
+
+pub(crate) fn info(app: &App, data: &PageData) -> Vec<Line<'static>> {
+    let [what, default] = help(app, ROWS[app.selected_control.min(ROWS.len() - 1)]);
+    vec![
+        Line::from(what),
+        Line::from(default),
+        Line::from(format!("Before the model: {:+.1} dB", input_gain_db(app))),
+        Line::from(format!("Model cost: {}", data.cost_block)),
     ]
 }

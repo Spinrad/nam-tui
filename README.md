@@ -6,7 +6,7 @@
 [![CI](https://github.com/Spinrad/nam-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/Spinrad/nam-tui/actions/workflows/ci.yml)
 [![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
 [![Stable: 0.3.0](https://img.shields.io/badge/stable-0.3.0-brightgreen.svg)](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0)
-[![Pre-release: 0.4.0-dev.4](https://img.shields.io/badge/pre--release-0.4.0--dev.4-orange.svg)](https://github.com/Spinrad/nam-tui/releases/tag/v0.4.0-dev.4)
+[![Pre-release: 0.4.0-dev.5](https://img.shields.io/badge/pre--release-0.4.0--dev.5-orange.svg)](https://github.com/Spinrad/nam-tui/releases/tag/v0.4.0-dev.5)
 
 nam-tui plays [Neural Amp
 Modeler](https://github.com/sdatkinson/neural-amp-modeler) models in a Linux
@@ -35,11 +35,11 @@ What is checked, and how to check it again: [How we know it works](docs/engineer
 
 | Version | Channel | What's in it | Files |
 |---|---|---|---|
-| [**0.4.0-dev.4**](https://github.com/Spinrad/nam-tui/releases/tag/v0.4.0-dev.4) "Der Finne" | Pre-release (beta) | The loudness of each model measured, so that amps come out at the same level; oversampling that keeps the tone; two more noise gates, one of which stops the amp while you do not play; cuts on the IR; a limiter; the first layers of a model on their own. On NeuralAmpModeler-rs 5.0, with what dev.1 to dev.3 brought. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.4.0-dev.4/nam-tui-0.4.0-dev.4-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.4.0-dev.4/nam-tui-0.4.0-dev.4-linux-x86_64.tar.gz.sha256) |
+| [**0.4.0-dev.5**](https://github.com/Spinrad/nam-tui/releases/tag/v0.4.0-dev.5) "Der Finne" | Pre-release (beta) | An explanation and a default for every sound and audio setting; a fifth noise gate, a choice of engines for the IR and quality changes without a reload; settings that survive a closed window; the last preset you ask for always wins. On NeuralAmpModeler-rs 5.0, with what dev.1 to dev.4 brought: amps at the same level, oversampling that keeps the tone, cuts on the IR, a limiter. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.4.0-dev.5/nam-tui-0.4.0-dev.5-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.4.0-dev.5/nam-tui-0.4.0-dev.5-linux-x86_64.tar.gz.sha256) |
 | [**0.3.0**](https://github.com/Spinrad/nam-tui/releases/tag/v0.3.0) "Finländaren" | Stable | No more clicks when you change the cabinet IR, sessions that survive an unplugged card, a file browser, a System page that reads your kernel, and latency measured instead of guessed. | [archive](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0/nam-tui-0.3.0-linux-x86_64.tar.gz) · [sha256](https://github.com/Spinrad/nam-tui/releases/download/v0.3.0/nam-tui-0.3.0-linux-x86_64.tar.gz.sha256) |
 
 **0.3.0** is the one to take, and the quickest way to find out what your kernel
-really thinks of you: the quick start below installs it. **0.4.0-dev.4** is for
+really thinks of you: the quick start below installs it. **0.4.0-dev.5** is for
 those who want the new sound settings now. The pages in `docs/` follow it; for
 0.3.0, read [its own](https://github.com/Spinrad/nam-tui/blob/v0.3.0/README.md).
 What changed is in the [changelog](CHANGELOG.md). What we know to be wrong, in
@@ -95,7 +95,7 @@ Every page is also available as plain text in
 ## What it does
 
 - Plays `.nam` and `.namb` models (WaveNet, LSTM, slimmable containers…), with a
-  cabinet IR, a choice of four noise gates, and optional 2× or 4× oversampling
+  cabinet IR, a choice of five noise gates, and optional 2× or 4× oversampling
   that keeps the tone.
 - Changes model, IR, oversampling and bypass while you play, with crossfades
   tested for jumps and replayed audio.

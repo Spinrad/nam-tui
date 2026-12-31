@@ -11,6 +11,7 @@ use crate::audio::trace::{trace_capacity, TRACE_LIMIT_BYTES};
 use crate::cli_options;
 use crate::error::{AppError, Result};
 use crate::models;
+use crate::nam::convert::{layout_from_name, WeightsLayout};
 use crate::nam::{DEFAULT_INTERFACE_DBU, MAX_INTERFACE_DBU, MIN_INTERFACE_DBU};
 use crate::rt::{CpuSleep, Hardening};
 
@@ -77,6 +78,8 @@ pub struct Config {
     pub trace_report: Option<PathBuf>,
     pub trace_export: Option<PathBuf>,
     pub convert_namb: Option<PathBuf>,
+    /// The order of the weights in that file.
+    pub namb_layout: Option<WeightsLayout>,
     pub bench: bool,
     pub bench_json: Option<PathBuf>,
     pub bench_cpu: Option<usize>,
@@ -87,11 +90,14 @@ pub struct Config {
     pub render_wav: Option<(PathBuf, PathBuf)>,
     pub preset: Option<String>,
     pub raw_model_gains: bool,
+    pub engine_log: Option<log::LevelFilter>,
     /// Option names seen by the last parse, in command-line order.  Only the
     /// render mode needs them: every option it does not accept is refused by
     /// name rather than ignored.
     pub given_options: Vec<String>,
     pub cli_overrides: CliOverrides,
+    /// Why the saved settings could not be read, for the interface to say it.
+    pub settings_ignored: Option<String>,
 }
 
 impl Default for Config {
@@ -126,6 +132,7 @@ impl Default for Config {
             trace_report: None,
             trace_export: None,
             convert_namb: None,
+            namb_layout: None,
             bench: false,
             bench_json: None,
             bench_cpu: None,
@@ -136,8 +143,10 @@ impl Default for Config {
             render_wav: None,
             preset: None,
             raw_model_gains: false,
+            engine_log: None,
             given_options: Vec::new(),
             cli_overrides: CliOverrides::default(),
+            settings_ignored: None,
         }
     }
 }
@@ -315,6 +324,9 @@ impl Config {
                     self.trace_seconds, self.period, mib, max_seconds
                 )));
             }
+        }
+        if self.namb_layout.is_some() && self.convert_namb.is_none() {
+            return Err(AppError::cli("--namb-layout needs --convert-namb"));
         }
         if self.measure_latency {
             for option in &self.given_options {
@@ -553,6 +565,13 @@ where
                     parsed.ok_or_else(|| AppError::usage("--transfer expects rw or mmap"))?;
                 config.cli_overrides.transfer = true;
             }
+            "--engine-log" => {
+                let value = take_value("--engine-log")?;
+                let level = value.to_str().and_then(crate::engine_log::level_from_name);
+                config.engine_log = Some(level.ok_or_else(|| {
+                    AppError::usage("--engine-log expects error, warn, info or debug")
+                })?);
+            }
             "--rt-cpu" => {
                 let value = take_value("--rt-cpu")?;
                 config.rt_cpu = Some(parse_u32(&value, "--rt-cpu")? as usize);
@@ -578,6 +597,13 @@ where
             }
             "--convert-namb" => {
                 config.convert_namb = Some(PathBuf::from(take_value("--convert-namb")?));
+            }
+            "--namb-layout" => {
+                let value = take_value("--namb-layout")?;
+                let layout = value.to_str().and_then(layout_from_name);
+                config.namb_layout = Some(layout.ok_or_else(|| {
+                    AppError::usage("--namb-layout expects original, lstm or wavenet")
+                })?);
             }
             "--bench" => config.bench = true,
             "--bench-json" => {
@@ -865,6 +891,26 @@ mod tests {
     }
 
     #[test]
+    fn engine_log_takes_four_names() {
+        use log::LevelFilter::{Debug, Error, Info, Warn};
+        assert_eq!(parse(&[]).expect("defaults").engine_log, None);
+        for (name, level) in [
+            ("error", Error),
+            ("warn", Warn),
+            ("info", Info),
+            ("debug", Debug),
+        ] {
+            let config = parse(&["--engine-log", name]).expect(name);
+            assert_eq!(config.engine_log, Some(level));
+        }
+        for other in ["off", "INFO", "trace"] {
+            let error = parse(&["--engine-log", other]).expect_err(other);
+            let expected = "--engine-log expects error, warn, info or debug";
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
+
+    #[test]
     fn cpu_sleep_takes_three_names_and_needs_hardening() {
         for (name, sleep) in [
             ("none", CpuSleep::None),
@@ -968,6 +1014,28 @@ mod tests {
         assert_eq!(config.mode().expect("mode"), Mode::ConvertNamb);
         assert_eq!(config.convert_namb, Some(PathBuf::from("amp.nam")));
         parse(&["--convert-namb", "amp.nam", "--bench"]).expect_err("two modes");
+        assert_eq!(config.namb_layout, None);
+        for (name, layout) in [
+            ("original", WeightsLayout::Original),
+            ("lstm", WeightsLayout::GateMajorLstm),
+            ("wavenet", WeightsLayout::Interleaved4WaveNet),
+        ] {
+            let config = parse(&["--convert-namb", "amp.nam", "--namb-layout", name]);
+            assert_eq!(config.expect("layout").namb_layout, Some(layout));
+        }
+        for (arguments, expected) in [
+            (
+                &["--convert-namb", "amp.nam", "--namb-layout", "fast"][..],
+                "--namb-layout expects original, lstm or wavenet",
+            ),
+            (
+                &["--namb-layout", "lstm"][..],
+                "--namb-layout needs --convert-namb",
+            ),
+        ] {
+            let error = parse(arguments).expect_err("refused").to_string();
+            assert!(error.contains(expected), "{error}");
+        }
         let arguments = ["--convert-namb", "amp.nam"].map(OsString::from);
         let standalone = detect_standalone(arguments).expect("arguments");
         assert!(standalone.is_some(), "it does not need the settings");

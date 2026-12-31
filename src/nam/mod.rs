@@ -7,10 +7,10 @@ pub mod manager;
 pub mod model;
 mod output_mode;
 
-/// The interface input level at 0 dBFS that nam-rs assumes.
+/// The interface input level at 0 dBFS that NeuralAmpModeler-rs assumes.
 pub(crate) const DEFAULT_INTERFACE_DBU: f32 =
     neural_amp_modeler_rs::dsp::calibration::DEFAULT_CALIBRATION_DBU;
-/// Bounds nam-rs accepts for the interface input level.
+/// Bounds NeuralAmpModeler-rs accepts for the interface input level.
 pub(crate) const MIN_INTERFACE_DBU: f32 =
     neural_amp_modeler_rs::dsp::calibration::MIN_CALIBRATION_DBU;
 pub(crate) const MAX_INTERFACE_DBU: f32 =
@@ -20,4 +20,4 @@ pub use loader::{spawn_loader, stop_loader};
 pub use manager::ModelManager;
 pub use output_mode::OutputMode;
 
-pub use model::{LoadKind, LoadOutcome, LoadRequest, LoadedNam, ModelFacts};
+pub use model::{LoadChoices, LoadKind, LoadOutcome, LoadRequest, LoadedNam, ModelFacts};

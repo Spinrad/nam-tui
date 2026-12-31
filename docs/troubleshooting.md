@@ -116,3 +116,12 @@ capture, leave Oversampling off.
 ms at 128. No version counts the converters and the USB transfer, so `Lat` reads
 lower than the real latency. [`--measure-latency`](measure.md#measure-the-latency)
 gives that one.
+
+**Settings can be lost**, until 0.4.0-dev.4. nam-tui only saves them when you
+quit with `q`: closing its window or shutting the machine down loses what you
+changed. And a `settings.json` that it cannot read, after a mistake in it, is
+replaced by the defaults when you quit: keep a copy before you edit it.
+
+**A preset can be forgotten**, until 0.4.0-dev.4. If you load one while a model
+is still loading, its settings apply but its model does not come, and nam-tui
+does not say so. Load the preset again.

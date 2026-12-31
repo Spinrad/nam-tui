@@ -25,14 +25,23 @@ use nam_tui::{
     detect_help_or_version, detect_standalone, display, enumerate_cards, first_available_model,
     format_listing, help_text, install_error_handler, install_panic_hook, load_ir,
     load_render_preset, lock, measure_latency, parse_from_with_base, parse_trace, perfetto_json,
-    prepare_find_settings_controls, print_captured_panic, remember_original_affinity, render_base,
-    run_bench, run_check, run_engine, run_engine_with_probe, run_find_settings, run_headless,
-    run_render_wav, run_ui, split_queues, trace_capacity, trace_summary, validate_cpu_sleep_flag,
+    prepare_find_settings_controls, print_captured_panic, quit_on_signals,
+    remember_original_affinity, render_base, run_bench, run_check, run_engine,
+    run_engine_with_probe, run_find_settings, run_headless, run_render_wav, run_ui, split_queues,
+    start_engine_log, trace_capacity, trace_summary, validate_cpu_sleep_flag,
     validate_rt_cpu_flags, write_snapshot, write_tsv, AppError, AudioQueues, CheckInputs, Config,
-    EngineConfig, EngineShared, EngineState, LatencyProbe, LatencyProbeSettings, LoaderQueues,
-    Mode, MonotonicClock, NoTrace, ParseOutcome, Result, RingTrace, Settings, StageStats,
-    StopReason, SysRoot, TraceHeader, TraceRow, TraceStateCell,
+    EngineConfig, EngineLog, EngineShared, EngineState, LatencyProbe, LatencyProbeSettings,
+    LoaderQueues, Mode, MonotonicClock, NoTrace, ParseOutcome, Result, RingTrace, Settings,
+    StageStats, StopReason, SysRoot, TraceHeader, TraceRow, TraceStateCell,
 };
+
+/// `eprintln!`, without its panic when the terminal has closed: what follows,
+/// like saving the settings, must still be done.
+macro_rules! say {
+    ($($message:tt)*) => {{
+        let _ = writeln!(io::stderr(), $($message)*);
+    }};
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct RunFailures {
@@ -161,10 +170,10 @@ fn write_trace(engine: &EngineShared, config: &Config, output: Option<&TraceOutp
     let (header, rows) = ring.rows(header);
     let mut failed = false;
     if let Err(error) = write_tsv(&header, &rows, path) {
-        eprintln!("Trace not written: {error}");
+        say!("Trace not written: {error}");
         failed = true;
     }
-    eprint!("{}", trace_summary(&header, &rows));
+    let _ = write!(io::stderr(), "{}", trace_summary(&header, &rows));
     failed
 }
 
@@ -184,7 +193,7 @@ fn save_settings_at_exit(settings: &Settings, root: Option<&Path>) -> Option<Str
     match settings.save_with_notices(root) {
         Ok(notices) => {
             for notice in notices {
-                eprintln!("{notice}");
+                say!("{notice}");
             }
             None
         }
@@ -196,9 +205,18 @@ fn save_session_settings(
     headless: bool,
     settings: &Settings,
     root: Option<&Path>,
+    unreadable: bool,
 ) -> Option<String> {
     if headless {
         return None;
+    }
+    if unreadable {
+        match Settings::keep_unreadable(root) {
+            Ok(Some(kept)) => say!("Your unreadable settings are in {}", kept.display()),
+            Ok(None) => {}
+            // Better no new settings than the old ones lost.
+            Err(error) => return Some(format!("Settings not saved: {error}")),
+        }
     }
     save_settings_at_exit(settings, root)
 }
@@ -345,12 +363,17 @@ fn run_measure_latency_mode(config: Config, settings: Settings) -> Result<RunFai
     }
 }
 
+fn engine_log_on_stderr(config: &Config) -> Result<Option<EngineLog>> {
+    let start = |level| start_engine_log(level, |line| say!("{line}"));
+    config.engine_log.map(start).transpose()
+}
+
 fn main() -> ExitCode {
     remember_original_affinity();
     let outcome = run();
     print_captured_panic();
     if let Err(error) = &outcome {
-        eprintln!("{error}");
+        say!("{error}");
     }
     ExitCode::from(exit_code(&outcome))
 }
@@ -407,7 +430,7 @@ fn run_file_mode(config: &Config) -> Result<RunFailures> {
                 .convert_namb
                 .as_deref()
                 .expect("the conversion mode has a path");
-            let converted = convert_to_namb(path)
+            let converted = convert_to_namb(path, config.namb_layout.unwrap_or_default())
                 .map_err(|error| AppError::cli(format!("--convert-namb: {error}")))?;
             println!(
                 "{}: {} bytes, {} before",
@@ -432,18 +455,19 @@ fn run() -> Result<RunFailures> {
         return Ok(RunFailures::default());
     }
     if let Some(config) = detect_standalone(args.clone())? {
+        let _engine_log = engine_log_on_stderr(&config)?;
         return run_file_mode(&config);
     }
 
+    let mut base = Config::default();
     let settings = match Settings::load(Settings::config_root().as_deref()) {
-        Ok(Some(settings)) => settings,
-        Ok(None) => Settings::default(),
+        Ok(settings) => settings.unwrap_or_default(),
         Err(error) => {
-            eprintln!("Settings ignored: {error}");
+            say!("Settings ignored: {error}");
+            base.settings_ignored = Some(error);
             Settings::default()
         }
     };
-    let mut base = Config::default();
     settings.apply_to_config(&mut base);
     // The card already stored before this run.  The command line may replace it
     // for the session, but must not replace it in the saved settings unless a
@@ -475,10 +499,20 @@ fn run() -> Result<RunFailures> {
 
     let mut failures = RunFailures::default();
     let mode = config.mode()?;
+    let _engine_log = match mode {
+        // The terminal belongs to the interface, which shows it in its Log.
+        Mode::Run => None,
+        _ => engine_log_on_stderr(&config)?,
+    };
     let plays = !matches!(mode, Mode::Check | Mode::ListDevices | Mode::Bench);
     if plays && config.initial_ir.is_none() {
         let saved = render_preset.as_ref().unwrap_or(&settings);
         config.initial_ir = saved.find_ir(&config.resolved_ir_dirs());
+    }
+    // The render looks for its own, in the preset then in the settings.
+    let needs_model = mode == Mode::Bench || (plays && mode != Mode::RenderWav);
+    if needs_model && config.model.is_none() {
+        config.model = settings.find_model(&config.resolved_models_dirs());
     }
     if mode == Mode::MeasureLatency {
         return run_measure_latency_mode(config, settings);
@@ -527,6 +561,14 @@ fn run() -> Result<RunFailures> {
     }
 
     let engine = Arc::new(EngineShared::new());
+    let _engine_log_in_the_interface = match config.engine_log {
+        Some(level) if mode == Mode::Run => {
+            engine.make_room_for_the_engine_log();
+            let engine = Arc::clone(&engine);
+            Some(start_engine_log(level, move |line| engine.log(line))?)
+        }
+        _ => None,
+    };
     settings.apply_to_controls(&engine.controls);
     settings.apply_output_to_controls(&engine.controls);
     engine.controls.set_interface_dbu(config.interface_dbu);
@@ -565,7 +607,7 @@ fn run() -> Result<RunFailures> {
     let trace_plan = trace_plan(&metrics_config, Arc::clone(&engine.trace_state));
     let audio_thread = thread::Builder::new()
         .name("nam-audio".to_string())
-        .stack_size(2 * 1024 * 1024)
+        .stack_size(AUDIO_THREAD_STACK_SIZE)
         .spawn(move || {
             let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
                 run_audio_thread(
@@ -615,7 +657,16 @@ fn run() -> Result<RunFailures> {
         (Ok(()), settings)
     } else {
         install_panic_hook(restore_terminal);
-        let mut terminal = init_terminal().map_err(|error| AppError::io("terminal", error))?;
+        quit_on_signals().map_err(|error| AppError::io("signals", error))?;
+        let mut terminal = match init_terminal() {
+            Ok(terminal) => terminal,
+            Err(error) => {
+                // The guard of the ALSA messages outlives every ALSA thread.
+                engine.shutdown.store(true, Ordering::Release);
+                let _ = audio_thread.join();
+                return Err(AppError::io("terminal", error));
+            }
+        };
         let session = run_ui(
             &mut terminal,
             Arc::clone(&engine),
@@ -626,18 +677,22 @@ fn run() -> Result<RunFailures> {
             settings,
         );
         restore_terminal();
+        // The cursor is back.  Dropped, it would panic if the terminal has closed,
+        // before the settings are saved.
+        std::mem::forget(terminal);
         (session.result, session.settings)
     };
     if let Some(message) = find_settings_error {
-        eprintln!("{message}");
+        say!("{message}");
         failures.find_settings_failed = true;
     }
     if let Some(message) = save_session_settings(
         runs_without_interface(mode),
         &settings_to_save,
         Settings::config_root().as_deref(),
+        metrics_config.settings_ignored.is_some(),
     ) {
-        eprintln!("{message}");
+        say!("{message}");
     }
 
     engine.shutdown.store(true, Ordering::Release);
@@ -653,7 +708,7 @@ fn run() -> Result<RunFailures> {
 
     if let Some(path) = metrics_config.metrics_json.as_deref() {
         if let Err(error) = write_snapshot(&engine, &metrics_config, stage_stats, path) {
-            eprintln!("Metrics not written: {error}");
+            say!("Metrics not written: {error}");
             failures.metrics_not_written = true;
         }
     }
@@ -661,11 +716,11 @@ fn run() -> Result<RunFailures> {
         failures.trace_not_written = true;
     }
     if let Some(fatal) = engine.fatal() {
-        eprintln!("Audio engine error: {fatal}");
+        say!("Audio engine error: {fatal}");
         failures.engine_fatal = true;
     }
     if audio_result.is_err() {
-        eprintln!("The audio thread ended abnormally.");
+        say!("The audio thread ended abnormally.");
         failures.audio_thread_abnormal = true;
     }
     if let Err(error) = session_result {
@@ -812,15 +867,19 @@ mod tests {
                 .map(|duration| duration.as_nanos())
                 .unwrap_or(0)
         ));
-        std::fs::create_dir_all(&root).expect("temp directory");
+        let path = root.join("nam-tui/settings.json");
+        std::fs::create_dir_all(root.join("nam-tui")).expect("temp directory");
+        std::fs::write(&path, "mine").expect("settings");
         let settings = Settings::default();
-        assert_eq!(save_session_settings(true, &settings, Some(&root)), None);
-        assert!(
-            !root.join("nam-tui/settings.json").exists(),
-            "a headless session saved settings"
+        let saved = save_session_settings(true, &settings, Some(&root), true);
+        assert_eq!(saved, None);
+        assert_eq!(std::fs::read(&path).expect("settings"), b"mine");
+        std::fs::remove_file(&path).expect("settings");
+        assert_eq!(
+            save_session_settings(false, &settings, Some(&root), false),
+            None
         );
-        assert_eq!(save_session_settings(false, &settings, Some(&root)), None);
-        assert!(root.join("nam-tui/settings.json").exists());
+        assert!(path.exists());
         std::fs::remove_dir_all(&root).expect("cleanup");
     }
 

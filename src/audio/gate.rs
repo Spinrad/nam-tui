@@ -1,9 +1,11 @@
-//! The noise gate: ours, or one of the three of NeuralAmpModeler-rs.
+//! The noise gate: ours, or one of the four of NeuralAmpModeler-rs.
 //!
 //! All of them listen to the guitar before the amp and work out one gain per
 //! sample.  The gain is then applied before the amp or after it.  Only `ECO`
-//! depends on the size of the blocks: it compares their level, whole.
+//! and `CLASSIC` depend on the size of the blocks: they compare their level,
+//! whole.
 
+use neural_amp_modeler_rs::dsp::gate::{DynamicHysteresis, GateParams, GateState as ClassicState};
 use neural_amp_modeler_rs::dsp::musical_gate::MusicalNoiseGate;
 use neural_amp_modeler_rs::dsp::noise_gate::{NoiseGateMode, UnifiedNoiseGate};
 
@@ -25,6 +27,9 @@ pub const MIN_LOW_CUT_HZ: u32 = 40;
 pub const MAX_LOW_CUT_HZ: u32 = 200;
 pub const MIN_RATIO: f32 = 1.5;
 pub const MAX_RATIO: f32 = 20.0;
+/// The shortest fade that does not click.
+pub const MIN_FADE_MS: u32 = 1;
+pub const MAX_FADE_MS: u32 = 500;
 
 /// Fade between two gates, or between a gate and none.
 const SWITCH_SECONDS: f32 = 0.010;
@@ -53,10 +58,18 @@ pub enum GateKind {
     Expander,
     /// Its gate that lets the amp model stop during silence.
     Eco,
+    /// The one it had before, which stops the model too, with its times to set.
+    Classic,
 }
 
 impl GateKind {
-    pub const ALL: [Self; 4] = [Self::NamRs, Self::NamTui, Self::Expander, Self::Eco];
+    pub const ALL: [Self; 5] = [
+        Self::NamRs,
+        Self::NamTui,
+        Self::Expander,
+        Self::Eco,
+        Self::Classic,
+    ];
 
     #[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
     pub fn from_u8(value: u8) -> Self {
@@ -64,16 +77,18 @@ impl GateKind {
             1 => Self::NamTui,
             2 => Self::Expander,
             3 => Self::Eco,
+            4 => Self::Classic,
             _ => Self::NamRs,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::NamRs => "NAM-RS",
+            Self::NamRs => "NAM-RS (DEFAULT)",
             Self::NamTui => "NAM-TUI",
             Self::Expander => "EXPANDER (NAM-RS)",
             Self::Eco => "ECO (NAM-RS)",
+            Self::Classic => "CLASSIC (NAM-RS)",
         }
     }
 }
@@ -129,6 +144,11 @@ pub struct GateSettings {
     /// At 2, what is 10 dB below the threshold comes out 5 dB lower still.
     pub expander_ratio: f32,
     pub eco_threshold_db: f32,
+    pub classic_threshold_db: f32,
+    pub classic_hysteresis_db: f32,
+    pub classic_hold_ms: u32,
+    /// The time to open, and to close.
+    pub classic_fade_ms: u32,
     /// The gates of the engine hear the guitar after the Input gain, instead
     /// of as it leaves the interface.
     pub after_input: bool,
@@ -153,25 +173,31 @@ impl Default for GateSettings {
             expander_threshold_db: -60.0,
             expander_ratio: 2.0,
             eco_threshold_db: -60.0,
+            classic_threshold_db: -60.0,
+            // Those of the engine: 2048 and 256 samples at 48 kHz.
+            classic_hysteresis_db: 10.0,
+            classic_hold_ms: 43,
+            classic_fade_ms: 5,
             after_input: false,
         }
     }
 }
 
-/// The places a gate can be: ours before the amp, ours after it, and the three
+/// The places a gate can be: ours before the amp, ours after it, and the four
 /// of the engine, always after.
 const BEFORE: usize = 0;
 const AFTER: usize = 1;
 const NAM_AFTER: usize = 2;
 const EXPANDER_AFTER: usize = 3;
 const ECO_AFTER: usize = 4;
+const CLASSIC_AFTER: usize = 5;
 
 /// How much of the gate at each place is applied.  Every weight moves over
 /// 10 ms, so a switch does not click, and a gate only leaves once the next one
 /// is in: a closed gate lets nothing through while it moves.
 #[derive(Default)]
 struct Blend {
-    weights: [f32; 5],
+    weights: [f32; 6],
 }
 
 impl Blend {
@@ -412,13 +438,15 @@ pub struct Gate {
     eco: UnifiedNoiseGate,
     eco_ran: bool,
     eco_last: f32,
+    classic: DynamicHysteresis,
+    classic_ran: bool,
     blend: Blend,
     started: bool,
     gains_before: MonoBuffer,
     gains_after: MonoBuffer,
     ours_gains: MonoBuffer,
-    /// Those of the three gates of the engine.
-    nam_gains: [MonoBuffer; 3],
+    /// Those of the four gates of the engine.
+    nam_gains: [MonoBuffer; 4],
     before_applies: bool,
     after_applies: bool,
     amp_stops: bool,
@@ -440,6 +468,8 @@ impl Gate {
             eco: UnifiedNoiseGate::new(NoiseGateMode::EcoSilence, 48_000),
             eco_ran: false,
             eco_last: 1.0,
+            classic: DynamicHysteresis::new(),
+            classic_ran: false,
             blend: Blend::default(),
             started: false,
             gains_before: MonoBuffer::new(),
@@ -470,6 +500,7 @@ impl Gate {
             (true, GateKind::NamTui, GatePosition::AfterAmp) => Some(AFTER),
             (true, GateKind::Expander, _) => Some(EXPANDER_AFTER),
             (true, GateKind::Eco, _) => Some(ECO_AFTER),
+            (true, GateKind::Classic, _) => Some(CLASSIC_AFTER),
         };
         if !self.started {
             // Nothing has played yet: no fade, and the gate starts closed.
@@ -482,15 +513,17 @@ impl Gate {
         let nam_runs = self.blend.runs(NAM_AFTER, wanted);
         let expander_runs = self.blend.runs(EXPANDER_AFTER, wanted);
         let eco_runs = self.blend.runs(ECO_AFTER, wanted);
+        let classic_runs = self.blend.runs(CLASSIC_AFTER, wanted);
         self.after_applies =
-            nam_runs || expander_runs || eco_runs || self.blend.runs(AFTER, wanted);
+            nam_runs || expander_runs || eco_runs || classic_runs || self.blend.runs(AFTER, wanted);
         let gains_before = &mut self.gains_before[..len];
         let gains_after = &mut self.gains_after[..len];
         let ours_gains = &mut self.ours_gains[..len];
-        let [nam_gains, expander_gains, eco_gains] = &mut self.nam_gains;
+        let [nam_gains, expander_gains, eco_gains, classic_gains] = &mut self.nam_gains;
         let nam_gains = &mut nam_gains[..len];
         let expander_gains = &mut expander_gains[..len];
         let eco_gains = &mut eco_gains[..len];
+        let classic_gains = &mut classic_gains[..len];
         let scale = if settings.after_input {
             around.input_gain
         } else {
@@ -529,6 +562,21 @@ impl Gate {
             eco_gains,
         );
         limit_steps(&mut self.eco_last, eco_gains);
+        classic_gains.fill(1.0);
+        if classic_runs {
+            if !self.classic_ran {
+                // Like ECO, it starts open: a note that rings is not cut.
+                self.classic.reset();
+            }
+            run_classic(
+                &mut self.classic,
+                settings,
+                rate,
+                (input, scale),
+                classic_gains,
+            );
+        }
+        self.classic_ran = classic_runs;
 
         let step = 1.0 / (SWITCH_SECONDS * rate as f32);
         for index in 0..len {
@@ -538,12 +586,13 @@ impl Gate {
             gains_after[index] = self.blend.gain(AFTER, ours)
                 * self.blend.gain(NAM_AFTER, nam_gains[index])
                 * self.blend.gain(EXPANDER_AFTER, expander_gains[index])
-                * self.blend.gain(ECO_AFTER, eco_gains[index]);
+                * self.blend.gain(ECO_AFTER, eco_gains[index])
+                * self.blend.gain(CLASSIC_AFTER, classic_gains[index]);
         }
         // The gate can close in the middle of a block, whose start still sounds.
-        self.amp_stops = eco_runs
-            && self.eco.should_skip_inference()
-            && gains_after.iter().all(|gain| *gain == 0.0);
+        let silent = (eco_runs && self.eco.should_skip_inference())
+            || (classic_runs && self.classic.state() == ClassicState::Closed);
+        self.amp_stops = silent && gains_after.iter().all(|gain| *gain == 0.0);
 
         let last = |gains: &[f32]| gains.last().copied().unwrap_or(1.0);
         if !settings.enabled {
@@ -603,6 +652,41 @@ fn run_unified(
         gate.process_trigger(input, &[], input.len(), true, scale);
         gate.apply_gain(gains, &mut [], input.len(), true);
     }
+}
+
+/// What the engine does with its first gate, whose times are in samples.
+#[deny(clippy::disallowed_methods, clippy::disallowed_macros)]
+fn run_classic(
+    gate: &mut DynamicHysteresis,
+    settings: &GateSettings,
+    rate: u32,
+    (input, scale): (&[f32], f32),
+    gains: &mut [f32],
+) {
+    let len = input.len();
+    if len == 0 {
+        return;
+    }
+    let count = |ms: u32| samples(ms as f32, rate as f32).round() as usize;
+    let open_db = settings.classic_threshold_db;
+    let close_db = open_db - settings.classic_hysteresis_db;
+    // The last value only serves a stereo input.
+    let params = GateParams::new(
+        open_db,
+        close_db,
+        count(settings.classic_hold_ms),
+        count(settings.classic_fade_ms.max(MIN_FADE_MS)),
+        0.0,
+    );
+    let sum: f32 = input.iter().map(|x| (x * scale) * (x * scale)).sum();
+    let power = if sum.is_finite() {
+        sum / len as f32
+    } else {
+        0.0
+    };
+    let [open, close] = [open_db, close_db].map(|db| db_to_linear(db).powi(2));
+    gate.update(power, open, close, &params, len);
+    gate.apply_gain_rt(gains, len);
 }
 
 /// The gate of the engine jumps when a note comes during its fade-out.  Its own

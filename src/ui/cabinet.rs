@@ -129,6 +129,19 @@ impl App {
         );
     }
 
+    /// Goes to the next engine for the IR, which loads again.
+    pub(super) fn step_ir_engine(&mut self, forward: bool) {
+        let engine = self.cab_shape.engine.step(forward);
+        self.reshape_ir(
+            IrShape {
+                engine,
+                ..self.cab_shape
+            },
+            "IR engine",
+            format!("IR engine: {}", engine.label()),
+        );
+    }
+
     pub(super) fn set_ir_cuts(&mut self, cuts: IrCuts) {
         self.reshape_ir(
             IrShape {
@@ -179,9 +192,11 @@ impl App {
         }
     }
 
-    pub(super) fn clear_cab(&mut self) {
+    /// Takes the IR away; false if the engine has no room for the request.
+    pub(super) fn clear_cab(&mut self) -> bool {
         self.last_requested[BrowserKind::Ir.index()] = None;
-        if self.cab_requests.push(CabCommand::Clear).is_ok() {
+        let asked = self.cab_requests.push(CabCommand::Clear).is_ok();
+        if asked {
             self.cab_path = None;
             self.cab_hash = None;
             self.cab_reshape_waits = false;
@@ -192,6 +207,7 @@ impl App {
         } else {
             self.status = "Cabinet command queue full: try again.".to_string();
         }
+        asked
     }
 
     pub(super) fn settle_cab_clear(&mut self) {

@@ -9,7 +9,7 @@ use ratatui::widgets::ListItem;
 use crate::rt::{Hardening, HARDENING_AFFINITY, HARDENING_PM_QOS, HARDENING_THP};
 use crate::ui::{control_item, shorten, theme, App};
 
-use super::PageData;
+use super::{defaults, Help, PageData};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Row {
@@ -61,6 +61,35 @@ fn item(app: &App, row: Row) -> ListItem<'static> {
         Row::CpuSleep => ("CPU sleep", "(needs Hardening)".to_string(), theme::MUTED),
     };
     control_item(label, value, style, None)
+}
+
+/// The help of a line of the page.
+pub(crate) fn help(app: &App, row: Row) -> Help {
+    let (what, ours) = match row {
+        Row::Device => {
+            return [
+                "The card, through ALSA: neither JACK nor PipeWire.".to_string(),
+                "A sound server that uses this card must let it go.".to_string(),
+            ]
+        }
+        Row::Period => ("A smaller block: less latency, more CPU.", "128 frames"),
+        Row::Periods => ("Blocks ahead of the card. More: safer, but later.", "2"),
+        Row::Buffer => ("Period × Periods: what waits to be played.", "256 frames"),
+        Row::Channel => ("The input of the card with your guitar, from 0.", "0"),
+        Row::Transfer => ("How blocks reach the card. Compare the two on yours.", "RW"),
+        Row::RtPriority => ("Of the audio thread, among the real-time ones.", "70"),
+        Row::RealTime => ("OFF: any program can make the sound wait.", "ON"),
+        Row::Hardening => (
+            match app.rt_hardening {
+                Hardening::Auto => "AUTO: on, if the kernel isolates a CPU for the audio.",
+                Hardening::On => "ON: one CPU for the audio, kept awake.",
+                Hardening::Off => "OFF: the kernel moves the audio between CPUs.",
+            },
+            "AUTO",
+        ),
+        Row::CpuSleep => ("How deep the CPUs may sleep between two blocks.", "LIGHT"),
+    };
+    [what.to_string(), defaults(ours, None)]
 }
 
 fn hardening_text(app: &App) -> String {

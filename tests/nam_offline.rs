@@ -340,6 +340,7 @@ fn loader_thread_delivers_a_model_and_failure_is_reported() {
     assert!(audio
         .model_requests
         .push(LoadRequest {
+            choices: Default::default(),
             path: model_path,
             quality: 1.0,
             kind: LoadKind::User,
@@ -373,6 +374,7 @@ fn loader_thread_delivers_a_model_and_failure_is_reported() {
     assert!(audio
         .model_requests
         .push(LoadRequest {
+            choices: Default::default(),
             path: ModelPath::from_path(missing).expect("path fits"),
             quality: 1.0,
             kind: LoadKind::User,
@@ -413,6 +415,7 @@ fn loader_clears_its_message_after_delivering() {
     assert!(audio
         .model_requests
         .push(LoadRequest {
+            choices: Default::default(),
             path: ModelPath::from_path(&path).expect("path fits"),
             quality: 1.0,
             kind: LoadKind::User,
@@ -493,6 +496,7 @@ fn slimmable_quality_is_applied_off_rt() {
     assert!(audio
         .model_requests
         .push(LoadRequest {
+            choices: Default::default(),
             path: ModelPath::from_path(&path).expect("path fits"),
             quality: 0.25,
             kind: LoadKind::User,
@@ -555,6 +559,7 @@ fn slimmable_wavenet_plays_the_widths_of_the_requested_quality() {
         assert!(audio
             .model_requests
             .push(LoadRequest {
+                choices: Default::default(),
                 path: ModelPath::from_path(&path).expect("path fits"),
                 quality,
                 kind: LoadKind::User,
@@ -606,6 +611,7 @@ fn loads_a_44100_model_through_the_resampler() {
     assert!(audio
         .model_requests
         .push(LoadRequest {
+            choices: Default::default(),
             path: model_path,
             quality: 1.0,
             kind: LoadKind::User,
@@ -678,6 +684,7 @@ fn loads_a_96000_model_and_resamples_a_full_block() {
     assert!(audio
         .model_requests
         .push(LoadRequest {
+            choices: Default::default(),
             path: ModelPath::from_path(&path).expect("path"),
             quality: 1.0,
             kind: LoadKind::User,
